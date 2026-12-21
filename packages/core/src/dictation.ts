@@ -112,6 +112,9 @@ interface Recognition {
   onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
   onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
+  /** Début et fin de parole détectés (Chrome, Safari) : animent le micro, rien de plus. */
+  onspeechstart?: (() => void) | null;
+  onspeechend?: (() => void) | null;
   start(): void;
   stop(): void;
   abort(): void;
@@ -215,6 +218,8 @@ export function dictate(host: DictationHost): DictationSession {
   let downloadTicker: ReturnType<typeof setInterval> | undefined;
   /** Modèle à installer, choisi par planEngine. */
   let quality: Quality | undefined;
+  /** Fin de l'animation « voix détectée », faute de nouveau résultat. */
+  let quietTimer: ReturnType<typeof setTimeout> | undefined;
   let grace: ReturnType<typeof setTimeout> | undefined;
   let restarts: number[] = [];
   /** Résultats définitifs déjà pris dans la session de reconnaissance courante. */
@@ -248,6 +253,7 @@ export function dictate(host: DictationHost): DictationSession {
     const active = document.activeElement;
     const lost = !active || active === document.body || (active === root.host && !panel.contains(root.activeElement));
     const inside = panel.contains(root.activeElement);
+    panel.classList.remove("listening");
     panel.replaceChildren(...children.filter((child): child is HTMLElement => !!child));
     if (inside || lost || focus) {
       (panel.querySelector<HTMLElement>(".btn.primary") ?? panel.querySelector<HTMLElement>(".btn"))?.focus({ preventScroll: true });
@@ -317,17 +323,34 @@ export function dictate(host: DictationHost): DictationSession {
       h(
         "p",
         { class: "dict-head" },
-        // Indicateur d'enregistrement, toujours visible tant que le micro est ouvert.
-        h("span", { class: "rec-dot", "aria-hidden": "true" }),
+        // Micro animé : ondes qui s'accélèrent quand la voix est détectée. Le point rouge reste l'indicateur
+        // d'enregistrement, visible tant que le micro est ouvert.
+        h("span", { class: "mic", "aria-hidden": "true" }, icon(ICONS.mic), h("span", { class: "rec-dot" })),
         h("strong", {}, m.title),
+        h("span", { class: "wave", "aria-hidden": "true" }, ...Array.from({ length: 5 }, () => h("i"))),
         time,
       ),
       text,
       engine === "cloud" && h("p", { class: "dict-note" }, m.cloudNote),
       actions(captureButton, cancelButton(), button(t.done, finish, true)),
     );
+    panel.classList.add("listening");
     paintText();
     paintButtons();
+  };
+
+  /**
+   * Voix détectée : le micro et l'onde s'animent plus fort. Sans nouveau résultat ni fin de parole signalée,
+   * l'animation retombe d'elle-même. Purement visuel : aucun son n'est analysé par le widget.
+   */
+  const hear = (ms = 1200) => {
+    panel.classList.add("speaking");
+    clearTimeout(quietTimer);
+    quietTimer = setTimeout(() => panel.classList.remove("speaking"), ms);
+  };
+  const quiet = () => {
+    clearTimeout(quietTimer);
+    panel.classList.remove("speaking");
   };
 
   /** Échec : le message dit quoi faire. Ce qui a déjà été dicté peut encore partir dans le formulaire. */
@@ -393,8 +416,11 @@ export function dictate(host: DictationHost): DictationSession {
       }
       interim = next.replace(/\s+/g, " ").trim();
       if (interim && phraseAt === null) phraseAt = elapsed();
+      hear();
       paintText();
     };
+    r.onspeechstart = () => hear(5000);
+    r.onspeechend = quiet;
     r.onerror = (event) => {
       if (closed || event.error === "no-speech" || event.error === "aborted") return;
       if (event.error === "service-not-allowed" && engine === "local" && host.cloud) {
@@ -471,10 +497,11 @@ export function dictate(host: DictationHost): DictationSession {
     clearInterval(ticker);
     clearInterval(downloadTicker);
     clearTimeout(grace);
+    quiet();
     const r = recognition;
     recognition = null;
     if (r) {
-      r.onresult = r.onerror = r.onend = null;
+      r.onresult = r.onerror = r.onend = r.onspeechstart = r.onspeechend = null;
       try {
         r.abort();
       } catch {

@@ -1584,7 +1584,9 @@ export class Widget {
 
     const setSending = (sending: boolean) => {
       sendButton.disabled = sending;
-      sendButton.toggleAttribute("aria-busy", sending);
+      // aria-busy="true" (un attribut vide vaudrait false pour les lecteurs d'écran).
+      if (sending) sendButton.setAttribute("aria-busy", "true");
+      else sendButton.removeAttribute("aria-busy");
       if (sending) sendButton.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), t.sending);
       else sendButton.textContent = t.send;
     };

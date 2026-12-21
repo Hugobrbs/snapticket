@@ -103,6 +103,13 @@ Autres variables : `--st-bg`, `--st-fg`, `--st-muted`, `--st-border`, `--st-dang
 
 `--st-accent-text` est l'accent utilisé comme texte ou contour : liens, choix sélectionné, focus. Il vaut l'accent en thème clair, et un accent éclairci en thème sombre. Fixez-le si votre accent est trop clair pour un fond blanc (un jaune, par exemple).
 
+Animations : le widget anime discrètement ses états à partir de la couleur principale.
+- **Dictée** : micro animé, onde qui suit la voix, liseré dégradé.
+- **Sélection, capture et envoi** : contour, ligne et bouton dégradés.
+- **Confirmation** : la confirmation s'affiche avec une onde.
+
+Les dégradés mêlent l'accent `--st-ai-a` (l'accent par défaut) à deux teintes voisines, `--st-ai-b` (rose) et `--st-ai-c` (cyan). Remplacez ces trois variables pour d'autres couleurs. Donnez-leur la valeur de l'accent pour un rendu sans dégradé. Si le système demande moins d'animations (`prefers-reduced-motion`), tout reste immobile.
+
 ## Frameworks
 
 Ces paquets (`@snapticket/react`, `vue`, `angular`, `core`) ne sont pas encore publiés sur npm. En attendant, chargez le script du hub (voir le [README](../README.md#2-ajouter-le-widget)), qui marche avec tous les frameworks.

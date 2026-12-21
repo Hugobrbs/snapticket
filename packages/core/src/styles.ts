@@ -29,6 +29,13 @@ export const styles = /* css */ `
   --st-shadow: 0 16px 32px -12px rgba(14, 18, 27, 0.1), 0 0 0 1px rgba(14, 18, 27, 0.04);
   --st-shadow-float: 0 12px 28px -8px rgba(14, 18, 27, 0.28), 0 2px 6px rgba(14, 18, 27, 0.08);
   --st-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Touches « IA » : la couleur principale et deux teintes voisines (rose, cyan) pour les dégradés animés. */
+  --st-ai-a: var(--st-accent);
+  --st-ai-b: color-mix(in oklab, var(--st-accent) 42%, #ec4899);
+  --st-ai-c: color-mix(in oklab, var(--st-accent) 42%, #22d3ee);
+  --st-ai-gradient: linear-gradient(90deg, var(--st-ai-a), var(--st-ai-b), var(--st-ai-c), var(--st-ai-a));
+  --st-ai-glow: color-mix(in srgb, var(--st-ai-b) 45%, transparent);
+  --st-ai-glow-alt: color-mix(in srgb, var(--st-ai-c) 50%, transparent);
   --st-x: 20px;
   --st-y: 20px;
   font-family: var(--st-font);
@@ -96,14 +103,23 @@ button { cursor: pointer; }
   padding: 0 16px 0 12px;
   border: 0;
   border-radius: 999px;
-  background: var(--st-accent);
+  --st-launch: var(--st-accent);
+  /* Reflet (hors champ au repos) au-dessus d'un dégradé discret vers la teinte voisine. */
+  background:
+    linear-gradient(110deg, transparent 38%, rgba(255, 255, 255, 0.34) 50%, transparent 62%) 160% 0 / 250% 100% no-repeat,
+    linear-gradient(135deg, var(--st-launch) 40%, color-mix(in oklab, var(--st-launch) 72%, var(--st-ai-b)));
   color: var(--st-on-accent);
   font-weight: 500;
   box-shadow: var(--st-shadow-float), 0 0 0 1px rgba(255, 255, 255, 0.18) inset;
-  transition: transform 0.2s var(--st-ease), background-color 0.2s ease, box-shadow 0.2s ease;
-  animation: st-pop 0.35s var(--st-ease) both;
+  transition: transform 0.2s var(--st-ease), background-position 0.8s var(--st-ease), box-shadow 0.2s ease;
+  animation: st-pop 0.35s var(--st-ease) both, st-sheen 1.1s ease 0.5s;
 }
-.launcher:hover { background: var(--st-accent-hover); transform: translateY(-2px); }
+.launcher:hover {
+  --st-launch: var(--st-accent-hover);
+  background-position: -60% 0, 0 0;
+  box-shadow: var(--st-shadow-float), 0 6px 20px -6px var(--st-ai-glow), 0 0 0 1px rgba(255, 255, 255, 0.18) inset;
+  transform: translateY(-2px);
+}
 .launcher:active { transform: translateY(0) scale(0.97); }
 .launcher svg { width: 18px; height: 18px; }
 /* Retour mis de côté : nombre de captures, en pastille claire sur le lanceur. */
@@ -121,6 +137,7 @@ button { cursor: pointer; }
   text-align: center;
 }
 .dictate {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -135,7 +152,23 @@ button { cursor: pointer; }
   transition: transform 0.2s var(--st-ease), background-color 0.2s ease;
   animation: st-pop 0.35s var(--st-ease) 0.05s both;
 }
-.dictate:hover { background: var(--st-weak); transform: translateY(-2px); }
+.dictate:hover { background: var(--st-weak); transform: translateY(-2px); box-shadow: var(--st-shadow-float), 0 6px 20px -6px var(--st-ai-glow); }
+/* Liseré « IA » : bande dégradée qui défile sur le bord (masque), au survol et au focus. */
+.dictate::before, .box::before, .hint::before, .pill::before, .toast::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--st-ai-gradient) 0 0 / 200% 100%;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: st-flow 3s linear infinite;
+}
+.dictate::before { opacity: 0; transition: opacity 0.3s ease; animation-play-state: paused; }
+.dictate:hover::before, .dictate:focus-visible::before { opacity: 1; animation-play-state: running; }
 .dictate:active { transform: translateY(0) scale(0.97); }
 .dictate svg { width: 18px; height: 18px; color: var(--st-accent-text); }
 @media (max-width: 480px) { .dictate span { display: none; } .dictate { padding: 0 11px; } }
@@ -178,7 +211,10 @@ button { cursor: pointer; }
   will-change: transform;
   transition: transform 0.12s var(--st-ease), width 0.12s var(--st-ease), height 0.12s var(--st-ease);
 }
+/* Contour dégradé qui défile par-dessus la bordure (sauf pendant le tracé, en pointillés). */
+.box::before { inset: -2px; padding: 2px; border-radius: 6px; animation-duration: 2.4s; }
 .box.drawing { border-style: dashed; transition: none; }
+.box.drawing::before { display: none; }
 .box-label {
   position: absolute;
   left: -4px;
@@ -219,6 +255,7 @@ button { cursor: pointer; }
   cursor: default;
   animation: st-drop 0.35s var(--st-ease) both;
 }
+.hint::before { padding: 1px; opacity: 0.85; animation-duration: 5s; }
 .hint > span { white-space: normal; }
 .hint .count {
   min-width: 18px;
@@ -262,6 +299,7 @@ button { cursor: pointer; }
   transform: translateX(-50%);
   animation: st-rise-centered 0.3s var(--st-ease) both;
 }
+.pill::before { animation-duration: 1.6s; }
 /* Capture différée : décompte discret dans un coin, hors capture et transparent au pointeur. */
 .countdown {
   position: fixed;
@@ -286,8 +324,8 @@ button { cursor: pointer; }
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--st-accent);
-  box-shadow: 0 0 0 4px var(--st-accent-ring);
+  background: linear-gradient(135deg, var(--st-ai-a), var(--st-ai-b));
+  box-shadow: 0 0 0 4px var(--st-accent-ring), 0 0 10px var(--st-ai-glow);
   animation: st-pulse 1s ease-in-out infinite;
 }
 .countdown kbd {
@@ -299,12 +337,14 @@ button { cursor: pointer; }
   color: rgba(255, 255, 255, 0.72);
 }
 .spinner {
+  flex-shrink: 0;
   width: 14px;
   height: 14px;
-  border: 2px solid currentColor;
-  border-right-color: transparent;
   border-radius: 50%;
-  animation: st-spin 0.7s linear infinite;
+  background: conic-gradient(from 90deg, transparent 12%, currentColor);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+  animation: st-spin 0.8s linear infinite;
 }
 
 /* Boutons -------------------------------------------------------------------- */
@@ -325,8 +365,21 @@ button { cursor: pointer; }
 }
 .btn:hover { background: var(--st-weak); color: var(--st-fg); box-shadow: none; }
 .btn:active { transform: scale(0.97); }
-.btn.primary { background: var(--st-accent); color: var(--st-on-accent); box-shadow: 0 1px 2px rgba(14, 18, 27, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.12) inset; }
-.btn.primary:hover { background: var(--st-accent-hover); }
+.btn.primary {
+  background:
+    linear-gradient(110deg, transparent 38%, rgba(255, 255, 255, 0.28) 50%, transparent 62%) 160% 0 / 250% 100% no-repeat,
+    var(--st-accent);
+  color: var(--st-on-accent);
+  box-shadow: 0 1px 2px rgba(14, 18, 27, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.12) inset;
+  transition: background-color 0.2s ease, background-position 0.7s var(--st-ease), color 0.2s ease, box-shadow 0.2s ease, transform 0.15s var(--st-ease);
+}
+.btn.primary:hover { background-color: var(--st-accent-hover); background-position: -60% 0, 0 0; }
+/* Envoi en cours : la couleur principale et ses teintes voisines défilent dans le bouton. */
+.btn.primary[aria-busy="true"] {
+  background: linear-gradient(110deg, var(--st-ai-a) 20%, color-mix(in oklab, var(--st-ai-a) 55%, var(--st-ai-b)) 40%, color-mix(in oklab, var(--st-ai-a) 55%, var(--st-ai-c)) 60%, var(--st-ai-a) 80%) 0 0 / 200% 100%;
+  opacity: 1;
+  animation: st-flow 1.6s linear infinite;
+}
 .btn.primary:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--st-bg), 0 0 0 4px var(--st-accent-ring); }
 .btn:disabled { cursor: progress; opacity: 0.75; transform: none; }
 .btn svg { width: 16px; height: 16px; flex-shrink: 0; }
@@ -375,6 +428,7 @@ button { cursor: pointer; }
 .backdrop.leaving { pointer-events: none; animation: st-fade-out 0.18s ease both; }
 .backdrop.leaving .dialog { animation: st-dialog-out 0.18s ease both; }
 .dialog header {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -392,6 +446,32 @@ button { cursor: pointer; }
   color: var(--st-accent-text);
 }
 .dialog .badge svg { width: 18px; height: 18px; }
+.dialog .badge { position: relative; }
+.dialog .badge::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  padding: 1.5px;
+  border-radius: 50%;
+  background: conic-gradient(var(--st-ai-a), var(--st-ai-b), var(--st-ai-c), var(--st-ai-a));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: st-spin 6s linear infinite;
+}
+/* Ligne dégradée sous l'en-tête, qui s'accélère pendant un envoi. */
+.dialog header::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1.5px;
+  background: var(--st-ai-gradient) 0 0 / 200% 100%;
+  opacity: 0.7;
+  animation: st-flow 6s linear infinite;
+}
+.dialog:has([aria-busy="true"]) header::after { opacity: 1; animation-duration: 1.2s; }
 .dialog .heading { flex: 1; min-width: 0; }
 .dialog h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; letter-spacing: -0.011em; }
 .dialog .subtitle { margin: 0; font-size: 13px; color: var(--st-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -578,7 +658,18 @@ textarea.input { min-height: 96px; resize: vertical; }
 .toast.pos-top-right, .toast.pos-top-left { top: calc(var(--st-y) + 56px); }
 .toast a { color: var(--st-accent-text); font-weight: 500; text-decoration: none; }
 .toast a:hover { text-decoration: underline; }
-.toast .dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--st-success); box-shadow: 0 0 0 4px color-mix(in srgb, var(--st-success) 18%, transparent); }
+.toast .dot { position: relative; flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--st-success); box-shadow: 0 0 0 4px color-mix(in srgb, var(--st-success) 18%, transparent); }
+.toast::before { animation: st-flow 1.4s linear, st-fade-out 0.5s ease 1.1s forwards; }
+.toast .dot:not(.pending)::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: conic-gradient(var(--st-success), var(--st-ai-c), var(--st-ai-b), var(--st-success));
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+  animation: st-burst 0.9s ease-out 0.25s both;
+}
 /* En file d'attente : point de la couleur principale qui pulse doucement. */
 .toast .dot.pending { background: var(--st-accent); box-shadow: 0 0 0 4px var(--st-accent-ring); animation: st-pulse 1.6s ease-in-out infinite; }
 
@@ -622,12 +713,24 @@ textarea.input { min-height: 96px; resize: vertical; }
 
 /* Déjà signalé ? ---------------------------------------------------------------- */
 .similar {
+  position: relative;
   display: grid;
   gap: 8px;
   padding: 12px;
+  overflow: hidden;
   border-radius: 14px;
   background: var(--st-weak);
-  box-shadow: 3px 0 0 var(--st-accent-text) inset, 0 0 0 1px var(--st-border) inset;
+  box-shadow: 0 0 0 1px var(--st-border) inset;
+}
+.similar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: linear-gradient(180deg, var(--st-ai-a), var(--st-ai-b), var(--st-ai-c), var(--st-ai-a)) 0 0 / 100% 200%;
+  animation: st-flow-y 4s linear infinite;
 }
 .similar:not([hidden]) { animation: st-rise 0.35s var(--st-ease) both; }
 .similar-title { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; margin: 0; font-size: 13px; color: var(--st-muted); }
@@ -659,11 +762,22 @@ textarea.input { min-height: 96px; resize: vertical; }
 @keyframes st-dialog-out { to { opacity: 0; transform: translateY(6px) scale(0.98); } }
 @keyframes st-spin { to { transform: rotate(360deg); } }
 @keyframes st-pulse { 50% { opacity: 0.45; } }
+@keyframes st-flow { to { background-position: -200% 0; } }
+@keyframes st-flow-y { to { background-position: 0 -200%; } }
+@keyframes st-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@keyframes st-sheen { from { background-position: 160% 0, 0 0; } to { background-position: -60% 0, 0 0; } }
+@keyframes st-burst { from { transform: scale(0.6); opacity: 1; } to { transform: scale(2.4); opacity: 0; } }
 @keyframes st-shake {
   20%, 60% { transform: translateX(-4px); }
   40%, 80% { transform: translateX(4px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 1ms !important; animation-delay: 0ms !important; transition-duration: 1ms !important; }
+  /* Une seule itération : une animation infinie à 1 ms clignoterait. */
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
 }
 `;

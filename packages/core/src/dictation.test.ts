@@ -26,6 +26,8 @@ class FakeRecognition {
   onresult: ((event: unknown) => void) | null = null;
   onerror: ((event: { error: string }) => void) | null = null;
   onend: (() => void) | null = null;
+  onspeechstart: (() => void) | null = null;
+  onspeechend: (() => void) | null = null;
   started = false;
   aborted = false;
   stopped = false;
@@ -108,6 +110,34 @@ describe("dictée : moteurs", () => {
     expect($(".dict-text .interim").textContent).toBe("le bouton");
     r.say("Le bouton exporter ne répond pas.");
     expect($(".dict-text").textContent).toBe("Le bouton exporter ne répond pas.");
+  });
+
+  it("micro animé : pastille « écoute », voix détectée par les résultats et les débuts de parole", async () => {
+    start();
+    await listening();
+    const r = current();
+    expect(pill()!.classList.contains("listening")).toBe(true);
+    expect(shadow().querySelector(".dictation .mic svg")).not.toBeNull();
+    expect(shadow().querySelectorAll(".dictation .wave i")).toHaveLength(5);
+    expect(pill()!.classList.contains("speaking")).toBe(false);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    r.say("le bouton", false);
+    expect(pill()!.classList.contains("speaking")).toBe(true);
+    vi.advanceTimersByTime(1300); // plus de résultat : l'animation retombe
+    expect(pill()!.classList.contains("speaking")).toBe(false);
+
+    r.onspeechstart!();
+    expect(pill()!.classList.contains("speaking")).toBe(true);
+    r.onspeechend!();
+    expect(pill()!.classList.contains("speaking")).toBe(false);
+    vi.useRealTimers();
+
+    // Arrêt : plus d'écoute, ni de voix détectée.
+    r.onspeechstart!();
+    $<HTMLButtonElement>(".dictation .btn.ghost").click(); // Annuler
+    expect(r.onspeechstart).toBeNull();
+    expect(pill()?.classList.contains("speaking") ?? false).toBe(false);
   });
 
   it("modèle à télécharger : proposé une fois, puis l'écoute démarre", async () => {
