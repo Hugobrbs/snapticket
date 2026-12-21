@@ -29,6 +29,11 @@ export const styles = /* css */ `
 .dict-text { max-height: 100px; margin: 0; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .dict-text .interim, .dict-placeholder { color: var(--st-muted); }
 .dict-note, .dict-message { margin: 0; font-size: 13px; color: var(--st-muted); }
+/* Téléchargement du modèle : barre indéterminée (le navigateur ne donne pas d'avancement). */
+.dict-progress { position: relative; height: 4px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--st-accent) 16%, transparent); }
+.dict-progress::after { content: ""; position: absolute; inset: 0; width: 40%; border-radius: inherit; background: var(--st-accent); animation: st-dict-progress 1.4s ease-in-out infinite; }
+@keyframes st-dict-progress { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { .dict-progress::after { animation: none; width: 100%; opacity: .45; } }
 .dict-message { color: var(--st-fg); }
 .dict-error { padding-left: 10px; box-shadow: 3px 0 0 var(--st-danger) inset; }
 .dict-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }

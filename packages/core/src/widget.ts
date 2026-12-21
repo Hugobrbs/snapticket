@@ -1698,6 +1698,7 @@ export class Widget {
     }
     const metadata = cleanMetadata(this.options.metadata?.());
     if (metadata) report.metadata = metadata;
+    if (this.options.target) report.target = this.options.target;
     return report;
   }
 

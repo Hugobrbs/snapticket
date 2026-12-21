@@ -23,6 +23,8 @@ const fr = {
     `La dictée se fait sur votre appareil. Téléchargez une fois le modèle vocal (${lang}) : rien n'est envoyé à un service vocal.`,
   download: "Télécharger le modèle",
   downloading: "Téléchargement du modèle vocal…",
+  downloadOnce: "Une seule fois pour cette langue : ensuite, la dictée démarre tout de suite, même sans connexion.",
+  downloadSlow: "C'est plus long que d'habitude. Vous pouvez annuler et écrire votre retour en attendant.",
   ask: "Joindre une partie de l'écran ?",
   askArea: "Zone ou élément",
   askNone: "Sans capture",
@@ -44,6 +46,8 @@ const en: typeof fr = {
   install: (lang) => `Dictation runs on your device. Download the voice model (${lang}) once: nothing is sent to a speech service.`,
   download: "Download the model",
   downloading: "Downloading the voice model…",
+  downloadOnce: "Only once for this language: after that, dictation starts right away, even offline.",
+  downloadSlow: "This is taking longer than usual. You can cancel and type your report meanwhile.",
   ask: "Attach part of the screen?",
   askArea: "Area or element",
   askNone: "No screenshot",
@@ -115,11 +119,25 @@ interface Recognition {
 
 type Availability = "available" | "downloadable" | "downloading" | "unavailable";
 
+/**
+ * Modèle demandé : « dictation » (parole continue, un locuteur) ; « command » (phrases courtes) est le défaut
+ * du navigateur, moins bon pour décrire un problème. Un navigateur qui ne connaît pas quality l'ignore.
+ */
+type Quality = "command" | "dictation" | "conversation";
+interface ModelOptions {
+  langs: string[];
+  processLocally: boolean;
+  quality?: Quality;
+}
+
 interface RecognitionClass {
   new (): Recognition;
-  available?(options: { langs: string[]; processLocally: boolean }): Promise<Availability>;
-  install?(options: { langs: string[]; processLocally: boolean }): Promise<boolean>;
+  available?(options: ModelOptions): Promise<Availability>;
+  install?(options: ModelOptions): Promise<boolean>;
 }
+
+/** Durée après laquelle le téléchargement du modèle est signalé comme long. */
+const SLOW_DOWNLOAD_MS = 60_000;
 
 export const DEFAULT_MAX_DURATION_MS = 5 * 60_000;
 /** Après stop(), délai d'attente des derniers résultats avant de conclure quand même. */
@@ -129,7 +147,7 @@ const RESTARTS = { max: 5, windowMs: 10_000 };
 
 type Engine = DictationResult["engine"];
 /** Suite au clic sur « Dicter » : démarrer, proposer le modèle vocal, ou expliquer ce qui manque. */
-export type EnginePlan = { start: Engine } | { install: true } | { error: string };
+export type EnginePlan = { start: Engine } | { install: true; quality?: Quality } | { error: string };
 
 function classes(): { local?: RecognitionClass; any?: RecognitionClass } {
   const scope = window as unknown as { SpeechRecognition?: RecognitionClass; webkitSpeechRecognition?: RecognitionClass };
@@ -144,15 +162,23 @@ export async function planEngine(lang: string, cloud: boolean, m: DictationMessa
   const { local, any } = classes();
   if (!any) return { error: m.unsupported };
   if (local && typeof local.available === "function") {
-    let status: Availability = "unavailable";
-    try {
-      status = await local.available({ langs: [lang], processLocally: true });
-    } catch {
-      // Langue invalide (SyntaxError) : comme une langue non prise en charge.
+    const check = async (quality?: Quality): Promise<Availability> => {
+      try {
+        return await local.available!({ langs: [lang], processLocally: true, ...(quality && { quality }) });
+      } catch {
+        return "unavailable"; // langue invalide (SyntaxError) : comme une langue non prise en charge
+      }
+    };
+    // Modèle de dictée d'abord ; à défaut, celui des commandes, qui reconnaît aussi une parole continue.
+    let quality: Quality | undefined = "dictation";
+    let status = await check(quality);
+    if (status === "unavailable") {
+      quality = undefined;
+      status = await check();
     }
     if (status === "available") return { start: "local" };
     // « downloadable » couvre aussi un modèle déjà installé, que seul install() révèle : on le propose une fois.
-    if (status === "downloadable" || status === "downloading") return { install: true };
+    if (status === "downloadable" || status === "downloading") return { install: true, ...(quality && { quality }) };
     return cloud ? { start: "cloud" } : { error: m.language(lang) };
   }
   // Pas de reconnaissance sur l'appareil vérifiable (Safari, Chrome ancien) : en ligne, si le projet l'accepte.
@@ -185,6 +211,10 @@ export function dictate(host: DictationHost): DictationSession {
   /** Fin de l'écoute : la durée ne compte pas le temps passé ensuite sur un message ou une question. */
   let endedAt: number | null = null;
   let ticker: ReturnType<typeof setInterval> | undefined;
+  /** Chrono du téléchargement du modèle (le navigateur ne donne pas d'avancement). */
+  let downloadTicker: ReturnType<typeof setInterval> | undefined;
+  /** Modèle à installer, choisi par planEngine. */
+  let quality: Quality | undefined;
   let grace: ReturnType<typeof setTimeout> | undefined;
   let restarts: number[] = [];
   /** Résultats définitifs déjà pris dans la session de reconnaissance courante. */
@@ -249,6 +279,30 @@ export function dictate(host: DictationHost): DictationSession {
 
   const showWaiting = (message: string) =>
     show(false, h("p", { class: "dict-head", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), message), actions(cancelButton()));
+
+  /**
+   * Téléchargement du modèle : install() ne rapporte aucun avancement, seulement sa fin. On montre une barre
+   * indéterminée, le temps écoulé, ce que ce téléchargement apporte, et, s'il dure, qu'on peut écrire en attendant.
+   */
+  const showDownloading = () => {
+    const started = performance.now();
+    const spent = h("span", { class: "dict-time" }, "0:00");
+    const slow = h("p", { class: "dict-note dict-slow", hidden: true }, m.downloadSlow);
+    show(
+      false,
+      h("p", { class: "dict-head", role: "status" }, h("strong", {}, m.downloading), spent),
+      h("div", { class: "dict-progress", "aria-hidden": "true" }),
+      h("p", { class: "dict-note" }, m.downloadOnce),
+      slow,
+      actions(cancelButton()),
+    );
+    clearInterval(downloadTicker);
+    downloadTicker = setInterval(() => {
+      const ms = performance.now() - started;
+      spent.textContent = clock(ms);
+      if (ms >= SLOW_DOWNLOAD_MS) slow.hidden = false;
+    }, 1000);
+  };
 
   const showInstall = () =>
     show(
@@ -396,13 +450,14 @@ export function dictate(host: DictationHost): DictationSession {
   };
 
   async function install() {
-    showWaiting(m.downloading);
+    showDownloading();
     let ok = false;
     try {
-      ok = (await Class.local?.install?.({ langs: [lang], processLocally: true })) === true;
+      ok = (await Class.local?.install?.({ langs: [lang], processLocally: true, ...(quality && { quality }) })) === true;
     } catch {
       ok = false;
     }
+    clearInterval(downloadTicker);
     if (closed) return;
     if (ok) startListening("local");
     else if (host.cloud) startListening("cloud");
@@ -414,6 +469,7 @@ export function dictate(host: DictationHost): DictationSession {
     listening = false;
     if (startedAt && endedAt === null) endedAt = performance.now();
     clearInterval(ticker);
+    clearInterval(downloadTicker);
     clearTimeout(grace);
     const r = recognition;
     recognition = null;
@@ -491,7 +547,10 @@ export function dictate(host: DictationHost): DictationSession {
   void planEngine(lang, host.cloud, m).then((plan) => {
     if (closed) return;
     if ("start" in plan) startListening(plan.start);
-    else if ("install" in plan) showInstall();
+    else if ("install" in plan) {
+      quality = plan.quality;
+      showInstall();
+    }
     else showError(plan.error);
   });
 

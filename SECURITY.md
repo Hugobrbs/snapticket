@@ -18,10 +18,12 @@ Le endpoint des rapports est public : il est joignable depuis le navigateur de n
 | Risque | Protection |
 |---|---|
 | Vol du jeton de l'outil de tickets | Le jeton reste côté serveur (hub ou route de l'app). Il n'est jamais envoyé au navigateur ni écrit dans les tickets. |
-| Consignes injectées dans un agent (prompt injection) | L'agent n'est assigné que si l'auteur est vérifié (SSO, Cloudflare Access, session de l'app). En tête de chaque ticket, un avertissement rappelle à l'agent que le contenu est une donnée à analyser. Seule la consigne de l'équipe (`dictationBrief`, écrite dans la config) passe avant cet avertissement. Tout le texte du testeur (description, dictée, légendes) vient après, échappé et borné : il ne peut ni imiter la consigne ni les repères « → Capture N », écrits par le serveur. |
+| Consignes injectées dans un agent (prompt injection) | L'agent n'est assigné que si l'auteur est vérifié (SSO, Cloudflare Access, session de l'app). En tête de chaque ticket, un avertissement rappelle à l'agent que le contenu est une donnée à analyser. Seule la consigne de l'équipe (`dictationBrief`, écrite dans la config du serveur, jamais par une app) passe avant cet avertissement. Tout le texte du testeur (description, dictée, légendes) vient après, échappé et borné : il ne peut ni imiter la consigne ni les repères « → Capture N », écrits par le serveur. |
 | Markdown malveillant (pixel espion, lien caché, faux titre, mention, HTML) | Le texte libre est échappé, les valeurs techniques passent en code, et le seul lien est l'URL de la page, normalisée. |
 | Caractères invisibles ou bidirectionnels, séquences ANSI | Retirés de toutes les chaînes à la validation. |
 | Rapports envoyés depuis un autre site | Origines autorisées par projet. Une origine `"*"` est servie sans cookies et refusée avec une identité vérifiée. |
+| Cible des tickets choisie par l'app (`snapticket.config.json`, `report.target`) | Elle passe par le navigateur : n'importe qui peut l'écrire. Refusée sauf si le projet l'autorise (`appTarget`), éventuellement limitée à une liste de projets (`projectIds`). Chaque outil n'accepte qu'une liste blanche stricte : colonnes, labels et agent par type, projet et agent pour Multica ; hors Multica, jamais le dépôt, le projet ni l'équipe. Tout champ inconnu, réservé ou invalide fait refuser le retour. La cible est bornée (8 Ko, 20 types, 10 labels de 50 caractères, sans caractère invisible), et l'agent n'est toujours assigné que pour un auteur vérifié. Le widget ne lit le fichier que sur l'origine de la page. |
+| Projet joker `"*"` | Même contrôle d'origine qu'un projet nommé. La limite de débit compte par nom de projet réel, avec un plafond commun par IP (10 fois la limite) : varier le nom ne la contourne pas. La clé doit avoir la forme d'un nom de projet. |
 | Saturation (débit, mémoire, connexions lentes) | Le projet, l'origine et la limite par IP (préfixe /64 en IPv6) sont vérifiés avant la lecture du corps. S'y ajoutent des tailles maximales, une limite de requêtes simultanées, une mémoire bornée et des délais d'expiration. |
 | IP usurpée par `X-Forwarded-For` | Par défaut, seule l'IP de la socket compte. Derrière un proxy, l'IP retenue est celle que ce proxy ajoute, jamais celle écrite par le client. |
 | Faux fichier image, images en trop | Le nombre d'images est contrôlé avant leur lecture et doit correspondre aux captures. Le type de chacune est lu dans ses octets (PNG, JPEG, WebP), jamais dans le `Content-Type` déclaré. Une image refusée par l'outil est remplacée par une note, sans bloquer le ticket. |
@@ -35,11 +37,20 @@ Le endpoint des rapports est public : il est joignable depuis le navigateur de n
 | Étapes de reproduction trop bavardes | Seuls le libellé ou le rôle d'un élément sont gardés, jamais une valeur saisie. Le texte des éléments masqués et les jetons des URL sont retirés. |
 | Chemins des fichiers sources en production | Le plugin de build est désactivé par défaut sur un build de production. |
 
+### Ce qu'une app ne choisit jamais
+
+Une app peut régler dans son `snapticket.config.json` où et comment ses tickets sont créés, si le hub l'autorise. Deux réglages restent toujours dans la config du serveur, même avec un outil maison qui accepterait tout :
+- **`dictationBrief`** : c'est le seul texte placé avant l'avertissement « donnée, pas consigne », donc lu par l'agent comme une consigne de l'équipe. Venu du navigateur, il donnerait à n'importe qui le moyen de piloter l'agent : l'avertissement ne protégerait plus rien.
+- **`allowUnverifiedAgent`** : il lève la règle « agent seulement pour un auteur vérifié ». Le laisser à l'app, c'est laisser l'attaquant décider s'il peut lancer l'agent.
+
+Pour la même raison, `allowPublicScreenshots` (GitHub) et `assignees` (assigner Copilot lance un agent) restent au serveur. Le ticket ne garde que la part choisie par l'app : un réglage durci dans le hub s'applique aussi aux tickets déjà créés.
+
 ## Bonnes pratiques de déploiement
 
 - Lister des origines précises (`https://recette.app.fr`), pas `"*"`.
 - Placer la recette derrière un SSO, et brancher `cloudflareAccess` ou `identify`, pour avoir des auteurs vérifiés.
 - Garder `allowUnverifiedAgent` désactivé, sauf sur un hub fermé (VPN, réseau privé).
+- N'activer `appTarget` qu'avec des auteurs vérifiés (`cloudflareAccess` et `requireIdentity`, ou `identify`), et le limiter aux projets de l'organisation avec `projectIds`. Le hub avertit au démarrage sinon.
 - Régler `trustProxy` sur le nombre exact de proxys devant le hub, ou `ipHeader` sur l'en-tête de votre plateforme.
 - Ne jamais utiliser `"provider": "memory"` en production : le hub le refuse quand `NODE_ENV=production`.
 - Donner au compte du hub le minimum de droits : un membre dédié, limité aux projets concernés (jeton GitHub à grain fin, jeton de projet GitLab…).

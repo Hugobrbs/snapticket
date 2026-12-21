@@ -20,7 +20,7 @@ import type { HubConfig } from "./config";
 import { viewer } from "./viewer";
 
 /** Outil de tickets choisi par la configuration. Le secret vient de l'environnement (config.token). */
-function createProvider(config: HubConfig): Provider<never> {
+function createProvider(config: HubConfig): Provider<unknown> {
   const token = config.token!;
   switch (config.provider) {
     case "multica":
@@ -30,22 +30,22 @@ function createProvider(config: HubConfig): Provider<never> {
         workspace: config.multica!.workspace,
         webUrl: config.multica!.webUrl,
         headers: config.providerHeaders,
-      }) as Provider<never>;
+      }) as Provider<unknown>;
     case "github":
-      return github({ token, ...(config.github?.apiUrl && { apiUrl: config.github.apiUrl }) }) as Provider<never>;
+      return github({ token, ...(config.github?.apiUrl && { apiUrl: config.github.apiUrl }) }) as Provider<unknown>;
     case "gitlab":
-      return gitlab({ token, ...(config.gitlab?.apiUrl && { apiUrl: config.gitlab.apiUrl }) }) as Provider<never>;
+      return gitlab({ token, ...(config.gitlab?.apiUrl && { apiUrl: config.gitlab.apiUrl }) }) as Provider<unknown>;
     case "jira":
-      return jira({ token, ...config.jira! }) as Provider<never>;
+      return jira({ token, ...config.jira! }) as Provider<unknown>;
     case "linear":
-      return linear({ apiKey: token, ...(config.linear?.apiUrl && { apiUrl: config.linear.apiUrl }) }) as Provider<never>;
+      return linear({ apiKey: token, ...(config.linear?.apiUrl && { apiUrl: config.linear.apiUrl }) }) as Provider<unknown>;
     case "memory":
       throw new Error("memory est créé par createHub");
   }
 }
 
 /** Application du hub en Fetch API : testable sans serveur HTTP. */
-export function createHub(config: HubConfig, provider?: Provider<never>) {
+export function createHub(config: HubConfig, provider?: Provider<unknown>) {
   let tickets: StoredTicket[] | null = null;
   if (!provider) {
     if (config.provider === "memory") {
@@ -55,7 +55,7 @@ export function createHub(config: HubConfig, provider?: Provider<never>) {
         limit: config.memoryLimit,
       });
       tickets = memory.tickets;
-      provider = memory as Provider<never>;
+      provider = memory as Provider<unknown>;
     } else {
       provider = createProvider(config);
     }
@@ -63,9 +63,9 @@ export function createHub(config: HubConfig, provider?: Provider<never>) {
 
   // Les cibles ont été validées par loadConfig selon l'outil : le handler les transmet telles quelles,
   // avec les options de dictée du projet (consigne pour l'agent, libellé).
-  const reports = createSnapticketHandler<never>({
+  const reports = createSnapticketHandler<unknown>({
     provider,
-    projects: config.projects as Record<string, ProjectConfig<never>>,
+    projects: config.projects as Record<string, ProjectConfig<unknown>>,
     locale: config.locale,
     requireIdentity: config.requireIdentity,
     ...(config.rateLimit !== undefined && { rateLimit: config.rateLimit }),
@@ -91,9 +91,11 @@ export function createHub(config: HubConfig, provider?: Provider<never>) {
   async function route(request: Request, pathname: string): Promise<Response> {
     if (pathname === "/health") return Response.json({ ok: true });
     if (pathname === "/v1/reports") return reports(request);
-    // Le hub sert aussi le widget : un projet n'ajoute qu'une balise <script>, toujours à jour.
-    if (pathname === "/snapticket.js" && (request.method === "GET" || request.method === "HEAD")) {
-      return widgetScript(request);
+    // Le hub sert aussi le widget : un projet n'ajoute qu'une balise <script>, toujours à jour. Et le schéma
+    // de snapticket.config.json, pour l'autocomplétion dans l'éditeur ("$schema").
+    if (request.method === "GET" || request.method === "HEAD") {
+      const asset = Object.hasOwn(ASSETS, pathname) ? ASSETS[pathname] : undefined;
+      if (asset) return serveAsset(request, asset);
     }
     if (tickets && request.method === "GET") {
       const page = viewer(tickets, pathname);
@@ -109,30 +111,47 @@ const SECURITY_HEADERS = {
   "X-Frame-Options": "DENY",
 };
 
-let widget: Promise<{ body: Uint8Array; etag: string }> | null = null;
+interface Asset {
+  /** Fichier publié par @snapticket/core. */
+  specifier: string;
+  type: string;
+  /** En-têtes en plus (le schéma, public, se lit aussi depuis un éditeur dans le navigateur). */
+  headers?: Record<string, string>;
+  /** Lu et haché une seule fois par processus : le fichier ne change qu'au déploiement. */
+  loaded?: Promise<{ body: Uint8Array; etag: string }> | null;
+}
 
-/** Lu et haché une seule fois par processus : le fichier ne change qu'au déploiement. */
-function loadWidget() {
-  widget ??= (async () => {
-    const body = await readFile(createRequire(import.meta.url).resolve("@snapticket/core/global"));
+const ASSETS: Record<string, Asset> = {
+  "/snapticket.js": { specifier: "@snapticket/core/global", type: "text/javascript; charset=utf-8" },
+  "/snapticket.schema.json": {
+    specifier: "@snapticket/core/snapticket.schema.json",
+    type: "application/schema+json; charset=utf-8",
+    headers: { "Access-Control-Allow-Origin": "*" },
+  },
+};
+
+function loadAsset(asset: Asset) {
+  asset.loaded ??= (async () => {
+    const body = await readFile(createRequire(import.meta.url).resolve(asset.specifier));
     const etag = `"${createHash("sha256").update(body).digest("base64url").slice(0, 22)}"`;
     return { body: new Uint8Array(body), etag };
   })().catch((error: unknown) => {
-    widget = null;
+    asset.loaded = null;
     throw error;
   });
-  return widget;
+  return asset.loaded;
 }
 
 // no-cache + ETag : le navigateur revalide à chaque chargement (304 sans corps), une mise à jour du hub est donc vue tout de suite.
-// cross-origin : le script est chargé par les apps en recette, sur d'autres origines.
-async function widgetScript(request: Request): Promise<Response> {
-  const { body, etag } = await loadWidget();
+// cross-origin : le script est chargé par les apps en recette, sur d'autres origines ; le schéma, par les éditeurs.
+async function serveAsset(request: Request, asset: Asset): Promise<Response> {
+  const { body, etag } = await loadAsset(asset);
   const headers = {
-    "Content-Type": "text/javascript; charset=utf-8",
+    "Content-Type": asset.type,
     "Cache-Control": "no-cache",
     "Cross-Origin-Resource-Policy": "cross-origin",
     ETag: etag,
+    ...asset.headers,
   };
   if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
   return new Response(request.method === "HEAD" ? null : (body as BodyInit), { headers });

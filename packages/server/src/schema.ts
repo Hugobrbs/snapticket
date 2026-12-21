@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isPlainObject, jsonBytes, MAX_APP_TARGET_BYTES } from "./app-target";
 
 // Schéma du rapport envoyé par @snapticket/core. Tout ce qui vient du navigateur est borné et nettoyé :
 // le rapport est écrit par n'importe qui (le endpoint est public) et finit dans un outil de tickets,
@@ -148,6 +149,16 @@ export const DictationSchema = z.object({
     .optional(),
 });
 
+/**
+ * Cible choisie par l'app (champ target de son snapticket.config.json) : objet JSON de 8 Ko au plus. Son
+ * contenu n'est validé qu'ensuite, par le fournisseur (parseAppTarget), et seulement si le projet l'autorise.
+ * L'objet reçu est gardé tel quel (pas recopié) : une clé « __proto__ » reste une clé, refusée plus loin.
+ */
+const AppTargetSchema = z.custom<Record<string, unknown>>(
+  (value) => isPlainObject(value) && jsonBytes(value) <= MAX_APP_TARGET_BYTES,
+  `Objet JSON de ${MAX_APP_TARGET_BYTES / 1024} Ko au plus attendu`,
+);
+
 const ReportObject = z.object({
   version: z.literal(1),
   id: z.uuid(),
@@ -205,6 +216,7 @@ const ReportObject = z.object({
     .transform((steps) => steps.slice(-MAX_STEPS))
     .optional(),
   dictation: DictationSchema.optional(),
+  target: AppTargetSchema.optional(),
   createdAt: isoDate,
 });
 

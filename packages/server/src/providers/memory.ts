@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { findSince } from "../find";
 import { renderMarkdown, ticketTitle } from "../markdown";
 import type { Report } from "../schema";
@@ -24,6 +25,8 @@ export interface StoredTicket {
   screenshots?: Screenshot[];
   /** Libellés ajoutés par le serveur (ex. « dictée »). */
   labels?: string[];
+  /** Cible effective reçue : celle du projet, précisée par l'app (report.target) s'il l'autorise. */
+  target?: unknown;
   reporter?: Identity;
   /** Statut normalisé ; modifiable à la main pour la démo (ex. "to_validate" pour tester « Valider »). */
   status: TicketStatus;
@@ -57,6 +60,9 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
   return {
     name: "memory",
     tickets,
+    // Essais et tests : l'app peut tout choisir (objet JSON, borné par le schéma du rapport), sauf ce que le
+    // handler réserve au serveur. La cible effective est gardée sur le ticket, pour vérification.
+    parseAppTarget: (raw: unknown) => z.record(z.string(), z.unknown()).parse(raw),
     async createTicket(input) {
       const { report, reporter, locale } = input;
       const images = imagesOf(input);
@@ -76,6 +82,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
         report,
         ...(images[0] && { screenshot: images[0], screenshots: images }),
         ...(input.labels?.length && { labels: input.labels }),
+        ...(input.target !== undefined && { target: input.target }),
         ...(reporter && { reporter }),
         status: "open",
         comments: [],

@@ -3,6 +3,8 @@ import type { FeedbackType, SnapticketInstance, SnapticketOptions } from "./type
 
 /** Identifiant de type accepté par le serveur (routage, labels). */
 const TYPE_ID = /^[a-z0-9_-]{1,50}$/i;
+/** Taille maximale de la cible acceptée par le serveur (report.target sérialisé). */
+const MAX_TARGET_BYTES = 8 * 1024;
 
 let current: Widget | null = null;
 
@@ -24,7 +26,11 @@ export function init(options: SnapticketOptions): SnapticketInstance {
     throw new Error("[snapticket] endpoint et project sont obligatoires");
   }
   current?.destroy();
-  const widget = new Widget({ ...options, ...(options.types && { types: validTypes(options.types) }) });
+  const widget = new Widget({
+    ...options,
+    ...(options.types && { types: validTypes(options.types) }),
+    target: validTarget(options.target),
+  });
   current = widget;
   const instance: SnapticketInstance = {
     open: (mode) => widget.open(mode),
@@ -37,6 +43,27 @@ export function init(options: SnapticketOptions): SnapticketInstance {
   };
   widgets.set(instance, widget);
   return instance;
+}
+
+/**
+ * Cible de l'app : un objet JSON, copié une fois (le rapport en file hors ligne doit se cloner, et l'app ne
+ * peut plus le modifier en cours de route). Le serveur la valide : ici, seulement un avertissement.
+ */
+function validTarget(target: unknown): Record<string, unknown> | undefined {
+  if (target === undefined) return undefined;
+  try {
+    if (target && typeof target === "object" && !Array.isArray(target)) {
+      const json = JSON.stringify(target);
+      if (new TextEncoder().encode(json).length > MAX_TARGET_BYTES) {
+        console.warn("[snapticket] target dépasse 8 Ko : le serveur refusera les retours");
+      }
+      return JSON.parse(json) as Record<string, unknown>;
+    }
+  } catch {
+    // Référence circulaire, BigInt… : ignorée comme une valeur qui n'est pas un objet.
+  }
+  console.warn("[snapticket] target ignoré : objet JSON attendu");
+  return undefined;
 }
 
 function validTypes(types: FeedbackType[]): FeedbackType[] {

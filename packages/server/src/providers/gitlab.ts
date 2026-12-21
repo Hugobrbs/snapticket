@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { appLabel, appLabels, byType } from "../app-target";
 import { renderMarkdown, ticketTitle } from "../markdown";
 import type {
   CommentInput,
@@ -61,6 +63,12 @@ export const DEFAULT_GITLAB_LABELS: Record<string, string[]> = {
 };
 
 const DEFAULT_TO_VALIDATE = "to-validate";
+
+/** Ce qu'une app peut choisir (champ target) : labels par type et label « à valider ». Le projet reste au serveur. */
+const GitLabAppTarget = z.strictObject({
+  labels: byType(appLabels).optional(),
+  toValidateLabel: appLabel.optional(),
+});
 
 export class GitLabError extends Error {
   constructor(
@@ -130,6 +138,8 @@ export function gitlab(options: GitLabOptions): Provider<GitLabTarget> {
 
   return {
     name: "gitlab",
+
+    parseAppTarget: (raw: unknown): Partial<GitLabTarget> => GitLabAppTarget.parse(raw),
 
     async createTicket(input: TicketInput<GitLabTarget>): Promise<TicketResult> {
       const { report, reporter, target, locale } = input;

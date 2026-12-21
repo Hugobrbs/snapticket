@@ -12,6 +12,7 @@ import {
   type ActionContext,
   type ActionName,
 } from "./actions";
+import { checkAppTargetOption, mergeTargets, readAppTarget, type AppChoice } from "./app-target";
 import { FIND_WINDOW_MS } from "./find";
 import { attachedClientIp, ipKey, json, readLimited } from "./http";
 import { createReportSchema, DEFAULT_MAX_CAPTURES, MAX_CAPTURES_LIMIT, type Report } from "./schema";
@@ -34,7 +35,11 @@ import type { Identity, Locale, ProjectConfig, Provider, Screenshot, TicketResul
 
 export interface HandlerOptions<TTarget> {
   provider: Provider<TTarget>;
-  /** Projets acceptés, par clé (la clé "project" envoyée par le widget). */
+  /**
+   * Projets acceptés, par clé (la clé "project" envoyée par le widget). L'entrée "*" sert à tout projet
+   * non listé (un hub pour toute une organisation, chaque app réglée par son snapticket.config.json) : même
+   * contrôle d'origine, compteurs de débit par clé de projet réelle. Une entrée nommée garde la priorité.
+   */
   projects: Record<string, ProjectConfig<TTarget>>;
   /** Identité vérifiée de l'auteur (SSO, session de l'app, cloudflareAccess()…). */
   identify?: (request: Request) => Identity | null | undefined | Promise<Identity | null | undefined>;
@@ -128,6 +133,16 @@ const RESEND_AGE_MS = 10_000;
 const MAX_BRIEF_CHARS = 4000;
 const MAX_LABEL_CHARS = 50;
 const DEFAULT_DICTATION_LABEL: Record<Locale, string> = { fr: "dictée", en: "dictation" };
+/** Entrée de projects qui sert à tout projet non listé. */
+const ANY_PROJECT = "*";
+/** Clé de projet acceptée par l'entrée "*" : celle du schéma du rapport (report.project). */
+const PROJECT_KEY = /^[\w.-]{1,100}$/;
+/**
+ * Derrière l'entrée "*", chaque nom de projet a son compteur : sans plafond commun, varier le nom suffirait
+ * à contourner la limite. Toutes les apps de l'entrée "*" partagent donc aussi, par IP, un compteur de
+ * JOKER_RATE_FACTOR fois la limite.
+ */
+const JOKER_RATE_FACTOR = 10;
 
 export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget>) {
   const locale = options.locale ?? "en";
@@ -138,9 +153,13 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     throw new Error(`[snapticket] maxScreenshots : entier entre 1 et ${MAX_CAPTURES_LIMIT}`);
   }
   const reportSchema = createReportSchema({ maxCaptures: maxScreenshots });
-  for (const [name, project] of Object.entries(options.projects)) checkDictationOptions(name, project);
+  for (const [name, project] of Object.entries(options.projects)) {
+    checkDictationOptions(name, project);
+    checkAppTargetOption(name, project.appTarget, options.provider.name, typeof options.provider.parseAppTarget === "function");
+  }
   const maxConcurrent = options.maxConcurrent ?? 16;
-  const limiter = options.rateLimit === false ? null : createRateLimiter(options.rateLimit ?? { max: 30, windowMs: 10 * 60_000 });
+  const rateLimit = options.rateLimit === false ? false : (options.rateLimit ?? { max: 30, windowMs: 10 * 60_000 });
+  const limiter = rateLimit === false ? null : createRateLimiter(rateLimit);
   const idempotency = createIdempotencyStore(options.idempotencyTtlMs ?? 24 * 3600_000);
   const dedupe = options.dedupe ?? "provider";
   if (!DEDUPE_LEVELS.includes(dedupe)) throw new Error('[snapticket] dedupe : "memory", "store" ou "provider"');
@@ -150,6 +169,11 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
   const getIp = options.clientIp ?? attachedClientIp;
   const lookupLimit = options.lookupRateLimit ?? (options.rateLimit === false ? false : { max: 120, windowMs: 10 * 60_000 });
   const lookupLimiter = lookupLimit === false ? null : createRateLimiter(lookupLimit);
+  const hasJoker = Object.hasOwn(options.projects, ANY_PROJECT);
+  const jokerLimit = (limit: { max: number; windowMs: number } | false) =>
+    hasJoker && limit !== false ? createRateLimiter({ max: limit.max * JOKER_RATE_FACTOR, windowMs: limit.windowMs }) : null;
+  const jokerLimiter = jokerLimit(rateLimit);
+  const jokerLookupLimiter = jokerLimit(lookupLimit);
   const store = options.store === false ? null : (options.store ?? memoryStore());
   const actions: ActionContext<TTarget> | null = store && {
     provider: options.provider,
@@ -167,7 +191,24 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     throw new Error('[snapticket] origins: ["*"] est incompatible avec identify : listez les origines de recette');
   }
 
-  const findProject = (key: string) => (Object.hasOwn(options.projects, key) ? options.projects[key] : undefined);
+  /** Entrée nommée, sinon l'entrée "*" pour une clé bien formée. La clé "*" elle-même n'est pas un projet. */
+  const findProject = (key: string): ProjectConfig<TTarget> | undefined => {
+    if (key === ANY_PROJECT) return undefined;
+    if (Object.hasOwn(options.projects, key)) return options.projects[key];
+    return hasJoker && PROJECT_KEY.test(key) ? options.projects[ANY_PROJECT] : undefined;
+  };
+  const viaJoker = (key: string) => hasJoker && !Object.hasOwn(options.projects, key);
+
+  /** Compteur du projet, et compteur commun des apps de l'entrée "*". */
+  const takeRate = (
+    counter: ReturnType<typeof createRateLimiter> | null,
+    joker: ReturnType<typeof createRateLimiter> | null,
+    ip: string,
+    key: string | null,
+  ) => {
+    if (counter && !counter.take(`${ip}:${key ?? "*"}`)) return false;
+    return !(joker && key !== null && viaJoker(key) && !joker.take(ip));
+  };
 
   /** Origine : liste du projet (mode hub, CORS), sinon même origine uniquement (route dans l'app). */
   const checkOrigin = (project: ProjectConfig<TTarget>, origin: string | null, request: Request) => {
@@ -205,7 +246,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       cors = check.cors;
     }
 
-    if (limiter && !limiter.take(`${ipKey(getIp(request) ?? undefined)}:${announced ?? "*"}`)) {
+    if (!takeRate(limiter, jokerLimiter, ipKey(getIp(request) ?? undefined), announced)) {
       return json({ error: "Too many reports, retry later" }, 429, { ...cors, "Retry-After": "60" });
     }
 
@@ -235,7 +276,9 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     if (!result.success) {
       return json({ error: "Invalid report", details: z.flattenError(result.error).fieldErrors }, 400, cors);
     }
-    const report = result.data;
+    // La cible choisie par l'app n'est pas transmise au fournisseur avec le rapport : elle n'entre dans la
+    // cible effective qu'après les contrôles plus bas.
+    const { target: rawTarget, ...report } = result.data;
 
     let project = announcedProject;
     if (announced !== null && report.project !== announced) return json({ error: "Project mismatch" }, 400, cors);
@@ -249,6 +292,15 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
 
     const verified = await options.identify?.(request);
     if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
+
+    // Cible choisie par l'app : autorisée par le projet, validée par le fournisseur (liste blanche).
+    let app: AppChoice<TTarget> | undefined;
+    if (rawTarget !== undefined) {
+      const read = readAppTarget<TTarget>(rawTarget, project.appTarget, options.provider.parseAppTarget?.bind(options.provider));
+      if (!read.ok) return json({ error: read.error, ...(read.details && { details: read.details }) }, 400, cors);
+      app = read;
+    }
+
     const reporter: Identity | undefined = verified
       ? { ...verified, verified: true }
       : report.reporter && (report.reporter.name || report.reporter.email)
@@ -291,6 +343,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       reporter,
       verified,
       project,
+      app,
       resent: (sendAttempt(request.headers.get("x-snapticket-attempt")) ?? 1) >= 2,
     });
     const ticket = outcome.then((o) => o.ticket);
@@ -318,12 +371,15 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       reporter?: Identity;
       verified: Identity | null | undefined;
       project: ProjectConfig<TTarget>;
+      /** Choix de l'app (report.target), déjà validé. */
+      app?: AppChoice<TTarget>;
       /** Le widget annonce un renvoi (X-Snapticket-Attempt ≥ 2). */
       resent: boolean;
     },
   ): Promise<{ ticket: TicketResult; created: boolean }> {
     const context = { project: report.project, reportId: report.id };
-    const target = input.project.target;
+    // Cible effective : celle du projet, précisée par l'app. Elle sert aussi à la recherche dans l'outil.
+    const target = input.app ? mergeTargets(input.project.target, input.app.target) : input.project.target;
 
     // b. Store : redémarrage (fileStore), autre instance si le store est partagé. Lecture locale ou d'un
     // aller-retour : faite à chaque envoi.
@@ -350,7 +406,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
 
     // d. Création. La consigne de l'équipe et le libellé ne concernent que les rapports dictés.
     const dictated = report.dictation !== undefined;
-    const label = input.project.dictationLabel ?? DEFAULT_DICTATION_LABEL[locale];
+    const label = input.app?.dictationLabel ?? input.project.dictationLabel ?? DEFAULT_DICTATION_LABEL[locale];
     const brief = input.project.dictationBrief?.trim();
     const ticket = await options.provider.createTicket({
       report,
@@ -363,7 +419,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       ...(dictated && brief && { agentBrief: brief }),
       onWarning: (error, detail) => onError(error, { ...context, ...detail }),
     });
-    await remember(request, report, ticket, input.verified);
+    await remember(request, report, ticket, input.verified, input.app?.target);
     return { ticket, created: true };
   }
 
@@ -406,12 +462,19 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
    * une clé mal formée est ignorée (le ticket est créé quand même). Une panne du store ne fait pas
    * échouer la création : le ticket existe déjà dans l'outil.
    */
-  async function remember(request: Request, report: Report, ticket: TicketResult, identity: Identity | null | undefined) {
+  async function remember(
+    request: Request,
+    report: Report,
+    ticket: TicketResult,
+    identity: Identity | null | undefined,
+    appTarget: Partial<TTarget> | undefined,
+  ) {
     if (!store) return;
     try {
       const raw = request.headers.get("x-snapticket-key");
       const key = raw !== null && REPORTER_KEY.test(raw) ? await hashReporterKey(raw) : undefined;
-      await store.add(ticketRecord(report, ticket, { key, identity: identity ? { ...identity, verified: true } : undefined }));
+      const reporter = { key, identity: identity ? { ...identity, verified: true } : undefined };
+      await store.add(ticketRecord(report, ticket, reporter, appTarget as object | undefined));
     } catch (error) {
       onError(error, { project: report.project, reportId: report.id, action: "store" });
     }
@@ -437,8 +500,9 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       return json({ error: "Not supported by the ticketing service" }, 501, cors);
     }
 
-    const counter = name === "similar" || name === "mine" ? lookupLimiter : limiter;
-    if (counter && !counter.take(`${ipKey(getIp(request) ?? undefined)}:${announced}`)) {
+    const lookup = name === "similar" || name === "mine";
+    const counter = lookup ? lookupLimiter : limiter;
+    if (!takeRate(counter, lookup ? jokerLookupLimiter : jokerLimiter, ipKey(getIp(request) ?? undefined), announced)) {
       return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
     }
 

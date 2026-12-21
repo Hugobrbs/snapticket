@@ -1,0 +1,172 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "snapticket.config.json",
+  "description": "Réglages du widget Snapticket, versionnés dans le code de l'app. Même forme que les options de init(), sans les fonctions. L'endpoint, l'activation et l'utilisateur restent dans le code ou l'environnement de l'app.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string", "description": "Schéma pour l'autocomplétion. Ignoré par le widget." },
+    "project": {
+      "type": "string",
+      "pattern": "^[\\w.-]{1,100}$",
+      "description": "Clé du projet dans la config du hub. Sans entrée à ce nom, le hub applique son entrée \"*\"."
+    },
+    "env": { "type": "string", "maxLength": 50, "description": "Environnement recopié dans le ticket (recette, preprod…). Souvent passé en data-env." },
+    "release": { "type": "string", "maxLength": 100, "description": "Version ou commit déployé. Souvent passé en data-release." },
+    "locale": { "enum": ["fr", "en"], "description": "Langue de l'interface. Défaut : langue du navigateur." },
+    "position": {
+      "enum": ["bottom-right", "bottom-left", "top-right", "top-left"],
+      "description": "Coin du bouton. Défaut : bottom-right."
+    },
+    "offset": {
+      "type": "object",
+      "description": "Distance du bouton aux bords, en pixels. Défaut : { \"x\": 20, \"y\": 20 }.",
+      "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+      "additionalProperties": false
+    },
+    "accentColor": { "type": "string", "description": "Couleur principale (CSS), ex. \"#45277F\"." },
+    "theme": { "enum": ["light", "dark", "auto"], "description": "Défaut : light. auto suit le réglage du système." },
+    "cssVars": {
+      "type": "object",
+      "description": "Variables CSS du widget, pour reprendre la charte : --st-font, --st-accent, --st-radius…",
+      "propertyNames": { "pattern": "^--st-" },
+      "additionalProperties": { "type": "string" }
+    },
+    "zIndex": { "type": "integer", "description": "Défaut : 2147483000." },
+    "launcher": { "type": "boolean", "description": "Affiche le bouton flottant. Défaut : true." },
+    "hotkey": {
+      "description": "Raccourci clavier, ex. \"alt+shift+s\" (mod = Cmd sur macOS, Ctrl ailleurs). false pour le désactiver.",
+      "anyOf": [{ "type": "string" }, { "const": false }]
+    },
+    "askReporter": { "type": "boolean", "description": "Demande nom et e-mail quand l'app ne passe pas l'utilisateur. Défaut : true." },
+    "types": {
+      "type": "array",
+      "description": "Types de retour proposés. Défaut : bug, improvement, idea, question. L'id sert au routage (target.routing).",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9_-]{1,50}$", "description": "Identifiant stable, en minuscules (bug, idea…)." },
+          "label": { "type": "string", "description": "Libellé affiché. Défaut : celui de la langue pour les types connus." },
+          "severity": { "type": "boolean", "description": "Propose le champ « gravité » pour ce type." }
+        }
+      }
+    },
+    "screenshot": { "type": "boolean", "description": "Joint une capture d'écran. Défaut : true." },
+    "console": { "type": "boolean", "description": "Enregistre les erreurs console. Défaut : true." },
+    "network": { "type": "boolean", "description": "Enregistre les requêtes en échec. Défaut : true." },
+    "steps": { "type": "boolean", "description": "Enregistre les étapes de reproduction (jamais les valeurs saisies). Défaut : true." },
+    "captureDelay": { "type": "integer", "minimum": 1, "maximum": 10, "description": "Décompte de « Dans 3 s », en secondes. Défaut : 3." },
+    "maxCaptures": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20,
+      "description": "Captures par retour. Défaut : 5. Le hub doit en accepter autant (maxScreenshots)."
+    },
+    "dictation": {
+      "description": "Dictée vocale. false pour retirer « Dicter ».",
+      "anyOf": [
+        { "const": false },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "lang": { "type": "string", "description": "Langue de la reconnaissance (BCP 47), ex. \"fr-FR\"." },
+            "cloud": { "type": "boolean", "description": "Permet le service en ligne du navigateur (le son part chez son éditeur). Défaut : false." },
+            "maxDurationMs": { "type": "integer", "minimum": 1, "maximum": 3600000, "description": "Durée maximale d'une dictée, en millisecondes. Défaut : 300000 (5 min), une heure au plus." }
+          }
+        }
+      ]
+    },
+    "mask": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Sélecteurs masqués sur la capture, en plus des champs sensibles."
+    },
+    "target": { "$ref": "#/definitions/target" }
+  },
+  "definitions": {
+    "uuid": { "type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$" },
+    "typeId": { "type": "string", "pattern": "^[a-z0-9_-]{1,50}$" },
+    "label": { "type": "string", "minLength": 1, "maxLength": 50, "pattern": "^[^,]+$" },
+    "labels": { "type": "array", "maxItems": 10, "items": { "$ref": "#/definitions/label" } },
+    "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "status": {
+      "enum": ["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"],
+      "description": "Statut Multica (colonne du tableau)."
+    },
+    "labelsByType": {
+      "type": "object",
+      "description": "Labels par type de retour, ex. { \"bug\": [\"bug\", \"recette\"] }.",
+      "propertyNames": { "$ref": "#/definitions/typeId" },
+      "maxProperties": 20,
+      "additionalProperties": { "$ref": "#/definitions/labels" }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": { "$ref": "#/definitions/status" },
+        "priority": { "enum": ["urgent", "high", "medium", "low", "none"], "description": "Sans priorité fixée, un bug suit la gravité choisie." },
+        "labels": { "$ref": "#/definitions/labels", "description": "Noms de labels Multica existants." },
+        "assignAgent": { "type": "boolean", "description": "Assigne l'issue à l'agent (auteur vérifié seulement)." },
+        "runAgent": { "type": "boolean", "description": "Lance l'agent tout de suite. false : assignée, en attente." }
+      }
+    },
+    "target": {
+      "type": "object",
+      "description": "Où et comment le hub crée les tickets de cette app. Le hub doit l'autoriser (appTarget sur le projet ou l'entrée \"*\"), sinon les retours sont refusés (400). Fusionné sur la cible du hub : routing type par type, puis champ par champ.",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": { "$ref": "#/definitions/uuid", "description": "Multica : UUID du projet. Le hub peut restreindre la liste (appTarget.projectIds)." },
+        "agentId": { "$ref": "#/definitions/uuid", "description": "Multica : UUID de l'agent, assigné seulement si l'auteur est vérifié." },
+        "routing": {
+          "type": "object",
+          "description": "Multica : colonne (status), priorité, labels et agent par type de retour.",
+          "propertyNames": { "$ref": "#/definitions/typeId" },
+          "maxProperties": 20,
+          "additionalProperties": { "$ref": "#/definitions/route" }
+        },
+        "reopenStatus": { "$ref": "#/definitions/status", "description": "Multica : statut d'un ticket rouvert par le testeur. Défaut : todo." },
+        "labels": { "$ref": "#/definitions/labelsByType", "description": "GitHub, GitLab, Jira : labels par type de retour." },
+        "toValidateLabel": { "$ref": "#/definitions/label", "description": "GitHub, GitLab : label qui veut dire « corrigé, à revalider ». Défaut : to-validate." },
+        "issueTypes": {
+          "type": "object",
+          "description": "Jira : type d'issue par type de retour. Défaut : Bug pour bug, Task sinon.",
+          "propertyNames": { "$ref": "#/definitions/typeId" },
+          "maxProperties": 20,
+          "additionalProperties": { "$ref": "#/definitions/name" }
+        },
+        "priorities": {
+          "description": "Jira : priorité par gravité d'un bug, ou false pour ne jamais la fixer.",
+          "anyOf": [
+            { "const": false },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "blocking": { "$ref": "#/definitions/name" },
+                "major": { "$ref": "#/definitions/name" },
+                "minor": { "$ref": "#/definitions/name" }
+              }
+            }
+          ]
+        },
+        "toValidateStatus": { "$ref": "#/definitions/name", "description": "Jira : statut qui veut dire « corrigé, à revalider »." },
+        "labelIds": {
+          "type": "object",
+          "description": "Linear : labels (UUID) par type de retour.",
+          "propertyNames": { "$ref": "#/definitions/typeId" },
+          "maxProperties": 20,
+          "additionalProperties": { "type": "array", "maxItems": 10, "items": { "$ref": "#/definitions/uuid" } }
+        },
+        "toValidateState": { "$ref": "#/definitions/name", "description": "Linear : état qui veut dire « corrigé, à revalider »." },
+        "dictationLabel": {
+          "description": "Libellé ajouté aux tickets dictés, à la place de celui du hub. false : aucun.",
+          "anyOf": [{ "const": false }, { "$ref": "#/definitions/label" }]
+        }
+      }
+    }
+  }
+}

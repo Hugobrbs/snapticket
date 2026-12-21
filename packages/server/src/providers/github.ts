@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { appLabel, appLabels, byType } from "../app-target";
 import { renderMarkdown, ticketTitle, type RenderedImage } from "../markdown";
 import type { Report } from "../schema";
 import { imagesOf } from "../types";
@@ -71,6 +73,16 @@ export const DEFAULT_GITHUB_LABELS: Record<string, string[]> = {
 };
 
 export const GITHUB_ASSETS_BRANCH = "snapticket-assets";
+
+/**
+ * Ce qu'une app peut choisir (snapticket.config.json, champ target) : labels par type et label « à
+ * valider ». Le dépôt, les personnes assignées (Copilot lance un agent) et allowPublicScreenshots restent
+ * dans la config du serveur.
+ */
+const GitHubAppTarget = z.strictObject({
+  labels: byType(appLabels).optional(),
+  toValidateLabel: appLabel.optional(),
+});
 
 const REPO_CACHE_MS = 5 * 60_000;
 const DEFAULT_TO_VALIDATE = "to-validate";
@@ -251,6 +263,8 @@ export function github(options: GitHubOptions): Provider<GitHubTarget> {
 
   return {
     name: "github",
+
+    parseAppTarget: (raw: unknown): Partial<GitHubTarget> => GitHubAppTarget.parse(raw),
 
     async createTicket(input: TicketInput<GitHubTarget>): Promise<TicketResult> {
       const { report, reporter, target, locale } = input;

@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { appLabels, appText, byType } from "../app-target";
 import { renderMarkdown, ticketTitle, type RenderedImage } from "../markdown";
 import type { Report } from "../schema";
 import { imagesOf } from "../types";
@@ -78,6 +80,22 @@ export const DEFAULT_JIRA_PRIORITIES: Record<NonNullable<Report["severity"]>, st
 };
 
 const MAX_DESCRIPTION = 32_000;
+
+/** Nom Jira (type d'issue, priorité, statut) choisi par une app. */
+const jiraName = appText(100);
+
+/**
+ * Ce qu'une app peut choisir (snapticket.config.json, champ target) : type d'issue et labels par type,
+ * priorités par gravité, statut « à valider ». Le projet et les transitions restent au serveur.
+ */
+const JiraAppTarget = z.strictObject({
+  issueTypes: byType(jiraName).optional(),
+  labels: byType(appLabels).optional(),
+  priorities: z
+    .union([z.literal(false), z.strictObject({ blocking: jiraName.optional(), major: jiraName.optional(), minor: jiraName.optional() })])
+    .optional(),
+  toValidateStatus: jiraName.optional(),
+});
 
 export class JiraError extends Error {
   constructor(
@@ -195,6 +213,8 @@ export function jira(options: JiraOptions): Provider<JiraTarget> {
 
   return {
     name: "jira",
+
+    parseAppTarget: (raw: unknown): Partial<JiraTarget> => JiraAppTarget.parse(raw),
 
     async createTicket(input: TicketInput<JiraTarget>): Promise<TicketResult> {
       const { report, reporter, target, locale } = input;

@@ -1,6 +1,6 @@
 # Référence
 
-- [Widget](#widget) : options, attributs du script, charte graphique
+- [Widget](#widget) : options, attributs du script, config dans le projet, charte graphique
 - [Frameworks](#frameworks) : React, Vue, Angular, Svelte, Solid, Astro, sans framework
 - [Hub](#hub) : configuration, variables d'environnement, proxy
 - [Route serveur sans hub](#route-serveur-sans-hub) : Next.js, Hono, Express, relais
@@ -34,6 +34,7 @@
 | `mask` | | Sélecteurs masqués sur la capture, en plus des champs sensibles (voir [Données sensibles](#données-sensibles)). |
 | `headers`, `credentials` | | En-têtes ajoutés à l'envoi (objet ou fonction asynchrone). `credentials: "include"` pour un hub protégé par cookie. |
 | `metadata` | | Fonction qui renvoie des données libres : compte, tenant, feature flags… |
+| `target` | | Où et comment le hub crée les tickets de l'app (projet, colonnes, labels…), envoyé dans chaque retour. Le hub doit l'autoriser (`appTarget`). Voir [Config dans le projet](#config-dans-le-projet). |
 | `beforeSend` | | Modifie le rapport avant l'envoi, ou l'annule en renvoyant `false`. |
 | `onSubmitted`, `onError` | | Callbacks. |
 | `nonce` | nonce d'un `<script nonce>` | CSP stricte, pour les navigateurs sans feuilles de style construites. |
@@ -51,9 +52,40 @@ Le widget reste au-dessus de l'app et utilisable dans ses fenêtres modales (`<d
 
 ### Attributs du script
 
-`data-endpoint` et `data-project` sont requis. Les autres attributs sont optionnels : `data-env`, `data-release`, `data-locale`, `data-position`, `data-offset="100,36"`, `data-accent`, `data-theme`, `data-hotkey`, `data-credentials`, `data-capture-delay`, `data-max-captures`, `data-dictation="false"`, `data-dictation-cloud="true"`, `data-dictation-lang="fr-FR"`, `data-nonce`.
+`data-endpoint` est requis, avec `data-project` ou `data-config` (voir plus bas). Les autres attributs sont optionnels : `data-env`, `data-release`, `data-locale`, `data-position`, `data-offset="100,36"`, `data-accent`, `data-theme`, `data-hotkey`, `data-credentials`, `data-capture-delay`, `data-max-captures`, `data-dictation="false"`, `data-dictation-cloud="true"`, `data-dictation-lang="fr-FR"`, `data-nonce`.
 
 Pour passer l'utilisateur ou des callbacks, chargez le script sans `data-endpoint`, puis appelez `window.Snapticket.init({ … })`.
+
+### Config dans le projet
+
+`snapticket.config.json` garde dans le code de l'app tout ce qui ne change pas d'un environnement à l'autre : même forme que les options de `init()`, sans les fonctions. Exemple complet : [README](../README.md#config-dans-le-projet).
+
+- **Clés lues** : `project`, `env`, `release`, `locale`, `position`, `offset`, `accentColor`, `theme`, `cssVars`, `zIndex`, `launcher`, `hotkey`, `askReporter`, `types`, `screenshot`, `console`, `network`, `steps`, `captureDelay`, `maxCaptures`, `dictation`, `mask`, `target`. `$schema` est ignoré.
+- **Restent dans le code** : `endpoint`, `credentials`, `headers`, `user` et `nonce`, avec l'activation (variable d'environnement, balise ajoutée en préprod). Présentes dans le fichier, elles sont ignorées avec un avertissement, comme une clé inconnue.
+- **`data-config="/snapticket.config.json"`** : le widget télécharge le fichier sur l'origine de la page seulement, redirections comprises. Une autre origine est refusée sans être contactée. Les `data-*` de la balise l'emportent ; `dictation` et `offset` sont fusionnés champ par champ.
+- **Erreur** (réseau, HTTP, JSON invalide, valeur du mauvais type, `project` manquant) : un message dans la console, aucun widget, aucune exception dans la page.
+- **Sans la balise** (React, Vue…) : importez le JSON et passez-le à `init({ ...config, endpoint })`.
+- **Autocomplétion** : `"$schema": "https://<hub>/snapticket.schema.json"`. Le schéma est aussi publié dans `@snapticket/core/snapticket.schema.json`.
+
+`target` part tel quel dans chaque retour (`report.target`, 8 Ko au plus). Le serveur ne l'accepte que si le projet l'autorise (`appTarget`), et seulement pour ce que l'outil permet à une app de choisir :
+
+| Outil | L'app peut choisir | Reste au hub |
+|---|---|---|
+| Multica | `projectId`, `agentId`, `routing` (20 types, et par type : `status`, `priority`, `labels` (10), `assignAgent`, `runAgent`), `reopenStatus` | `allowUnverifiedAgent` |
+| GitHub | `labels` par type, `toValidateLabel` | `owner`, `repo`, `assignees`, `allowPublicScreenshots` |
+| GitLab | `labels` par type, `toValidateLabel` | `projectId` |
+| Jira | `issueTypes`, `labels` par type, `priorities`, `toValidateStatus` | `projectKey`, `transitions` |
+| Linear | `labelIds` par type, `toValidateState` | `teamId`, `projectId` |
+
+S'y ajoute, pour tous les outils, `dictationLabel` (libellé des tickets dictés). `dictationBrief` n'est jamais lu dans `target`.
+
+Statuts Multica permis : `backlog`, `todo`, `in_progress`, `in_review`, `done`, `blocked`, `cancelled`. Une clé de type s'écrit en minuscules (`a-z`, `0-9`, `-`, `_`). Un label fait 50 caractères au plus, sans virgule.
+
+La cible de l'app est fusionnée sur celle du projet dans le hub : objet par objet, `routing` type par type puis champ par champ. Les champs de l'app l'emportent ; une liste remplace celle du hub (`"labels": []` retire les labels du type). L'agent n'est toujours assigné que pour un auteur vérifié.
+
+Le ticket garde la part de l'app (`appTarget` dans la mémoire des tickets). Statut, « Mes retours », validation, réouverture, commentaires et doublons la réappliquent sur la cible actuelle du hub : un réglage de sécurité durci dans le hub vaut aussi pour les tickets déjà créés.
+
+Un champ inconnu, réservé ou invalide fait refuser le retour (`400 Invalid target`, avec le détail), plutôt que d'être ignoré : une faute dans le fichier se voit au premier envoi, et une valeur forgée ne passe jamais en silence.
 
 ### Charte graphique
 
@@ -120,10 +152,12 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 |---|---|---|
 | `provider` | `"multica"` | `"github"`, `"gitlab"`, `"jira"`, `"linear"`, ou `"memory"` pour des essais locaux : tickets sur `/tickets`, écoute sur `127.0.0.1`, refusé si `NODE_ENV=production`. |
 | `multica`, `github`, `gitlab`, `jira`, `linear` | | Section de l'outil choisi (voir [Outils de tickets](#outils-de-tickets)). |
-| `projects.<clé>.origins` | | Origines autorisées : `https://recette.app.fr`, `https://*.preview.app.fr`. `"*"` accepte n'importe quel site, sans cookies, et refuse l'identité vérifiée. |
-| `projects.<clé>.target` | | Cible dans l'outil : projet Multica, dépôt GitHub… Une clé inconnue est refusée au démarrage. |
-| `projects.<clé>.dictationBrief` | | Consigne de l'équipe pour l'agent, placée en tête des tickets dictés, avant l'avertissement (4000 caractères au plus). Texte de confiance : il vient de la config, jamais d'un testeur. |
-| `projects.<clé>.dictationLabel` | `"dictée"` / `"dictation"` | Libellé des tickets dictés, ou `false`. Multica ne l'applique que s'il existe déjà dans l'espace ; Linear ne l'applique pas (identifiants de libellé seulement). |
+| `projects.<clé>.origins` | | Origines autorisées : `https://recette.app.fr`, `https://*.preview.app.fr`. `"*"` accepte n'importe quel site, sans cookies, et refuse l'identité vérifiée. Le joker couvre les sous-domaines, pas `preview.app.fr` lui-même ; un port s'écrit dans le motif. |
+| `projects.<clé>.target` | | Cible dans l'outil : projet Multica, dépôt GitHub… Une clé inconnue est refusée au démarrage. Avec `appTarget`, ce sont les défauts que l'app précise. |
+| `projects."*"` | | Entrée qui sert à tout projet non listé : un seul hub pour toute l'organisation. Même contrôle d'origine. Une entrée nommée garde la priorité. |
+| `projects.<clé>.appTarget` | `false` | L'app peut préciser la cible dans son `snapticket.config.json` : `true`, ou `{ "projectIds": [...] }` pour limiter les projets visables. Sinon, un retour qui porte une cible est refusé (`400 Target not allowed`). |
+| `projects.<clé>.dictationBrief` | | Consigne de l'équipe pour l'agent, placée en tête des tickets dictés, avant l'avertissement (4000 caractères au plus). Texte de confiance : il vient de la config, jamais d'un testeur ni d'une app. Sur `"*"`, elle sert à toutes les apps sans entrée propre. |
+| `projects.<clé>.dictationLabel` | `"dictée"` / `"dictation"` | Libellé des tickets dictés, ou `false`. Multica ne l'applique que s'il existe déjà dans l'espace ; Linear ne l'applique pas (identifiants de libellé seulement). L'app peut le remplacer (`target.dictationLabel`) si `appTarget` l'autorise. |
 | `maxScreenshots` | `5` | Captures par retour, de 1 à 20. |
 | `maxConcurrent` | `16` | Retours traités en même temps ; au-delà, `503` et le widget réessaie. Environ 20 Mo de mémoire par retour en cours au pire : `8` pour un conteneur limité à 256 Mo. |
 | `dataDir` | | Dossier où le hub écrit la mémoire des tickets (`tickets.jsonl`). Sans lui, doublons et « Mes retours » repartent de zéro à chaque redémarrage. L'image Docker utilise `/data`. Ignoré en mode memory. |
@@ -131,7 +165,7 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `locale` | `"en"` | Langue des tickets. |
 | `cloudflareAccess` | | `{ teamDomain, audience }` : auteur vérifié par le JWT Cloudflare Access. |
 | `requireIdentity` | `false` | Refuse les retours sans auteur vérifié. |
-| `rateLimit` | 30 / 10 min | `{ max, windowMs }` par IP et par projet, ou `false`. |
+| `rateLimit` | 30 / 10 min | `{ max, windowMs }` par IP et par projet, ou `false`. Derrière `"*"`, chaque nom de projet a son compteur, et toutes ces apps partagent en plus, par IP, un plafond de 10 fois la limite : changer de nom ne la contourne pas. |
 | `trustProxy` | `false` | Nombre de proxys de confiance devant le hub (`true` = 1). L'IP retenue est celle que votre proxy ajoute à `X-Forwarded-For`, jamais celle écrite par le client. |
 | `ipHeader` | | En-tête d'IP posé par la plateforme : `cf-connecting-ip` derrière Cloudflare, `fly-client-ip` sur Fly.io… À utiliser seulement si le hub n'est joignable que par elle. |
 | `publicUrl`, `memoryLimit` | | Mode memory : URL des liens, nombre de tickets gardés (200). |
@@ -146,9 +180,10 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 Endpoints :
 - `POST /v1/reports` ;
 - `GET /snapticket.js`, servi avec un ETag et revalidé à chaque chargement ;
+- `GET /snapticket.schema.json` : schéma de `snapticket.config.json`, pour l'autocomplétion (`"$schema"`) ;
 - `GET /health`.
 
-Au démarrage, le hub avertit d'une configuration risquée : agent sans identité vérifiée, origine `"*"`, `allowUnverifiedAgent`.
+Au démarrage, le hub avertit d'une configuration risquée : agent sans identité vérifiée, origine `"*"` (plus fort sur l'entrée `"*"`), `allowUnverifiedAgent`, `appTarget` sans `requireIdentity` ni `cloudflareAccess`.
 
 ## Route serveur sans hub
 
@@ -180,7 +215,7 @@ Options du handler :
 - `maxScreenshotBytes` : 5 Mo par image ;
 - `maxScreenshots` : 5 captures par retour (1 à 20) ;
 - `maxConcurrent` : 16. Au pire, environ 2 × `maxBodyBytes` de mémoire par retour en cours : baissez-le sur une petite machine plutôt que les tailles ;
-- `projects.<clé>.dictationBrief` et `dictationLabel` : comme dans le hub ;
+- `projects.<clé>.dictationBrief`, `dictationLabel` et `appTarget`, et l'entrée `projects["*"]` : comme dans le hub ;
 - `rateLimit`, `lookupRateLimit`, `clientIp`, `requireIdentity` ;
 - `store` : mémoire des tickets. Par défaut `memoryStore()`, ou `fileStore(chemin)` importé depuis `@snapticket/server/file-store` (Node). `false` désactive doublons et « Mes retours » ;
 - `dedupe` : anti-doublon d'un renvoi du même rapport (file hors ligne, délai dépassé, 504 d'un proxy alors que le ticket a été créé). Valeurs :
@@ -195,10 +230,11 @@ Le projet, l'origine et le débit sont contrôlés avant la lecture du corps de 
 **Format d'un retour** (pour un client ou un relais maison) : `POST` en `multipart/form-data`, avec une part `report` (JSON) puis une part `screenshot` par capture qui a une image, dans l'ordre des captures. Le JSON seul est accepté sans image.
 - `report.captures` : au plus `maxScreenshots` entrées `{ kind, element?, area?, scroll?, url, title?, at, delayed?, caption?, annotated?, hasImage }`. Dès qu'il est présent, il fait foi ; le widget recopie aussi `captures[0]` dans `selection` pour les serveurs plus anciens.
 - `report.dictation` : `{ transcript, lang, engine: "local" | "cloud", durationMs, segments? }`, où `segments[].capture` est l'index (à partir de 0) de la capture prise pendant ce passage. Avec une dictée, la description et les captures sont facultatives.
+- `report.target` : objet JSON de 8 Ko au plus, la cible choisie par l'app (voir [Config dans le projet](#config-dans-le-projet)). Il n'est pas transmis à l'outil dans le rapport : seulement fusionné dans la cible.
 - En-tête `X-Snapticket-Attempt` : `1` au premier envoi, `2` et plus pour un renvoi.
-- Erreurs : `400 Too many screenshots`, `400 Screenshots do not match captures`, `400 Screenshot must be PNG, JPEG or WebP`, `413 Screenshot too large`, `413 Payload too large`, `400 Invalid report` (avec `details`).
+- Erreurs : `400 Too many screenshots`, `400 Screenshots do not match captures`, `400 Screenshot must be PNG, JPEG or WebP`, `413 Screenshot too large`, `413 Payload too large`, `400 Invalid report` (avec `details`), `400 Target not allowed`, `400 Invalid target` (avec `details`).
 
-**Outil de tickets maison** : `createTicket` reçoit `screenshots` (toutes les images, chacune avec son numéro de capture), `labels` (libellés en plus, comme celui de la dictée), `agentBrief` (consigne de confiance à passer à `renderMarkdown`) et `onWarning` pour une image refusée. `imagesOf(input)` lit aussi l'ancien champ `screenshot`, déprécié.
+**Outil de tickets maison** : `createTicket` reçoit `screenshots` (toutes les images, chacune avec son numéro de capture), `labels` (libellés en plus, comme celui de la dictée), `agentBrief` (consigne de confiance à passer à `renderMarkdown`) et `onWarning` pour une image refusée. `imagesOf(input)` lit aussi l'ancien champ `screenshot`, déprécié. `parseAppTarget(raw)` déclare ce qu'une app peut choisir : renvoyer la part validée, lever une erreur (`ZodError` de préférence) pour tout le reste. Sans elle, `appTarget` est refusé au démarrage et toute cible venue d'une app est refusée.
 
 **Relais** : quand le hub est sur un réseau privé, une route de l'app transmet avec `createRelay({ target, headers, forwardHeaders })`. Les secrets restent côté serveur.
 
@@ -221,7 +257,7 @@ Le texte d'un élément masqué n'est jamais repris. Le ticket les liste dans «
 
 « Dicter » : le testeur décrit le problème à voix haute pendant qu'il utilise l'app. Il peut ajouter des captures en parlant ; chacune est rattachée à la phrase en cours. À la fin, s'il n'a rien capturé, le widget propose zone ou élément, page entière, ou sans capture, puis ouvre le formulaire prérempli. Le ticket reprend la dictée, passage par passage, avec ses repères de capture, et une consigne d'équipe pour l'agent (`dictationBrief` du projet).
 
-- **Sur l'appareil par défaut** : la reconnaissance tourne dans le navigateur (Chrome récent, sous Windows, macOS et Linux), sans rien envoyer à un service vocal. Le modèle de la langue se télécharge une fois.
+- **Sur l'appareil par défaut** : la reconnaissance tourne dans le navigateur (Chrome récent, sous Windows, macOS et Linux), sans rien envoyer à un service vocal. Le modèle de la langue (qualité « dictée » si le navigateur la propose) se télécharge une fois. Le navigateur ne donne pas d'avancement : le widget montre une barre animée et le temps écoulé, et propose d'écrire le retour si le téléchargement dépasse une minute.
 - **Service en ligne** seulement avec `dictation: { cloud: true }` : le son part alors chez l'éditeur du navigateur.
 - **Navigateur sans reconnaissance sur l'appareil** (Firefox, Safari sans `cloud`) : le bouton reste, et un message conseille Google Chrome.
 - Aucun son n'est enregistré ni envoyé au serveur : seulement le texte. Le micro est coupé à « Terminer », « Annuler », à la fermeture de la page et à `destroy()`.
@@ -259,7 +295,7 @@ Les commentaires, validations et réouvertures d'un testeur non vérifié ne dé
 | `idea` | `backlog` | low | non assigné |
 | `question` | `backlog` | none | non assigné |
 
-Chaque ligne se modifie par projet : `target.routing.bug = { status, priority, assignAgent, runAgent, labels }`.
+Chaque ligne se modifie par projet : `target.routing.bug = { status, priority, assignAgent, runAgent, labels }`, dans le hub ou dans le `snapticket.config.json` de l'app (les deux sont fusionnés champ par champ).
 
 **L'agent n'est jamais assigné pour un auteur non vérifié.** Le texte d'un ticket peut contenir des consignes écrites par n'importe qui. `allowUnverifiedAgent: true` lève cette règle : à réserver à un hub fermé (VPN, réseau privé). En tête de chaque ticket, un avertissement rappelle à l'agent que le contenu est une donnée à analyser.
 
