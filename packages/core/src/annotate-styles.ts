@@ -47,7 +47,7 @@ export const styles = /* css */ `
   transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
 }
 .annot-tool:hover { background: var(--st-weak); color: var(--st-fg); }
-.annot-tool[aria-pressed="true"] { background: var(--st-accent-soft); color: var(--st-accent); box-shadow: 0 0 0 1.5px var(--st-accent) inset; }
+.annot-tool[aria-pressed="true"] { background: var(--st-accent-soft); color: var(--st-accent-text); box-shadow: 0 0 0 1.5px var(--st-accent-text) inset; }
 .annot-tool svg { width: 16px; height: 16px; }
 .annot-swatch { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: transparent; }
 .annot-swatch::before {

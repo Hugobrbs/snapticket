@@ -11,6 +11,8 @@ export const styles = /* css */ `
   --st-accent-soft: color-mix(in srgb, var(--st-accent) 10%, transparent);
   --st-accent-ring: color-mix(in srgb, var(--st-accent) 18%, transparent);
   --st-on-accent: #ffffff;
+  /* L'accent employé comme texte ou contour sur le fond du widget : éclairci en thème sombre. */
+  --st-accent-text: var(--st-accent);
   --st-bg: #ffffff;
   --st-weak: #f7f7f7;
   --st-fg: #171717;
@@ -45,6 +47,7 @@ export const styles = /* css */ `
   --st-border: #2e2e2e;
   --st-border-strong: #3d3d3d;
   --st-accent-soft: color-mix(in srgb, var(--st-accent) 22%, transparent);
+  --st-accent-text: color-mix(in oklab, var(--st-accent) 50%, #fff);
   --st-overlay: rgba(0, 0, 0, 0.5);
   --st-shadow: 0 16px 32px -12px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.06);
 }
@@ -58,6 +61,7 @@ export const styles = /* css */ `
     --st-border: #2e2e2e;
     --st-border-strong: #3d3d3d;
     --st-accent-soft: color-mix(in srgb, var(--st-accent) 22%, transparent);
+    --st-accent-text: color-mix(in oklab, var(--st-accent) 50%, #fff);
     --st-overlay: rgba(0, 0, 0, 0.5);
     --st-shadow: 0 16px 32px -12px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.06);
   }
@@ -66,7 +70,7 @@ export const styles = /* css */ `
 button, input, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
 button { cursor: pointer; }
 [hidden] { display: none !important; }
-:focus-visible { outline: 2px solid var(--st-accent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--st-accent-text); outline-offset: 2px; }
 .sr-only {
   position: absolute;
   width: 1px;
@@ -160,20 +164,23 @@ button { cursor: pointer; }
 .hint {
   position: fixed;
   top: 16px;
-  left: 50%;
+  /* Centrée par les marges : elle peut occuper toute la largeur (left: 50% la limitait à la moitié). */
+  left: 12px;
+  right: 12px;
+  width: fit-content;
+  margin-inline: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 6px 12px;
-  max-width: calc(100vw - 24px);
+  max-width: 100%;
   padding: 6px 6px 6px 16px;
   border-radius: 14px;
   background: var(--st-bg);
   box-shadow: var(--st-shadow-float), 0 0 0 1px var(--st-border);
   white-space: nowrap;
   cursor: default;
-  transform: translateX(-50%);
   animation: st-drop 0.35s var(--st-ease) both;
 }
 .hint > span { white-space: normal; }
@@ -308,7 +315,7 @@ button { cursor: pointer; }
   height: 36px;
   border-radius: 999px;
   background: var(--st-accent-soft);
-  color: var(--st-accent);
+  color: var(--st-accent-text);
 }
 .dialog .badge svg { width: 18px; height: 18px; }
 .dialog .heading { flex: 1; min-width: 0; }
@@ -361,8 +368,8 @@ button { cursor: pointer; }
 }
 .preview-meta > span { flex: 1; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .preview-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-.btn.annotate { color: var(--st-accent); box-shadow: 0 0 0 1px var(--st-accent-ring) inset; }
-.btn.annotate:hover { background: var(--st-accent-soft); color: var(--st-accent); }
+.btn.annotate { color: var(--st-accent-text); box-shadow: 0 0 0 1px var(--st-accent-ring) inset; }
+.btn.annotate:hover { background: var(--st-accent-soft); color: var(--st-accent-text); }
 
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 fieldset:not([hidden]) { animation: st-rise 0.35s var(--st-ease) both; }
@@ -389,10 +396,10 @@ legend, label.field > span { display: block; margin-bottom: 6px; padding: 0; fon
 .choice span:active { transform: scale(0.96); }
 .choice input:checked + span {
   background: var(--st-accent-soft);
-  color: var(--st-accent);
-  box-shadow: 0 0 0 1.5px var(--st-accent) inset;
+  color: var(--st-accent-text);
+  box-shadow: 0 0 0 1.5px var(--st-accent-text) inset;
 }
-.choice input:focus-visible + span { outline: 2px solid var(--st-accent); outline-offset: 2px; }
+.choice input:focus-visible + span { outline: 2px solid var(--st-accent-text); outline-offset: 2px; }
 
 label.field { display: block; }
 .input {
@@ -411,11 +418,13 @@ label.field { display: block; }
 .input::placeholder { color: var(--st-soft); transition: color 0.2s ease; }
 .input:hover:not(:focus) { background: var(--st-weak); box-shadow: 0 0 0 1px var(--st-border) inset; }
 .input:hover::placeholder, .input:focus::placeholder { color: var(--st-muted); }
-.input:focus { box-shadow: 0 0 0 1px var(--st-accent) inset, 0 0 0 4px var(--st-accent-ring); }
+.input:focus { box-shadow: 0 0 0 1px var(--st-accent-text) inset, 0 0 0 4px var(--st-accent-ring); }
 .input[aria-invalid="true"] { box-shadow: 0 0 0 1px var(--st-danger) inset, 0 0 0 4px color-mix(in srgb, var(--st-danger) 14%, transparent); }
 textarea.input { min-height: 96px; resize: vertical; }
 .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 @media (max-width: 480px) { .row { grid-template-columns: minmax(0, 1fr); } }
+/* Écran tactile sans clavier : le raccourci Échap n'a pas lieu d'être affiché. */
+@media (hover: none) and (pointer: coarse) { .hint kbd { display: none; } }
 
 .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--st-muted); cursor: pointer; }
 .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--st-accent); }
@@ -446,7 +455,7 @@ textarea.input { min-height: 96px; resize: vertical; }
 .toast.leaving { animation: st-fade-out 0.2s ease both; }
 .toast.pos-bottom-right, .toast.pos-bottom-left { bottom: calc(var(--st-y) + 56px); }
 .toast.pos-top-right, .toast.pos-top-left { top: calc(var(--st-y) + 56px); }
-.toast a { color: var(--st-accent); font-weight: 500; text-decoration: none; }
+.toast a { color: var(--st-accent-text); font-weight: 500; text-decoration: none; }
 .toast a:hover { text-decoration: underline; }
 .toast .dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--st-success); box-shadow: 0 0 0 4px color-mix(in srgb, var(--st-success) 18%, transparent); }
 /* En file d'attente : point de la couleur principale qui pulse doucement. */
@@ -468,7 +477,7 @@ textarea.input { min-height: 96px; resize: vertical; }
   box-shadow: 0 0 0 1px var(--st-border) inset;
 }
 .status-open { color: var(--st-fg); box-shadow: 0 0 0 1px var(--st-border-strong) inset; }
-.status-in_progress { background: var(--st-accent-soft); color: var(--st-accent); box-shadow: none; }
+.status-in_progress { background: var(--st-accent-soft); color: var(--st-accent-text); box-shadow: none; }
 .status-to_validate { background: var(--st-accent); color: var(--st-on-accent); box-shadow: none; }
 /* Vert assombri (ou éclairci en thème sombre) vers la couleur du texte : lisible sur la pastille teintée. */
 .status-done {
@@ -487,7 +496,7 @@ textarea.input { min-height: 96px; resize: vertical; }
   line-height: 20px;
   box-shadow: 0 0 0 1px var(--st-border) inset;
 }
-.ticket-link { color: var(--st-accent); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.ticket-link { color: var(--st-accent-text); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; }
 .ticket-link:hover { text-decoration: underline; }
 
 /* Déjà signalé ? ---------------------------------------------------------------- */
@@ -497,7 +506,7 @@ textarea.input { min-height: 96px; resize: vertical; }
   padding: 12px;
   border-radius: 14px;
   background: var(--st-weak);
-  box-shadow: 3px 0 0 var(--st-accent) inset, 0 0 0 1px var(--st-border) inset;
+  box-shadow: 3px 0 0 var(--st-accent-text) inset, 0 0 0 1px var(--st-border) inset;
 }
 .similar:not([hidden]) { animation: st-rise 0.35s var(--st-ease) both; }
 .similar-title { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; margin: 0; font-size: 13px; color: var(--st-muted); }
@@ -523,7 +532,7 @@ textarea.input { min-height: 96px; resize: vertical; }
 @keyframes st-pop { from { opacity: 0; transform: translateY(8px) scale(0.9); } }
 @keyframes st-rise { from { opacity: 0; transform: translateY(8px); } }
 @keyframes st-rise-centered { from { opacity: 0; transform: translate(-50%, 8px); } }
-@keyframes st-drop { from { opacity: 0; transform: translate(-50%, -8px); } }
+@keyframes st-drop { from { opacity: 0; transform: translateY(-8px); } }
 @keyframes st-zoom { from { opacity: 0; transform: scale(0.97); } }
 @keyframes st-dialog-in { from { opacity: 0; transform: translateY(12px) scale(0.96); } }
 @keyframes st-dialog-out { to { opacity: 0; transform: translateY(6px) scale(0.98); } }

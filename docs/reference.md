@@ -64,6 +64,8 @@ cssVars: {
 
 Autres variables : `--st-bg`, `--st-fg`, `--st-muted`, `--st-border`, `--st-danger`, `--st-success`, `--st-shadow`.
 
+`--st-accent-text` est l'accent utilisé comme texte ou contour : liens, choix sélectionné, focus. Il vaut l'accent en thème clair, et un accent éclairci en thème sombre. Fixez-le si votre accent est trop clair pour un fond blanc (un jaune, par exemple).
+
 ## Frameworks
 
 Un seul widget par page. Pour l'ouvrir depuis un menu, utilisez le handle de l'adaptateur.
