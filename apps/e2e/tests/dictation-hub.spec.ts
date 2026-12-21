@@ -15,6 +15,28 @@ declare global {
 /** Micro simulé : getUserMedia rend le flux d'un oscillateur, coupé et rouvert en rafales. */
 async function fakeMicrophone(page: Page) {
   await page.addInitScript(() => {
+    // Relevé pour le diagnostic : chaque contexte audio créé, et les blocs que reçoit le widget.
+    const contexts: AudioContext[] = [];
+    let blocks = 0;
+    const Native = window.AudioContext;
+    if (Native) {
+      window.AudioContext = class extends Native {
+        constructor(options?: AudioContextOptions) {
+          super(options);
+          contexts.push(this);
+        }
+      };
+      const createScriptProcessor = Native.prototype.createScriptProcessor;
+      Native.prototype.createScriptProcessor = function (...args: Parameters<AudioContext["createScriptProcessor"]>) {
+        const node = createScriptProcessor.apply(this, args);
+        node.addEventListener("audioprocess", () => blocks++);
+        return node;
+      };
+    }
+    (window as unknown as { __audioDebug: () => unknown }).__audioDebug = () => ({
+      contexts: contexts.map((c) => ({ state: c.state, rate: c.sampleRate, time: Math.round(c.currentTime * 10) / 10 })),
+      blocks,
+    });
     const getUserMedia = async () => {
       const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const context = new Context();
@@ -53,6 +75,13 @@ const pill = (page: Page) => page.getByRole("region", { name: "Dictée en cours"
 
 test.beforeEach(async ({ request }) => {
   await request.post("/__reset");
+});
+
+// En cas d'échec, l'état des contextes audio : de quoi savoir si le son circule.
+test.afterEach(async ({ page }, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus) return;
+  const debug = await page.evaluate(() => (window as unknown as { __audioDebug?: () => unknown }).__audioDebug?.()).catch(() => null);
+  console.log(`[audio] ${testInfo.project.name} : ${JSON.stringify(debug)}`);
 });
 
 test("dictée transcrite par le serveur : passages au fil de la parole, Terminer, ticket avec la dictée", async ({ page, request }) => {
