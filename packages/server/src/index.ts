@@ -10,11 +10,22 @@
 //     locale: "fr",
 //   });
 
-export { createSnapticketHandler, matchOrigin, sniffImage, type HandlerOptions } from "./handler";
+export { createSnapticketHandler, matchOrigin, sendAttempt, sniffImage, type HandlerOptions } from "./handler";
 export { createRelay, type RelayOptions } from "./relay";
 export { ipFromHeader, readLimited } from "./http";
-export { renderMarkdown, ticketTitle, typeLabel, type RenderOptions } from "./markdown";
+export { renderMarkdown, ticketTitle, typeLabel, type RenderedImage, type RenderOptions } from "./markdown";
 export { ReportSchema, type Report } from "./schema";
+// Plusieurs captures par retour, dictée vocale.
+export {
+  createReportSchema,
+  CaptureSchema,
+  DictationSchema,
+  DEFAULT_MAX_CAPTURES,
+  MAX_CAPTURES_LIMIT,
+  type Capture,
+  type Dictation,
+} from "./schema";
+export { imagesOf } from "./types";
 export { cloudflareAccess, type CloudflareAccessOptions } from "./auth/cloudflare-access";
 export {
   multica,
@@ -28,3 +39,34 @@ export {
 } from "./providers/multica";
 export { memoryProvider, type MemoryProviderOptions, type StoredTicket } from "./providers/memory";
 export type { Identity, Locale, ProjectConfig, Provider, Screenshot, TicketInput, TicketResult } from "./types";
+
+// Recette v2 : étapes, commentaires, store des tickets, actions du widget (Mes retours, doublons).
+export { renderComment, type CommentKind, type CommentOptions } from "./markdown";
+export { memoryStore, type MemoryStoreOptions, type TicketRecord, type TicketStore } from "./store";
+export type { MyTicket, SimilarTicket } from "./actions";
+export type { Step } from "./schema";
+export type { StoredComment } from "./providers/memory";
+export type { CommentInput, StatusChangeInput, TicketRef, TicketStatus, TicketStatusInfo } from "./types";
+// Anti-doublon des renvois entre instances (dedupe "provider").
+export type { FindByReportInput } from "./types";
+
+// Autres outils de tickets.
+export {
+  github,
+  GitHubError,
+  DEFAULT_GITHUB_LABELS,
+  GITHUB_ASSETS_BRANCH,
+  type GitHubOptions,
+  type GitHubTarget,
+} from "./providers/github";
+export { gitlab, GitLabError, DEFAULT_GITLAB_LABELS, type GitLabOptions, type GitLabTarget } from "./providers/gitlab";
+export {
+  jira,
+  JiraError,
+  DEFAULT_JIRA_PRIORITIES,
+  type JiraDeployment,
+  type JiraOptions,
+  type JiraTarget,
+} from "./providers/jira";
+export { markdownToAdf, markdownToWiki } from "./providers/jira-format";
+export { linear, LinearError, type LinearOptions, type LinearTarget } from "./providers/linear";

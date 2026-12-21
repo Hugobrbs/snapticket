@@ -14,7 +14,7 @@ vi.mock("./capture", () => ({
 
 import { captureViewport, preloadCapture } from "./capture";
 import { init } from "./index";
-import { elementName, parseHotkey } from "./widget";
+import { captureDelay, elementName, parseHotkey } from "./widget";
 import type { SnapticketInstance } from "./types";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -26,16 +26,36 @@ let instance: SnapticketInstance | undefined;
 beforeEach(() => {
   document.body.innerHTML = `<main><h1>App</h1></main>`;
   localStorage.clear();
+  // Jamais de vrai réseau : un serveur qui crée le ticket et ne connaît pas les actions.
+  vi.stubGlobal("fetch", routed(() => Response.json({ id: "1" }, { status: 201 })));
 });
 afterEach(() => {
   instance?.destroy();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
   el.value = value;
   el.dispatchEvent(new Event("input", { bubbles: true }));
 }
+
+type FetchHandler = (url: string, init: RequestInit) => Promise<Response> | Response;
+
+/**
+ * fetch simulé : les envois de rapport vont à `report`, les actions (?action=similar, mine…) à `actions`
+ * (défaut : 404, comme un serveur qui ne les connaît pas).
+ */
+function routed(report: FetchHandler, actions: FetchHandler = () => Response.json({ error: "inconnu" }, { status: 404 })) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    return url.includes("action=") ? actions(url, init ?? {}) : report(url, init ?? {});
+  });
+}
+
+/** Appels d'envoi de rapport seulement. */
+const reportCalls = (mock: { mock: { calls: unknown[][] } }) =>
+  mock.mock.calls.filter(([url]) => !String(url).includes("action=")) as Array<[string, RequestInit]>;
 
 describe("widget", () => {
   it("monte un bouton dans un Shadow DOM", () => {
@@ -77,8 +97,8 @@ describe("widget", () => {
   });
 
   it("envoie un rapport complet en multipart et affiche le ticket créé", async () => {
-    const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
-      Response.json({ id: "1", key: "DAV-42", url: "https://multica.test/ws/issues/1" }, { status: 201 }),
+    const fetchMock = routed(() =>
+      Response.json({ id: "1", key: "APP-42", url: "https://multica.test/ws/issues/1" }, { status: 201 }),
     );
     vi.stubGlobal("fetch", fetchMock);
     const onSubmitted = vi.fn();
@@ -106,7 +126,7 @@ describe("widget", () => {
     $<HTMLFormElement>("form").dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(onSubmitted).toHaveBeenCalled());
 
-    const [url, request] = fetchMock.mock.calls[0]!;
+    const [url, request] = reportCalls(fetchMock)[0]!;
     // Le projet voyage dans l'URL : le serveur le contrôle avant de lire le corps.
     expect(url).toBe(`${location.origin}/api/snapticket?project=demo`);
     const body = request!.body as FormData;
@@ -125,16 +145,14 @@ describe("widget", () => {
     expect(report.severity).toBeUndefined();
     expect(body.get("screenshot")).toBeInstanceOf(Blob);
 
-    expect($(".toast").textContent).toContain("Ticket DAV-42 créé");
+    expect($(".toast").textContent).toContain("Ticket APP-42 créé");
     expect($<HTMLAnchorElement>(".toast a").href).toBe("https://multica.test/ws/issues/1");
     expect(JSON.parse(localStorage.getItem("snapticket:reporter")!)).toEqual({ name: "Camille" });
   });
 
   it("garde la saisie et réutilise le même id après un échec", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ error: "down" }, { status: 502 }))
-      .mockResolvedValueOnce(Response.json({ id: "1" }, { status: 201 }));
+    const responses = [Response.json({ error: "down" }, { status: 502 }), Response.json({ id: "1" }, { status: 201 })];
+    const fetchMock = routed(() => responses.shift()!);
     vi.stubGlobal("fetch", fetchMock);
     const onError = vi.fn();
     instance = init({ endpoint: "/api/snapticket", project: "demo", locale: "fr", onError, user: { email: "qa@acme.test" } });
@@ -149,15 +167,15 @@ describe("widget", () => {
     expect(shadow().querySelector("input[name=email]")).toBeNull();
 
     $<HTMLFormElement>("form").dispatchEvent(new Event("submit", { cancelable: true }));
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(reportCalls(fetchMock)).toHaveLength(2));
     const ids = await Promise.all(
-      fetchMock.mock.calls.map(async ([, init]) => JSON.parse(await ((init.body as FormData).get("report") as Blob).text()).id),
+      reportCalls(fetchMock).map(async ([, init]) => JSON.parse(await ((init.body as FormData).get("report") as Blob).text()).id),
     );
     expect(ids[0]).toBe(ids[1]);
   });
 
   it("beforeSend peut annuler l'envoi", async () => {
-    const fetchMock = vi.fn();
+    const fetchMock = routed(() => Response.json({ id: "1" }, { status: 201 }));
     vi.stubGlobal("fetch", fetchMock);
     instance = init({ endpoint: "/x", project: "demo", beforeSend: () => false });
     instance.open("page");
@@ -165,7 +183,7 @@ describe("widget", () => {
     type($("input[name=title]"), "Test");
     $<HTMLFormElement>("form").dispatchEvent(new Event("submit", { cancelable: true }));
     await flush();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(reportCalls(fetchMock)).toHaveLength(0);
   });
 
   it("Échap ferme le formulaire", async () => {
@@ -422,7 +440,7 @@ describe("widget : envoi", () => {
   });
 
   it("borne le rapport aux limites du serveur", async () => {
-    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ id: "1" }, { status: 201 }));
+    const fetchMock = routed(() => Response.json({ id: "1" }, { status: 201 }));
     vi.stubGlobal("fetch", fetchMock);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const metadata = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`k${i}`, "v".repeat(2000)]));
@@ -439,8 +457,8 @@ describe("widget : envoi", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("pas valide !"));
     type($("textarea[name=description]"), "d".repeat(6000));
     submitForm();
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    const report = JSON.parse(await ((fetchMock.mock.calls[0]![1].body as FormData).get("report") as Blob).text());
+    await vi.waitFor(() => expect(reportCalls(fetchMock)).toHaveLength(1));
+    const report = JSON.parse(await ((reportCalls(fetchMock)[0]![1].body as FormData).get("report") as Blob).text());
     expect(report.title).toHaveLength(200);
     expect(report.description).toHaveLength(5000);
     expect(Object.keys(report.metadata)).toHaveLength(50);
@@ -472,6 +490,66 @@ describe("elementName", () => {
 
   it("tronque les textes longs", () => {
     expect(elementName({ selector: "p", tag: "p", text: "x".repeat(80) })).toBe(`p « ${"x".repeat(47)}… »`);
+  });
+
+  it("dernier maillon, y compris derrière une frontière de shadow root", () => {
+    expect(elementName({ selector: "main > order-card >>> button.save", tag: "button" })).toBe("button.save");
+  });
+});
+
+describe("capture différée", () => {
+  afterEach(() => vi.useRealTimers());
+
+  const countdown = () => shadow().querySelector<HTMLElement>(".countdown");
+
+  it("décompte discret, puis capture de la page telle quelle et formulaire « capture différée »", async () => {
+    vi.useFakeTimers();
+    instance = init({ endpoint: "/api/snapticket", project: "demo", locale: "fr" });
+    instance.open();
+    const later = Array.from(shadow().querySelectorAll<HTMLButtonElement>(".hint button")).find((b) => b.textContent === "Dans 3 s")!;
+    expect(later).toBeDefined();
+    later.click();
+
+    // Barre et calque de sélection partis ; le décompte ne prend ni le pointeur ni le focus.
+    expect(shadow().querySelector(".hint")).toBeNull();
+    expect(shadow().querySelector(".overlay")).toBeNull();
+    expect(countdown()!.getAttribute("role")).toBe("status");
+    expect(countdown()!.getAttribute("aria-live")).toBe("polite");
+    expect(countdown()!.textContent).toContain("Capture dans 3 s");
+    vi.advanceTimersByTime(1000);
+    expect(countdown()!.textContent).toContain("Capture dans 2 s");
+    expect(captureViewport).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(2000);
+    expect(countdown()).toBeNull();
+    await vi.runAllTimersAsync();
+    vi.useRealTimers();
+
+    await vi.waitFor(() => expect($(".dialog")).toBeTruthy());
+    // Toute la fenêtre, sans zone surlignée.
+    expect(vi.mocked(captureViewport).mock.calls.at(-1)![0].highlight).toBeUndefined();
+    // Pas de calque bloquant pendant la capture différée : il ferait perdre le survol.
+    expect(shadow().querySelector(".shield")).toBeNull();
+    expect($(".preview-meta").textContent).toContain("Page entière · capture différée");
+  });
+
+  it("Échap annule le décompte ; open(\"delayed\") le lance directement, avec le délai choisi", async () => {
+    vi.useFakeTimers();
+    instance = init({ endpoint: "/api/snapticket", project: "demo", locale: "en", captureDelay: 5 });
+    instance.open("delayed");
+    expect(countdown()!.textContent).toContain("Capturing in 5 s");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(countdown()).toBeNull();
+    vi.advanceTimersByTime(10_000);
+    expect(captureViewport).not.toHaveBeenCalled();
+    expect($<HTMLButtonElement>("button.launcher").hidden).toBe(false);
+  });
+
+  it("délai borné entre 1 et 10 s, 3 par défaut", () => {
+    expect(captureDelay(undefined)).toBe(3);
+    expect(captureDelay(0)).toBe(1);
+    expect(captureDelay(42)).toBe(10);
+    expect(captureDelay("4")).toBe(4);
+    expect(captureDelay("abc")).toBe(3);
   });
 });
 

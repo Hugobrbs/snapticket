@@ -14,7 +14,7 @@
 // on lui passe les nouvelles options à chaque rendu, on le démonte. Le fichier compilé
 // commence par "use client" : il s'importe tel quel depuis un Server Component.
 
-import { createSnapticket, type Reporter, type SnapticketController, type SnapticketOptions } from "@snapticket/core";
+import { createSnapticket, type OpenMode, type Reporter, type SnapticketController, type SnapticketOptions } from "@snapticket/core";
 import { useEffect, useMemo, useRef } from "react";
 
 export type SnapticketProps = SnapticketOptions & {
@@ -23,7 +23,12 @@ export type SnapticketProps = SnapticketOptions & {
 };
 
 export interface SnapticketHandle {
-  open(mode?: "select" | "page"): void;
+  /**
+   * select : sélection d'une zone · page : formulaire sur toute la page · mine : « Mes retours » ·
+   * delayed : capture de la page après un décompte, le temps d'ouvrir un menu ou de survoler une info-bulle ·
+   * dictate : dictée vocale. Un retour mis de côté (« Réduire ») est repris à la place.
+   */
+  open(mode?: OpenMode): void;
   close(): void;
   setUser(user?: Reporter): void;
 }

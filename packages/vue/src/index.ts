@@ -18,7 +18,7 @@
 // Nuxt : plugins/snapticket.client.ts →
 //   export default defineNuxtPlugin((nuxtApp) => nuxtApp.vueApp.use(SnapticketPlugin, { ... }));
 
-import { createSnapticket, type Reporter, type SnapticketController, type SnapticketOptions } from "@snapticket/core";
+import { createSnapticket, type OpenMode, type Reporter, type SnapticketController, type SnapticketOptions } from "@snapticket/core";
 import {
   effectScope,
   getCurrentInstance,
@@ -40,7 +40,12 @@ export type SnapticketVueOptions = SnapticketOptions & {
 };
 
 export interface SnapticketHandle {
-  open(mode?: "select" | "page"): void;
+  /**
+   * select : sélection d'une zone · page : formulaire sur toute la page · mine : « Mes retours » ·
+   * delayed : capture de la page après un décompte, le temps d'ouvrir un menu ou de survoler une info-bulle ·
+   * dictate : dictée vocale. Un retour mis de côté (« Réduire ») est repris à la place.
+   */
+  open(mode?: OpenMode): void;
   close(): void;
   setUser(user?: Reporter): void;
 }

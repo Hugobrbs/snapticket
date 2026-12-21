@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./capture", () => ({ captureViewport: vi.fn(async () => null), preloadCapture: vi.fn() }));
 
@@ -7,9 +7,15 @@ import { createSnapticket, type SnapticketController } from "./index";
 const hosts = () => document.querySelectorAll("snapticket-widget");
 let controller: SnapticketController | null = null;
 
+beforeEach(() => {
+  // Jamais de vrai réseau : les actions (Mes retours, doublons) répondent « inconnue ».
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "inconnu" }, { status: 404 })));
+});
+
 afterEach(() => {
   controller?.destroy();
   controller = null;
+  vi.unstubAllGlobals();
 });
 
 describe("createSnapticket", () => {

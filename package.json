@@ -4,14 +4,15 @@
   "type": "module",
   "packageManager": "pnpm@10.18.0",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "build": "pnpm -r --filter \"./packages/**\" --filter @snapticket/hub build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "demo": "pnpm build && pnpm --filter @snapticket/demo start",
-    "lint:packages": "pnpm -r --filter \"./packages/**\" lint:package"
+    "lint:packages": "pnpm -r --filter \"./packages/**\" lint:package",
+    "e2e": "pnpm --filter @snapticket/e2e e2e"
   },
   "repository": {
     "type": "git",

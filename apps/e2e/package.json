@@ -1,0 +1,21 @@
+{
+  "name": "@snapticket/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@snapticket/core": "workspace:*",
+    "@snapticket/server": "workspace:*"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hugobrbs/snapticket.git",
+    "directory": "apps/e2e"
+  }
+}

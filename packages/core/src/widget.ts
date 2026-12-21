@@ -1,24 +1,56 @@
+import type { AnnotateSession, Shape } from "./annotate";
+import {
+  addComment,
+  findSimilar,
+  isUnsupported,
+  KEY_HEADER,
+  listMine,
+  reopenTicket,
+  safeUrl,
+  testerKey,
+  validateTicket,
+  type Action,
+  type ApiContext,
+  type SimilarQuery,
+} from "./api";
 import { captureViewport, preloadCapture, type Screenshot } from "./capture";
-import { collectEnvironment, redactUrl, startRecorder, type Recorder } from "./context";
-import { h, icon, ICONS } from "./dom";
-import { describeElement, hoverLabel } from "./element";
+import { acquireRecorder, collectEnvironment, redactUrl, type Recorder } from "./context";
+import type { DictationResult, DictationSession } from "./dictation";
+import { applyStyles, h, icon, ICONS, leave, pageNonce, trapFocus } from "./dom";
+import { deepElementAt, describeElement, hoverLabel } from "./element";
 import { messages, resolveLocale, type Messages } from "./i18n";
 import { cleanMetadata, clip, LIMITS } from "./limits";
 import { buildMask } from "./mask";
+import { keepOnTop, type Layers } from "./layer";
+import { isRetryable, startOutbox, type OutboxRunner } from "./outbox";
+import { shieldEvents } from "./shield";
 import { styles } from "./styles";
 import { SubmitError, sendReport, uuid } from "./submit";
+import { busy, similarBox, type SimilarBox } from "./tickets";
 import type {
+  CaptureEntry,
+  Dictation,
   ElementInfo,
   Environment,
   FeedbackType,
+  HeaderMap,
+  Locale,
+  MyTicket,
+  OpenMode,
   Rect,
   Reporter,
   Selection,
   Severity,
+  SimilarTicket,
   SnapReport,
   SnapticketOptions,
-  SubmitResult,
 } from "./types";
+
+/** Captures par retour : 5 par défaut, 20 au plus (plafond du serveur). */
+export function maxCaptures(value: unknown): number {
+  const count = Number(value ?? 5);
+  return Number.isFinite(count) ? Math.min(20, Math.max(1, Math.round(count))) : 5;
+}
 
 export const DEFAULT_TYPES: FeedbackType[] = [
   { id: "bug", severity: true },
@@ -33,9 +65,15 @@ const CLICK_TOLERANCE = 5;
 const MIN_AREA = 8;
 const TOAST_MS = 8000;
 const SEND_TIMEOUT_MS = 60_000;
+/** Anti-rebond de la recherche de doublons pendant la saisie du titre. */
+const SIMILAR_DEBOUNCE_MS = 600;
+/** Premier coup d'œil à « Mes retours » après l'init, pour le point du lanceur. */
+const MINE_CHECK_DELAY_MS = 3000;
 
-// Événements arrêtés à l'hôte du widget : les modales de la page (Radix, MUI, Headless UI...) ne doivent
-// ni se fermer sur un clic « à l'extérieur », ni reprendre le focus, ni bloquer le défilement du formulaire.
+// Événements arrêtés à l'hôte du widget, en bouillonnement : les modales de la page (Radix, MUI, Headless UI...) ne
+// doivent ni se fermer sur un clic « à l'extérieur », ni reprendre le focus, ni bloquer le défilement du formulaire.
+// Les évènements discrets sont déjà arrêtés plus tôt, en capture sur window (voir shield.ts) : restent ici molette
+// et toucher qui glisse, et une seconde ligne de défense.
 const HOST_EVENTS = [
   "pointerdown",
   "pointerup",
@@ -55,7 +93,45 @@ const HOST_EVENTS = [
 // Touches qui font défiler la page : bloquées pendant la capture, pour que les masques restent en place.
 const SCROLL_KEYS = new Set([" ", "PageDown", "PageUp", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"]);
 
-type State = "idle" | "selecting" | "capturing" | "editing" | "sending";
+type State = "idle" | "selecting" | "delayed" | "capturing" | "editing" | "sending" | "mine" | "dictating";
+
+/** Décompte de la capture différée, en secondes : 3 par défaut, entre 1 et 10. */
+export function captureDelay(value: unknown): number {
+  const seconds = Number(value ?? 3);
+  return Number.isFinite(seconds) ? Math.min(10, Math.max(1, Math.round(seconds))) : 3;
+}
+
+/**
+ * Hôte : boîte vide en haut à gauche, d'où partent nos éléments en position fixe. all:initial et !important dans
+ * le style en ligne : rien ne passe devant, ni les styles du navigateur pour [popover] (bordure, marges, fond,
+ * display:none quand il est caché), ni ceux qu'une app pose sur [popover] ou sur tout élément (animations,
+ * transform, couleurs). Le texte de base reprend nos variables, comme :host.
+ */
+const hostStyle = (zIndex: number) =>
+  "all:initial!important;position:fixed!important;inset:0 auto auto 0!important;width:0!important;height:0!important;" +
+  "display:block!important;overflow:visible!important;pointer-events:auto!important;color:var(--st-fg)!important;" +
+  "font:14px/20px var(--st-font)!important;letter-spacing:-0.006em!important;-webkit-font-smoothing:antialiased!important;" +
+  `z-index:${zIndex}!important;`;
+
+/** Capture du brouillon : contexte relevé au moment de la capture, image, et de quoi reprendre ses annotations. */
+interface DraftCapture {
+  entry: Omit<CaptureEntry, "caption" | "annotated" | "hasImage">;
+  caption: string;
+  /** Image affichée et envoyée : l'originale, ou l'annotée. null : capture impossible ou désactivée. */
+  screenshot: Screenshot | null;
+  /** Image d'origine d'une capture annotée (sans URL : elle n'est plus affichée). */
+  original?: Omit<Screenshot, "url">;
+  shapes?: Shape[];
+  /** false : image retirée par le testeur, gardée pour la remettre. */
+  include: boolean;
+}
+
+/** Dictée du brouillon. Les phrases désignent leur capture elle-même : en supprimer une ne décale rien. */
+interface DraftDictation extends Omit<Dictation, "segments"> {
+  segments: Array<{ atMs: number; text: string; capture?: DraftCapture }>;
+  /** Transcription corrigée par le testeur : les phrases ne lui correspondent plus. */
+  edited: boolean;
+}
 
 interface Draft {
   /** Réutilisé à chaque nouvel essai : le serveur ne crée pas de doublon. */
@@ -66,12 +142,24 @@ interface Draft {
   severity?: Severity;
   technical: boolean;
   reporter: Reporter;
-  selection?: Selection;
-  page?: SnapReport["page"];
   environment?: Environment;
-  screenshot: Screenshot | null;
-  includeScreenshot: boolean;
+  captures: DraftCapture[];
+  /** Capture affichée dans le formulaire. */
+  current: number;
+  dictation?: DraftDictation;
+  /** Envois déjà tentés (X-Snapticket-Attempt). */
+  attempts: number;
 }
+
+/**
+ * Retour mis de côté (« Réduire ») quand le widget est remplacé (update(), nouvel init) : le suivant le reprend,
+ * s'il envoie au même endpoint et au même projet, pour le même utilisateur. En mémoire seulement : jamais écrit
+ * nulle part.
+ */
+let stash: { key: string; draft: Draft; owner: string } | null = null;
+
+/** Identité d'un testeur, pour rattacher un retour mis de côté à celui qui l'a commencé. "" : anonyme. */
+const identityOf = (user: Reporter | undefined) => user?.email?.trim().toLowerCase() || user?.name?.trim() || "";
 
 interface DialogRefs {
   backdrop: HTMLElement;
@@ -79,6 +167,9 @@ interface DialogRefs {
   sendButton: HTMLButtonElement;
   error: HTMLElement;
   title: HTMLInputElement;
+  similar: SimilarBox;
+  /** Redessine les captures (après annotation). */
+  refreshPreview: () => void;
 }
 
 export class Widget {
@@ -89,8 +180,25 @@ export class Widget {
   private readonly recorder: Recorder;
   private readonly matchesHotkey: ((e: KeyboardEvent) => boolean) | null;
   private readonly launcher: HTMLButtonElement | null = null;
+  private readonly launcherDot: HTMLElement;
+  private readonly launcherText: HTMLElement;
+  /** Nombre de captures du retour mis de côté. */
+  private readonly launcherCount: HTMLElement;
+  private readonly dock: HTMLElement | null = null;
+  private readonly dictateButton: HTMLButtonElement | null = null;
   /** Sélecteur des zones sensibles : masquées sur la capture, texte jamais envoyé. */
   private readonly mask: string;
+  private readonly locale: Locale;
+  /** Nonce CSP pour les feuilles de style en balise <style> (navigateurs sans adoptedStyleSheets). */
+  private readonly nonce: string | undefined;
+  private readonly api: ApiContext;
+  private readonly outbox: OutboxRunner;
+  /** Top layer : au-dessus des modales, popovers et plein écran de l'app. */
+  private readonly layers: Layers;
+  private readonly stopShield: () => void;
+  /** Décompte de la capture différée, en secondes. */
+  private readonly delay: number;
+  private readonly maxCaptures: number;
 
   private state: State = "idle";
   private user: Reporter | undefined;
@@ -106,17 +214,42 @@ export class Widget {
   private sendAbort: AbortController | null = null;
   private destroyed = false;
   private readonly idleListeners = new Set<() => void>();
+  /** Actions que l'endpoint ne connaît pas (404/501) : on ne les redemande plus. */
+  private readonly unsupported = new Set<Action>();
+  private similarTimer: ReturnType<typeof setTimeout> | undefined;
+  private similarAbort: AbortController | null = null;
+  private mineTimer: ReturnType<typeof setTimeout> | undefined;
+  private badgeLoading = false;
+  /** Tickets à valider, d'après le dernier « Mes retours ». */
+  private toValidate = 0;
+  /** Bouton « Mes retours » de la barre de sélection, mis à jour quand le compteur arrive. */
+  private mineButton: HTMLElement | null = null;
+  private panel: HTMLElement | null = null;
+  /** Éditeur d'annotations ouvert (ou en cours de chargement). */
+  private annotating = false;
+  private annotator: AnnotateSession | null = null;
+  /** Retour mis de côté (« Réduire ») : le lanceur le propose, le testeur navigue entre deux captures. */
+  private parked: Draft | null = null;
+  /** Testeur qui a mis le retour de côté : un autre (déconnexion, changement de compte) ne le voit jamais. */
+  private parkedOwner = "";
+  /** Sélection lancée depuis le formulaire (« Ajouter une capture ») : Échap y revient. */
+  private adding = false;
+  /** Dictée en cours (ou en préparation). */
+  private dictation: DictationSession | null = null;
 
   constructor(private readonly options: SnapticketOptions) {
-    this.t = messages(resolveLocale(options.locale));
+    this.locale = resolveLocale(options.locale);
+    this.t = messages(this.locale);
     this.types = options.types?.length ? options.types : DEFAULT_TYPES;
     this.user = options.user;
     this.mask = buildMask(options.mask);
     this.matchesHotkey = options.hotkey === false ? null : parseHotkey(options.hotkey ?? "alt+shift+s");
+    this.delay = captureDelay(options.captureDelay);
+    this.maxCaptures = maxCaptures(options.maxCaptures);
 
     this.host = document.createElement("snapticket-widget");
     this.host.setAttribute("data-snapticket", "");
-    this.host.style.cssText = `position:fixed;top:0;left:0;width:0;height:0;z-index:${options.zIndex ?? 2147483000};`;
+    this.host.style.cssText = hostStyle(options.zIndex ?? 2147483000);
     if (options.accentColor) this.host.style.setProperty("--st-accent", options.accentColor);
     this.host.setAttribute("data-theme", options.theme ?? "light");
     for (const [name, value] of Object.entries(options.cssVars ?? {})) {
@@ -125,58 +258,158 @@ export class Widget {
     if (options.offset?.x !== undefined) this.host.style.setProperty("--st-x", `${options.offset.x}px`);
     if (options.offset?.y !== undefined) this.host.style.setProperty("--st-y", `${options.offset.y}px`);
     this.root = this.host.attachShadow({ mode: "open" });
-    applyStyles(this.root, options.nonce ?? pageNonce());
+    this.nonce = options.nonce ?? pageNonce();
+    applyStyles(this.root, styles, this.nonce);
     for (const type of HOST_EVENTS) this.host.addEventListener(type, stopPropagation, { passive: true });
 
+    // Point « à valider » : posé sur le lanceur quand un ticket attend l'avis du testeur.
+    this.launcherDot = h("span", { class: "launcher-dot", hidden: true, "aria-hidden": "true" });
+    this.launcherText = h("span", {}, this.t.launcher);
+    this.launcherCount = h("span", { class: "launcher-count", hidden: true, "aria-hidden": "true" });
     if (options.launcher !== false) {
       this.launcher = h(
         "button",
         {
-          class: `launcher pos-${this.position}`,
+          class: "launcher",
           type: "button",
           "aria-label": this.t.launcher,
           onclick: () => this.open(),
+          // Le bouton de l'app qui a le focus (menu, liste déroulante) le garde : rien ne se ferme sur blur.
+          onmousedown: keepFocus,
         },
         icon(ICONS.report),
-        h("span", {}, this.t.launcher),
+        this.launcherText,
+        this.launcherCount,
+        this.launcherDot,
       );
-      this.root.append(this.launcher);
+      // « Dicter » à côté : jamais caché selon le navigateur, le clic explique ce qui manque.
+      this.dictateButton =
+        options.dictation === false
+          ? null
+          : h(
+              "button",
+              {
+                class: "dictate",
+                type: "button",
+                // Nom accessible gardé quand le libellé se replie en icône (écran étroit).
+                "aria-label": this.t.dictate,
+                title: this.t.dictateHint,
+                onclick: () => this.open("dictate"),
+                onmousedown: keepFocus,
+              },
+              icon(ICONS.mic),
+              h("span", {}, this.t.dictate),
+            );
+      this.dock = h("div", { class: `dock pos-${this.position}` }, this.dictateButton, this.launcher);
+      this.root.append(this.dock);
     }
+
+    this.api = {
+      endpoint: options.endpoint,
+      project: options.project,
+      credentials: options.credentials,
+      headers: () => this.userHeaders(),
+    };
 
     // Sous <html> et non <body> : les routeurs qui remplacent le body (Turbo, Astro, htmx) ne l'emportent pas,
     // et les modales qui masquent les enfants du body (aria-hidden) ne le cachent pas.
+    let stopShield: (() => void) | undefined;
+    let layers: Layers | undefined;
     try {
       document.documentElement.append(this.host);
+      // Le bouclier d'abord : premier écouteur en capture sur window, avant ceux que la page posera ensuite.
+      stopShield = shieldEvents(this.host, this.root, {
+        keydown: (e) => this.onKey(e),
+        pointerdown: (target) => this.keepAppLayers(target),
+        release: () => this.layers.release(),
+      });
       window.addEventListener("keydown", this.onWindowKeydown, true);
+      layers = keepOnTop(this.host, this.root);
       // L'enregistreur en dernier : si le montage échoue, la page n'est jamais laissée avec nos crochets.
-      this.recorder = startRecorder({
+      // Partagé par toute la page : un widget recréé retrouve l'historique (console, réseau, étapes).
+      this.recorder = acquireRecorder({
         console: options.console !== false,
         network: options.network !== false,
+        steps: options.steps !== false,
         ignoreUrl: options.endpoint,
+        exclude: this.host,
+        mask: this.mask,
+        keyLabels: this.t.keys,
       });
     } catch (error) {
+      stopShield?.();
+      layers?.destroy();
       window.removeEventListener("keydown", this.onWindowKeydown, true);
       this.host.remove();
       throw error;
     }
+    this.stopShield = stopShield;
+    this.layers = layers;
+    // Retour mis de côté par le widget précédent (options changées, nouvel init) : repris tel quel.
+    if (stash?.key === this.stashKey) {
+      this.parked = stash.draft;
+      this.parkedOwner = stash.owner;
+      stash = null;
+      // Un autre testeur dès le départ : le retour de l'ancien ne lui est jamais montré.
+      const user = identityOf(this.user);
+      if (user && user !== this.parkedOwner) this.dropParked();
+      this.paintLauncher();
+    }
+
+    // Rapports restés en file (réseau coupé, serveur saturé) : renvoyés au démarrage, au retour du réseau, puis
+    // toutes les 60 s.
+    this.outbox = startOutbox({
+      endpoint: options.endpoint,
+      project: options.project,
+      send: (report, screenshots, attempt) => this.sendQueued(report, screenshots, attempt),
+      onSent: (result, report) => {
+        if (this.destroyed) return;
+        if (!this.isBusy()) this.showToast(this.t.sent(result.key), { url: result.url });
+        this.options.onSubmitted?.(result, report);
+      },
+      onFailed: (error) => this.options.onError?.(error),
+    });
+    if (this.launcher) this.mineTimer = setTimeout(() => void this.refreshBadge(), MINE_CHECK_DELAY_MS);
   }
 
   private get position() {
     return this.options.position ?? "bottom-right";
   }
 
+  private get stashKey() {
+    return `${this.options.endpoint}\n${this.options.project}`;
+  }
+
   // ---------------------------------------------------------------------------
   // API publique
   // ---------------------------------------------------------------------------
 
-  open(mode: "select" | "page" = "select") {
+  open(mode: OpenMode = "select") {
     if (this.destroyed || this.state !== "idle") return;
-    if (!this.host.isConnected) document.documentElement.append(this.host);
-    // Le moteur de capture se charge pendant que le testeur choisit sa zone.
-    if (this.options.screenshot !== false) void preloadCapture();
+    // Retiré par la page, ou une modale ouverte entre-temps : remis à sa place, au-dessus.
+    this.layers.sync();
     const active = document.activeElement;
-    this.returnFocus = active instanceof HTMLElement ? active : null;
-    if (mode === "page") void this.selectPage();
+    // Le focus revient à l'élément de l'app ; ouvert au clavier depuis le lanceur, au lanceur.
+    this.returnFocus = active === this.host ? this.launcher : active instanceof HTMLElement ? active : null;
+    if (mode === "mine") {
+      void this.showMine();
+      return;
+    }
+    // Un retour mis de côté passe avant tout : le testeur le reprend là où il l'avait laissé.
+    if (this.parked) {
+      this.draft = this.parked;
+      this.parked = null;
+      this.paintLauncher();
+      this.setLauncherVisible(false);
+      this.renderDialog();
+      return;
+    }
+    // Le moteur de capture se charge pendant que le testeur choisit sa zone (ou parle).
+    if (this.options.screenshot !== false) void preloadCapture();
+    void this.refreshBadge();
+    if (mode === "dictate" && this.options.dictation !== false) void this.startDictation();
+    else if (mode === "page") void this.selectPage();
+    else if (mode === "delayed") this.startCountdown();
     else this.startSelection();
   }
 
@@ -184,11 +417,20 @@ export class Widget {
     this.generation++;
     this.sendAbort?.abort();
     this.sendAbort = null;
+    this.stopSimilar();
+    this.annotator?.cancel();
+    this.annotator = null;
+    // Micro coupé tout de suite, quoi qu'il arrive ensuite.
+    this.dictation?.stop();
+    this.dictation = null;
+    this.adding = false;
     this.cleanupSelection?.();
     this.cleanupSelection = null;
     this.removeCaptureUi();
     this.removeDialog(true);
-    releaseScreenshot(this.draft?.screenshot);
+    if (this.panel) leave(this.panel, true);
+    this.panel = null;
+    releaseDraft(this.draft);
     this.draft = null;
     this.state = "idle";
     this.setLauncherVisible(true);
@@ -198,7 +440,21 @@ export class Widget {
   }
 
   setUser(user: Reporter | undefined) {
+    const before = identityOf(this.user);
     this.user = user;
+    const after = identityOf(user);
+    // Déconnexion ou changement de compte (poste partagé) : le retour mis de côté, captures comprises, part avec
+    // son auteur. Un widget remonté apprend son utilisateur après coup : le même testeur le garde.
+    if (this.parked && after !== this.parkedOwner && (after || before)) {
+      this.dropParked();
+      this.paintLauncher();
+    }
+  }
+
+  private dropParked() {
+    releaseDraft(this.parked);
+    this.parked = null;
+    this.parkedOwner = "";
   }
 
   /** Sélection, capture, formulaire ou envoi en cours. */
@@ -215,10 +471,21 @@ export class Widget {
   destroy() {
     this.destroyed = true;
     this.idleListeners.clear();
+    // Retour mis de côté : le prochain widget du même projet le reprend (update(), nouvel init).
+    if (this.parked) {
+      releaseDraft(stash?.draft);
+      stash = { key: this.stashKey, draft: this.parked, owner: this.parkedOwner };
+      this.parked = null;
+    }
     this.close();
     clearTimeout(this.toastTimer);
+    clearTimeout(this.mineTimer);
     window.removeEventListener("keydown", this.onWindowKeydown, true);
+    this.stopShield();
+    this.layers.destroy();
+    // L'enregistreur s'arrête quelques secondes plus tard, si aucun widget ne le reprend.
     this.recorder.stop();
+    this.outbox.stop();
     this.host.remove();
   }
 
@@ -234,13 +501,43 @@ export class Widget {
     const overlay = h("div", { class: "overlay", "data-testid": "snapticket-overlay" });
     const label = h("span", { class: "box-label" });
     const box = h("div", { class: "box", hidden: true }, label);
+    // Capture ajoutée à un retour en cours : « Mes retours » n'a rien à faire ici.
+    const mine =
+      !this.unsupported.has("mine") &&
+      !this.adding &&
+      !this.dictation &&
+      h(
+        "button",
+        {
+          class: "btn small ghost",
+          type: "button",
+          onclick: () => {
+            this.cleanupSelection?.();
+            this.cleanupSelection = null;
+            void this.showMine();
+          },
+        },
+        icon(ICONS.list),
+        t.mine,
+      );
+    // Le compteur est redemandé à chaque ouverture : il s'affiche dès que la réponse arrive.
+    this.mineButton = mine || null;
+    this.paintMineButton();
     const hint = h(
       "div",
-      { class: "hint", role: "toolbar", "aria-label": t.hint },
+      // Appuyer sur la barre ne prend pas le focus à l'app : son menu ouvert reste ouvert. Tab y mène toujours.
+      { class: "hint", role: "toolbar", "aria-label": t.hint, onmousedown: keepFocus },
       h("span", {}, t.hint),
       h("kbd", {}, "Esc"),
       h("button", { class: "btn small", type: "button", onclick: () => void this.selectPage() }, t.wholePage),
-      h("button", { class: "btn small ghost", type: "button", onclick: () => this.close() }, t.cancel),
+      h(
+        "button",
+        { class: "btn small", type: "button", title: t.delayedHint, onclick: () => this.startCountdown() },
+        icon(ICONS.timer),
+        t.delayed(this.delay),
+      ),
+      mine,
+      h("button", { class: "btn small ghost", type: "button", onclick: () => this.cancelSelection() }, t.cancel),
     );
 
     let start: { x: number; y: number } | null = null;
@@ -334,11 +631,17 @@ export class Widget {
 
     overlay.addEventListener("pointermove", onMove);
     overlay.addEventListener("pointerdown", onDown);
+    overlay.addEventListener("mousedown", keepFocus);
     overlay.addEventListener("pointerup", onUp);
     overlay.addEventListener("pointercancel", onCancel);
     overlay.addEventListener("lostpointercapture", onCancel);
     this.root.append(overlay, box, hint);
-    hint.querySelector("button")?.focus({ preventScroll: true });
+    // Le focus va à la barre seulement s'il n'est nulle part dans l'app (ou déjà chez nous) : un menu de l'app
+    // qui se ferme sur blur reste ouvert pour être sélectionné.
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement || active === this.host) {
+      hint.querySelector("button")?.focus({ preventScroll: true });
+    }
 
     this.cleanupSelection = () => {
       cancelAnimationFrame(frame);
@@ -349,14 +652,116 @@ export class Widget {
     };
   }
 
-  /** Élément de la page sous le pointeur, en ignorant le widget lui-même. */
+  /**
+   * Sélection abandonnée (Échap, « Annuler ») : retour à la dictée ou au formulaire qui l'ont lancée, sans rien
+   * perdre ; sinon, fermeture.
+   */
+  private cancelSelection() {
+    this.generation++; // une capture en cours de rendu est jetée
+    this.cleanupSelection?.();
+    this.cleanupSelection = null;
+    this.removeCaptureUi();
+    if (this.dictation) {
+      this.state = "dictating";
+      this.dictation.setBusy(false);
+    } else if (this.adding && this.draft) {
+      this.adding = false;
+      this.renderDialog();
+    } else this.close();
+  }
+
+  /** « Ajouter une capture » : le formulaire s'efface (le brouillon garde tout) le temps de la sélection. */
+  private addCapture() {
+    const draft = this.draft;
+    if (this.state !== "editing" || !draft || draft.captures.length >= this.maxCaptures || this.annotating) return;
+    this.stopSimilar();
+    this.adding = true;
+    this.removeDialog();
+    if (this.options.screenshot !== false) void preloadCapture();
+    this.startSelection();
+  }
+
+  /** « Réduire » : le retour passe dans le lanceur ; le testeur navigue (autre page de l'app) et le rouvre. */
+  private park() {
+    if (this.state !== "editing" || !this.draft || this.annotating) return;
+    this.stopSimilar();
+    this.parked = this.draft;
+    this.parkedOwner = identityOf(this.user);
+    this.draft = null;
+    this.removeDialog(true);
+    this.state = "idle";
+    this.setLauncherVisible(true);
+    this.paintLauncher();
+    // Le focus va au lanceur, qui porte désormais le retour : le clavier le retrouve là.
+    (this.launcher ?? this.returnFocus)?.focus({ preventScroll: true });
+    this.returnFocus = null;
+    if (!this.destroyed) for (const listener of Array.from(this.idleListeners)) listener();
+  }
+
+  /** Élément de la page sous le pointeur, jusque dans les composants à shadow root, en ignorant les widgets. */
   private elementAt(x: number, y: number): Element | null {
-    for (const el of document.elementsFromPoint(x, y)) {
-      if (el === this.host || this.host.contains(el)) continue;
-      if (el === document.documentElement) continue;
-      return el;
-    }
-    return null;
+    return deepElementAt(x, y, (el) => el === this.host || el.hasAttribute("data-snapticket"));
+  }
+
+  /**
+   * Capture différée : calque et barre disparaissent, un décompte discret s'affiche, le testeur survole ou ouvre ce
+   * qu'il veut montrer (info-bulle, sous-menu, :hover). À zéro, la page est capturée telle quelle. Échap annule.
+   */
+  private startCountdown() {
+    this.cleanupSelection?.();
+    this.cleanupSelection = null;
+    this.state = "delayed";
+    this.setLauncherVisible(false);
+    let left = this.delay;
+    const text = h("span", {}, this.t.countdown(left));
+    // Hors de la capture (l'hôte en est exclu) et transparent au pointeur : il ne vole jamais le survol.
+    const pill = h(
+      "div",
+      { class: `countdown pos-${this.position}`, role: "status", "aria-live": "polite", "data-testid": "snapticket-countdown" },
+      h("span", { class: "countdown-ring", "aria-hidden": "true" }),
+      text,
+      h("kbd", {}, "Esc"),
+    );
+    // Le pointeur s'approche : le décompte passe au bord opposé, pour ne pas cacher ce qui est survolé.
+    const dodge = (e: PointerEvent) => {
+      const r = pill.getBoundingClientRect();
+      if (e.clientX > r.left - 48 && e.clientX < r.right + 48 && e.clientY > r.top - 48 && e.clientY < r.bottom + 48) {
+        pill.classList.toggle("flip");
+      }
+    };
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      left--;
+      if (left > 0) {
+        text.textContent = this.t.countdown(left);
+        timer = setTimeout(tick, 1000);
+        return;
+      }
+      void this.finishSelection(
+        { kind: "page", rect: { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight } },
+        true,
+      );
+    };
+    timer = setTimeout(tick, 1000);
+    // La pastille de la dictée occupe déjà le coin : le décompte part au bord opposé.
+    if (this.dictation) pill.classList.add("flip");
+    window.addEventListener("pointermove", dodge, { capture: true, passive: true });
+    this.root.append(pill);
+    this.cleanupSelection = () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointermove", dodge, { capture: true });
+      pill.remove();
+    };
+  }
+
+  /**
+   * Appui dans le widget pendant la sélection, ou sur le lanceur : le navigateur va fermer les popovers de l'app
+   * (light dismiss) que le testeur veut justement signaler. On les note pour les rouvrir.
+   */
+  private keepAppLayers(target: EventTarget) {
+    // Lanceur, « Dicter », pastille de la dictée : le menu ouvert dans l'app reste ouvert, on veut le montrer.
+    const onLauncher = !!this.dock && target instanceof Node && this.dock.contains(target);
+    if (this.state === "selecting" || this.state === "delayed" || this.state === "dictating" || onLauncher) this.layers.keep();
   }
 
   private async selectPage() {
@@ -366,7 +771,7 @@ export class Widget {
     });
   }
 
-  private async finishSelection(selection: Omit<Selection, "scroll">) {
+  private async finishSelection(selection: Omit<Selection, "scroll">, delayed = false) {
     this.cleanupSelection?.();
     this.cleanupSelection = null;
     this.setLauncherVisible(false);
@@ -374,15 +779,26 @@ export class Widget {
     const generation = ++this.generation;
 
     const fullSelection: Selection = { ...selection, scroll: { x: window.scrollX, y: window.scrollY } };
-    // Le calque empêche un clic pendant la capture d'atteindre la page (lancer une vidéo, suivre un lien...)
-    // et la page de défiler : les zones masquées, mesurées au départ, restent à leur place.
-    const shield = h("div", { class: "shield" });
-    const block = (e: Event) => e.preventDefault();
-    shield.addEventListener("wheel", block, { passive: false });
-    shield.addEventListener("touchmove", block, { passive: false });
     const pill = h("div", { class: "pill", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), this.t.capturing);
-    this.root.append(shield, pill);
-    this.captureUi = [shield, pill];
+    this.captureUi = [pill];
+    if (!delayed) {
+      // Le calque empêche un clic pendant la capture d'atteindre la page (lancer une vidéo, suivre un lien...)
+      // et la page de défiler : les zones masquées, mesurées au départ, restent à leur place.
+      // Pas en capture différée : sous le pointeur, il ferait perdre le survol (info-bulle, :hover) à capturer.
+      const shield = h("div", { class: "shield" });
+      const block = (e: Event) => e.preventDefault();
+      shield.addEventListener("wheel", block, { passive: false });
+      shield.addEventListener("touchmove", block, { passive: false });
+      this.captureUi.unshift(shield);
+    }
+    this.root.append(...this.captureUi);
+
+    // Le clic qui a lancé la capture a pu fermer un popover de l'app (light dismiss) : rouvert avant la photo.
+    if (this.layers.holding()) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (generation !== this.generation) return;
+      this.layers.restore();
+    }
 
     let screenshot: Screenshot | null = null;
     if (this.options.screenshot !== false) {
@@ -394,6 +810,7 @@ export class Widget {
           mask: this.mask,
           highlight: selection.kind === "page" ? undefined : selection.rect,
           accent: this.accent(),
+          layers: this.layers.order(),
         });
       } finally {
         resume();
@@ -406,16 +823,36 @@ export class Widget {
     }
     this.removeCaptureUi();
 
-    // Une nouvelle sélection garde le texte déjà saisi.
+    // Chaque capture garde son propre contexte : la page peut changer de l'une à l'autre.
+    const title = clip(document.title, LIMITS.pageTitle);
     const draft = this.draft ?? this.newDraft();
-    draft.selection = fullSelection;
-    draft.page = { url: redactUrl(location.href), title: clip(document.title, LIMITS.pageTitle) };
-    draft.environment = collectEnvironment(this.options.env, this.options.release);
-    releaseScreenshot(draft.screenshot);
-    draft.screenshot = screenshot;
-    draft.includeScreenshot = screenshot !== null;
+    draft.captures.push({
+      entry: {
+        kind: fullSelection.kind,
+        ...(fullSelection.element && { element: fullSelection.element }),
+        area: fullSelection.rect,
+        scroll: fullSelection.scroll,
+        url: redactUrl(location.href),
+        ...(title && { title }),
+        at: new Date().toISOString(),
+        ...(delayed && { delayed: true }),
+      },
+      caption: "",
+      screenshot,
+      include: screenshot !== null,
+    });
+    draft.current = draft.captures.length - 1;
+    draft.environment ??= collectEnvironment(this.options.env, this.options.release);
     this.draft = draft;
-    this.renderDialog();
+    if (this.dictation) {
+      // Pendant la dictée : la capture est rattachée à la phrase en cours, le testeur continue de parler.
+      this.state = "dictating";
+      this.dictation.captured(draft.current);
+      return;
+    }
+    const added = this.adding;
+    this.adding = false;
+    this.renderDialog(added);
   }
 
   private newDraft(): Draft {
@@ -426,8 +863,9 @@ export class Widget {
       description: "",
       technical: true,
       reporter: loadReporter(),
-      screenshot: null,
-      includeScreenshot: false,
+      captures: [],
+      current: 0,
+      attempts: 0,
     };
   }
 
@@ -435,7 +873,8 @@ export class Widget {
   // Formulaire
   // ---------------------------------------------------------------------------
 
-  private renderDialog() {
+  /** Formulaire du brouillon. added : il revient d'un ajout de capture, le focus va à sa légende. */
+  private renderDialog(added = false) {
     this.removeDialog();
     this.state = "editing";
     const t = this.t;
@@ -470,6 +909,7 @@ export class Widget {
           choice("type", type.id, type.label ?? t.types[type.id] ?? type.id, draft.type === type.id, () => {
             draft.type = type.id;
             severityField.hidden = !hasSeverity();
+            this.scheduleSimilar(); // les doublons se cherchent parmi les tickets du même type
           }),
         ),
       ),
@@ -487,7 +927,9 @@ export class Widget {
     title.addEventListener("input", () => {
       draft.title = title.value;
       title.removeAttribute("aria-invalid");
+      this.scheduleSimilar();
     });
+    const similar = similarBox(t, (match, button) => void this.sendDuplicate(match, button));
 
     const description = h("textarea", {
       class: "input",
@@ -511,6 +953,8 @@ export class Widget {
 
     const error = h("p", { class: "error", role: "alert", hidden: true });
     const sendButton = h("button", { class: "btn primary", type: "submit" }, t.send);
+    const preview = this.renderCaptures(draft);
+    const dictation = draft.dictation && this.renderDictation(draft.dictation);
 
     const form = h(
       "form",
@@ -518,10 +962,12 @@ export class Widget {
       h(
         "div",
         { class: "body" },
-        this.renderPreview(draft),
+        preview.element,
         typeField,
         severityField,
         h("label", { class: "field" }, h("span", {}, t.title), title),
+        similar.element,
+        dictation,
         h("label", { class: "field" }, h("span", {}, t.description), description),
         reporterRow,
         h("label", { class: "check" }, technical, h("span", {}, t.technical)),
@@ -533,6 +979,7 @@ export class Widget {
         h("button", { class: "btn", type: "button", onclick: () => this.close() }, t.cancel),
         sendButton,
       ),
+      similar.announcer,
     );
     form.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -552,9 +999,15 @@ export class Widget {
           h("h2", { id: headingId }, t.dialogTitle),
           h("p", { class: "subtitle" }, t.dialogSubtitle(location.pathname)),
         ),
+        // Réduire : le retour attend dans le lanceur, le temps d'aller capturer une autre page de l'app.
         h(
           "button",
-          { class: "icon-btn", type: "button", "aria-label": t.close, onclick: () => this.close() },
+          { class: "icon-btn", type: "button", "aria-label": t.minimize, title: t.minimizeHint, onclick: () => this.park() },
+          icon(ICONS.minimize),
+        ),
+        h(
+          "button",
+          { class: "icon-btn", type: "button", "aria-label": t.close, title: t.close, onclick: () => this.close() },
           icon(ICONS.close),
         ),
       ),
@@ -581,44 +1034,164 @@ export class Widget {
 
     const backdrop = h("div", { class: "backdrop" }, dialog);
     this.root.append(backdrop);
-    this.dialog = { backdrop, dialog, sendButton, error, title };
-    title.focus({ preventScroll: true });
+    this.dialog = { backdrop, dialog, sendButton, error, title, similar, refreshPreview: preview.refresh };
+    // Retour d'un ajout de capture : sa légende ; sinon le titre, ou la dictée à relire s'il est déjà prérempli.
+    const focus = added ? dialog.querySelector<HTMLElement>(".caption") : null;
+    (focus ?? title).focus({ preventScroll: true });
+    // Déjà signalé ? Première recherche dès l'ouverture : page et élément suffisent souvent.
+    void this.querySimilar();
   }
 
-  private renderPreview(draft: Draft): HTMLElement {
+  /**
+   * Captures du retour : vignettes (dès la deuxième), la capture choisie en grand avec sa légende et ses actions,
+   * puis « Ajouter une capture ».
+   */
+  private renderCaptures(draft: Draft): { element: HTMLElement; refresh: () => void } {
     const t = this.t;
-    const container = h("div", { class: "preview" });
-    const render = () => {
-      container.replaceChildren();
-      if (draft.screenshot && draft.includeScreenshot) {
-        container.append(previewImage(draft.screenshot, t.screenshot));
-      }
-      const actions = h(
-        "div",
-        { class: "preview-actions" },
-        h("button", { class: "btn small ghost", type: "button", onclick: () => this.reselect() }, t.reselect),
-        draft.screenshot &&
-          draft.includeScreenshot &&
-          h(
-            "button",
-            {
-              class: "btn small ghost",
-              type: "button",
-              onclick: () => {
-                draft.includeScreenshot = false;
-                render();
+    const container = h("section", { class: "captures", "aria-label": t.captures });
+    /** focus : sélecteur de l'élément qui reçoit le focus après le rendu (le bouton cliqué a disparu). */
+    const render = (focus?: string) => {
+      const count = draft.captures.length;
+      draft.current = Math.max(0, Math.min(draft.current, count - 1));
+      const capture = draft.captures[draft.current];
+      const full = count >= this.maxCaptures;
+      const strip =
+        count > 1 &&
+        h(
+          "div",
+          { class: "shots", role: "group", "aria-label": t.captures },
+          ...draft.captures.map((item, i) =>
+            h(
+              "button",
+              {
+                class: "shot",
+                type: "button",
+                "aria-pressed": String(i === draft.current),
+                "aria-label": `${t.captureN(i + 1, count)} · ${this.captureLabel(item.entry)}`,
+                onclick: () => {
+                  draft.current = i;
+                  render(`.shot:nth-child(${i + 1})`);
+                },
               },
-            },
-            t.removeScreenshot,
+              item.include && item.screenshot ? h("img", { src: item.screenshot.url, alt: "" }) : icon(ICONS.image),
+              h("span", { class: "shot-num", "aria-hidden": "true" }, String(i + 1)),
+            ),
           ),
+        );
+      const add = h(
+        "button",
+        {
+          class: "btn small add",
+          type: "button",
+          // Désactivé sans quitter l'ordre de tabulation : le lecteur d'écran lit pourquoi.
+          "aria-disabled": full ? "true" : null,
+          "aria-describedby": "st-captures-count",
+          onclick: () => this.addCapture(),
+        },
+        icon(ICONS.plus),
+        t.addCapture,
       );
-      const caption = draft.screenshot ? this.selectionLabel(draft.selection) : t.noScreenshot;
-      // Le sélecteur complet reste dans l'infobulle et dans le ticket.
-      const tooltip = draft.selection?.element?.selector ?? caption;
-      container.append(h("div", { class: "preview-meta" }, h("span", { title: tooltip }, caption), actions));
+      container.replaceChildren(
+        ...[
+          strip,
+          capture ? this.capturePreview(draft, capture, render) : h("p", { class: "preview empty" }, t.noCaptures),
+          h(
+            "div",
+            { class: "captures-foot" },
+            add,
+            h("span", { id: "st-captures-count" }, full ? t.capturesFull(this.maxCaptures) : t.capturesCount(count, this.maxCaptures)),
+          ),
+        ].filter((el): el is HTMLElement => !!el),
+      );
+      if (focus) container.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
     };
     render();
-    return container;
+    return { element: container, refresh: () => render() };
+  }
+
+  private capturePreview(draft: Draft, capture: DraftCapture, render: (focus?: string) => void): HTMLElement {
+    const t = this.t;
+    const number = draft.current + 1;
+    const shown = capture.include && capture.screenshot;
+    const label = this.captureLabel(capture.entry);
+    const actions = h(
+      "div",
+      { class: "preview-actions" },
+      shown &&
+        h(
+          "button",
+          { class: "btn small annotate", type: "button", onclick: () => void this.openAnnotator(capture) },
+          icon(ICONS.pen),
+          t.annotate,
+        ),
+      capture.screenshot &&
+        h(
+          "button",
+          {
+            class: "btn small ghost toggle-image",
+            type: "button",
+            onclick: () => {
+              capture.include = !capture.include;
+              render(".toggle-image");
+            },
+          },
+          capture.include ? t.removeScreenshot : t.restoreScreenshot,
+        ),
+      h(
+        "button",
+        {
+          class: "btn small ghost danger",
+          type: "button",
+          "aria-label": `${t.deleteCapture} (${t.captureN(number, draft.captures.length)})`,
+          onclick: () => {
+            releaseCapture(capture);
+            draft.captures.splice(draft.captures.indexOf(capture), 1);
+            render(".add");
+          },
+        },
+        t.deleteCapture,
+      ),
+    );
+    const caption = h("input", {
+      class: "input caption",
+      maxlength: LIMITS.caption,
+      autocomplete: "off",
+      placeholder: t.captionPlaceholder,
+      "aria-label": t.captionLabel(number),
+    });
+    caption.value = capture.caption;
+    caption.addEventListener("input", () => {
+      capture.caption = caption.value;
+    });
+    return h(
+      "div",
+      { class: "preview" },
+      shown
+        ? previewImage(capture.screenshot!, t.screenshot)
+        : h("p", { class: "preview-note" }, capture.screenshot ? t.imageRemoved : t.noScreenshot),
+      // Le sélecteur complet reste dans l'infobulle et dans le ticket.
+      h("div", { class: "preview-meta" }, h("span", { title: capture.entry.element?.selector ?? label }, label), actions),
+      caption,
+    );
+  }
+
+  /** Transcription de la dictée, relue et corrigée par le testeur avant l'envoi. */
+  private renderDictation(dictation: DraftDictation): HTMLElement {
+    const t = this.t;
+    const text = h("textarea", { class: "input", name: "dictation", maxlength: LIMITS.transcript });
+    text.value = dictation.transcript;
+    text.addEventListener("input", () => {
+      dictation.transcript = text.value;
+      dictation.edited = true;
+    });
+    const seconds = Math.round(dictation.durationMs / 1000);
+    return h(
+      "label",
+      { class: "field" },
+      h("span", {}, t.dictationField),
+      text,
+      h("small", { class: "field-note" }, t.dictationMeta(dictation.engine, `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`)),
+    );
   }
 
   private renderReporterFields(draft: Draft): HTMLElement {
@@ -641,18 +1214,345 @@ export class Widget {
     );
   }
 
-  private selectionLabel(selection?: Selection): string {
+  /** Légende courte d'une capture, et sa page quand ce n'est pas celle d'où l'on envoie. */
+  private captureLabel(entry: DraftCapture["entry"]): string {
     const t = this.t;
-    if (!selection || selection.kind === "page") return t.pageLabel;
-    const size = t.areaLabel(Math.round(selection.rect.width), Math.round(selection.rect.height));
-    const target = selection.element && elementName(selection.element);
-    if (selection.kind === "area") return target ? `${size} · ${target}` : size;
-    return target ? `${t.elementLabel} · ${target}` : t.elementLabel;
+    const size = entry.area && t.areaLabel(Math.round(entry.area.width), Math.round(entry.area.height));
+    const target = entry.element && elementName(entry.element);
+    const label = entry.delayed
+      ? t.delayedLabel
+      : entry.kind === "page"
+        ? t.pageLabel
+        : entry.kind === "area"
+          ? [size, target].filter(Boolean).join(" · ")
+          : target
+            ? `${t.elementLabel} · ${target}`
+            : t.elementLabel;
+    return entry.url === redactUrl(location.href) ? label : `${label} · ${pathOf(entry.url)}`;
   }
 
-  private reselect() {
-    this.removeDialog();
-    this.startSelection();
+  // ---------------------------------------------------------------------------
+  // Annotations (éditeur chargé à la demande)
+  // ---------------------------------------------------------------------------
+
+  private async openAnnotator(capture: DraftCapture) {
+    const draft = this.draft;
+    const dialog = this.dialog;
+    if (!draft || !capture.screenshot || !dialog || this.state !== "editing" || this.annotating) return;
+    this.annotating = true;
+    dialog.backdrop.inert = true;
+    const current = () => this.dialog === dialog && this.draft === draft && this.state === "editing" && draft.captures.includes(capture);
+    // Déjà annotée : on repart de l'image d'origine et des formes, jamais de l'image déjà annotée.
+    const original = capture.original;
+    const base: Screenshot = original ? { ...original, url: URL.createObjectURL(original.blob) } : capture.screenshot;
+    let kept = false;
+    try {
+      const { annotate } = await import("./annotate");
+      if (!current()) return;
+      const session = annotate({ root: this.root, screenshot: base, shapes: capture.shapes, t: this.t, nonce: this.nonce });
+      this.annotator = session;
+      const result = await session.result;
+      if (!result) return;
+      const { shapes, ...image } = result;
+      if (!current()) {
+        if (image.url !== base.url) releaseScreenshot(image);
+        return;
+      }
+      if (!original) {
+        // Première annotation : l'originale est gardée pour y revenir, son URL n'est plus affichée.
+        capture.original = { blob: base.blob, width: base.width, height: base.height };
+        releaseScreenshot(base);
+        kept = true;
+      } else releaseScreenshot(capture.screenshot);
+      if (shapes.length) {
+        capture.screenshot = image;
+        capture.shapes = shapes;
+      } else {
+        // Toutes les formes effacées : retour à l'image d'origine (son URL de session devient la sienne).
+        capture.screenshot = base;
+        capture.original = undefined;
+        capture.shapes = undefined;
+        kept = true;
+      }
+      capture.include = true;
+      dialog.refreshPreview();
+    } catch (error) {
+      if (current()) showError(dialog.error, this.t.annotateError);
+      console.debug?.("[snapticket] annotations impossibles", error);
+    } finally {
+      if (original && !kept) URL.revokeObjectURL(base.url);
+      this.annotating = false;
+      this.annotator = null;
+      if (this.dialog === dialog) {
+        dialog.backdrop.inert = false;
+        dialog.dialog.querySelector<HTMLElement>(".annotate")?.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Dictée (module chargé à la demande)
+  // ---------------------------------------------------------------------------
+
+  /** « Dicter » : le testeur décrit à voix haute, capture ce qu'il montre, l'app reste utilisable. */
+  private async startDictation() {
+    this.state = "dictating";
+    this.setLauncherVisible(false);
+    this.draft = this.newDraft();
+    const generation = this.generation;
+    const options = this.options.dictation || {};
+    let dictate: typeof import("./dictation").dictate;
+    try {
+      ({ dictate } = await import("./dictation"));
+    } catch (error) {
+      console.debug?.("[snapticket] dictée indisponible", error);
+      if (generation === this.generation) {
+        this.close();
+        this.showToast(this.t.dictationLoadError, { tone: "pending" });
+      }
+      return;
+    }
+    if (generation !== this.generation || this.state !== "dictating" || this.destroyed) return;
+    this.dictation = dictate({
+      root: this.root,
+      t: this.t,
+      locale: this.locale,
+      nonce: this.nonce,
+      position: this.position,
+      lang: options.lang || dictationLang(this.locale),
+      cloud: options.cloud === true,
+      maxDurationMs: options.maxDurationMs,
+      captures: () => this.draft?.captures.length ?? 0,
+      canCapture: () => !!this.draft && this.draft.captures.length < this.maxCaptures,
+      addCapture: () => {
+        if (this.state !== "dictating" || !this.dictation) return;
+        this.dictation.setBusy(true);
+        this.startSelection();
+      },
+      done: (result, next) => this.finishDictation(result, next),
+      cancel: () => this.close(),
+    });
+  }
+
+  /** Dictée terminée : le formulaire, prérempli, après une capture si le testeur en veut une. */
+  private finishDictation(result: DictationResult, next: "select" | "page" | "form") {
+    const draft = this.draft;
+    if (!draft || this.state !== "dictating") return;
+    this.dictation = null;
+    const transcript = result.transcript.trim();
+    if (transcript) {
+      draft.dictation = {
+        ...result,
+        transcript,
+        segments: result.segments.map(({ capture, ...segment }) => ({
+          ...segment,
+          ...(capture !== undefined && draft.captures[capture] && { capture: draft.captures[capture] }),
+        })),
+        edited: false,
+      };
+      draft.title ||= titleFrom(transcript);
+      // Une dictée raconte le plus souvent un problème : « Bug », s'il est proposé.
+      if (this.types.some((type) => type.id === "bug")) draft.type = "bug";
+    }
+    if (next === "form") {
+      this.renderDialog();
+      return;
+    }
+    // Capture demandée après coup : Échap ramène au formulaire, comme un ajout.
+    this.adding = true;
+    if (next === "page") void this.selectPage();
+    else this.startSelection();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Déjà signalé ?
+  // ---------------------------------------------------------------------------
+
+  private scheduleSimilar() {
+    clearTimeout(this.similarTimer);
+    if (this.unsupported.has("similar")) return;
+    this.similarTimer = setTimeout(() => void this.querySimilar(), SIMILAR_DEBOUNCE_MS);
+  }
+
+  private stopSimilar() {
+    clearTimeout(this.similarTimer);
+    this.similarAbort?.abort();
+    this.similarAbort = null;
+  }
+
+  /** Cherche des tickets proches. Silencieux en cas d'échec : la suggestion ne doit jamais gêner l'envoi. */
+  private async querySimilar() {
+    const draft = this.draft;
+    const dialog = this.dialog;
+    if (!draft || !dialog || this.state !== "editing" || this.unsupported.has("similar")) return;
+    this.stopSimilar(); // la requête précédente est annulée
+    const abort = new AbortController();
+    this.similarAbort = abort;
+    const first = draft.captures[0]?.entry;
+    const element = first?.element;
+    const title = clip(draft.title.trim(), LIMITS.title);
+    const query: SimilarQuery = {
+      type: draft.type,
+      page: { url: first?.url ?? redactUrl(location.href) },
+      ...(title && { title }),
+      ...(element?.selector && { selector: element.selector }),
+      ...(element?.source && { source: element.source }),
+    };
+    try {
+      const matches = await findSimilar(this.api, query, abort.signal);
+      if (!abort.signal.aborted && this.dialog === dialog) dialog.similar.show(matches);
+    } catch (error) {
+      if (isUnsupported(error)) this.unsupported.add("similar");
+    } finally {
+      if (this.similarAbort === abort) this.similarAbort = null;
+    }
+  }
+
+  /** « C'est le même » : le retour devient un commentaire sur le ticket existant, au lieu d'un nouveau ticket. */
+  private async sendDuplicate(match: SimilarTicket, button: HTMLButtonElement) {
+    if (this.state !== "editing" || !this.draft || !this.dialog) return;
+    const draft = this.draft;
+    const { error } = this.dialog;
+    const t = this.t;
+    this.state = "sending";
+    this.stopSimilar();
+    error.hidden = true;
+    const restore = busy(button, t.sending);
+    const stillSending = () => this.draft === draft && this.state === "sending";
+    const abort = new AbortController();
+    this.sendAbort = abort;
+
+    const text = [draft.title.trim(), draft.description.trim()].filter(Boolean).join("\n\n");
+    const environment = draft.environment;
+    try {
+      const result = await addComment(
+        this.api,
+        {
+          ticketId: match.id,
+          message: clip(text || t.duplicateDefault, LIMITS.message),
+          context: {
+            url: draft.captures[0]?.entry.url ?? redactUrl(location.href),
+            ...(environment?.env && { env: environment.env }),
+            ...(environment?.release && { release: environment.release }),
+            ...(environment?.userAgent && { userAgent: environment.userAgent }),
+          },
+        },
+        abort.signal,
+      );
+      if (!stillSending()) return;
+      this.close();
+      this.showToast(t.commented(match.key), { url: result.url ?? match.url });
+    } catch (err) {
+      if (!stillSending()) return;
+      this.state = "editing";
+      restore();
+      showError(error, t.commentError);
+      this.options.onError?.(err);
+    } finally {
+      if (this.sendAbort === abort) this.sendAbort = null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Mes retours
+  // ---------------------------------------------------------------------------
+
+  /** Panneau « Mes retours », chargé à la demande. */
+  private async showMine() {
+    this.state = "mine";
+    this.setLauncherVisible(false);
+    const generation = this.generation;
+    let minePanel: typeof import("./mine").minePanel;
+    try {
+      ({ minePanel } = await import("./mine"));
+    } catch (error) {
+      // Module introuvable (réseau coupé, nouveau déploiement) : on referme proprement.
+      console.debug?.("[snapticket] « Mes retours » indisponible", error);
+      if (generation === this.generation && this.state === "mine") {
+        this.close();
+        this.showToast(this.t.mineError, { tone: "pending" });
+      }
+      return;
+    }
+    if (generation !== this.generation || this.state !== "mine" || this.destroyed) return; // fermé entre-temps
+    const panel = minePanel({
+      t: this.t,
+      locale: this.locale,
+      root: this.root,
+      nonce: this.nonce,
+      load: () => listMine(this.api),
+      validate: (id) => validateTicket(this.api, id),
+      reopen: (id, message) => reopenTicket(this.api, id, message),
+      onLoaded: (tickets) => this.setBadge(tickets),
+      unsupported: (error) => {
+        if (!isUnsupported(error)) return false;
+        this.unsupported.add("mine");
+        return true;
+      },
+      onClose: () => this.close(),
+      onNew: () => {
+        if (this.state !== "mine") return;
+        if (this.panel) leave(this.panel, false);
+        this.panel = null;
+        if (this.options.screenshot !== false) void preloadCapture();
+        this.startSelection();
+      },
+    });
+    this.panel = panel.backdrop;
+    this.root.append(panel.backdrop);
+    panel.focus();
+  }
+
+  /** Met à jour le point du lanceur, une fois après l'init puis à chaque ouverture. Silencieux en cas d'échec. */
+  private async refreshBadge() {
+    if (!this.launcher || this.destroyed || this.badgeLoading || this.unsupported.has("mine")) return;
+    this.badgeLoading = true;
+    try {
+      const tickets = await listMine(this.api);
+      if (!this.destroyed) this.setBadge(tickets);
+    } catch (error) {
+      if (isUnsupported(error)) {
+        this.unsupported.add("mine");
+        this.mineButton?.remove();
+      }
+    } finally {
+      this.badgeLoading = false;
+    }
+  }
+
+  /** Compteur des tickets à valider sur le bouton « Mes retours » de la barre, s'il est affiché. */
+  private paintMineButton() {
+    const button = this.mineButton;
+    if (!button) return;
+    const waiting = this.toValidate;
+    button.querySelector(".count")?.remove();
+    if (waiting > 0) {
+      button.append(h("span", { class: "count", "aria-hidden": "true" }, String(waiting)));
+      button.setAttribute("aria-label", `${this.t.mine} (${this.t.toValidate(waiting)})`);
+    } else {
+      button.removeAttribute("aria-label");
+    }
+  }
+
+  private setBadge(tickets: MyTicket[]) {
+    this.toValidate = tickets.filter((ticket) => ticket.status === "to_validate").length;
+    this.paintMineButton();
+    this.paintLauncher();
+  }
+
+  /** Lanceur : « Signaler », ou « Reprendre » avec le nombre de captures d'un retour mis de côté ; point « à valider ». */
+  private paintLauncher() {
+    const t = this.t;
+    const parked = this.parked;
+    const shots = parked?.captures.length ?? 0;
+    this.launcherText.textContent = parked ? t.resume : t.launcher;
+    this.launcherCount.textContent = String(shots);
+    this.launcherCount.hidden = !shots;
+    this.launcherDot.hidden = this.toValidate === 0;
+    const label = parked ? t.resumeLabel(shots) : t.launcher;
+    this.launcher?.setAttribute("aria-label", this.toValidate ? `${label} (${t.toValidate(this.toValidate)})` : label);
+    // Un seul retour à la fois : la dictée attend que celui-ci soit envoyé ou abandonné.
+    if (this.dictateButton) this.dictateButton.hidden = !!parked;
   }
 
   private removeCaptureUi() {
@@ -690,6 +1590,7 @@ export class Widget {
     };
 
     this.state = "sending";
+    this.stopSimilar();
     error.hidden = true;
     setSending(true);
     // Fermé (ou rouvert sur un autre brouillon) pendant une attente : ce résultat ne concerne plus personne.
@@ -697,6 +1598,10 @@ export class Widget {
     const abort = new AbortController();
     this.sendAbort = abort;
     const timer = setTimeout(() => abort.abort(new DOMException("Timeout", "TimeoutError")), SEND_TIMEOUT_MS);
+    // Une image par capture qui la garde, dans l'ordre des captures.
+    const screenshots = draft.captures.filter(hasImage).map((capture) => capture.screenshot!.blob);
+    /** Rapport parti vers le serveur : seul un échec de l'envoi lui-même le met en file (pas beforeSend ni headers). */
+    let sent: SnapReport | null = null;
 
     try {
       let report: SnapReport | false = this.buildReport(draft);
@@ -707,12 +1612,14 @@ export class Widget {
         setSending(false);
         return;
       }
-      const headers = typeof this.options.headers === "function" ? await this.options.headers() : this.options.headers;
+      const headers = await this.requestHeaders();
       if (!stillSending()) return;
+      sent = report;
       const result = await sendReport({
         endpoint: this.options.endpoint,
         report,
-        screenshot: draft.includeScreenshot ? draft.screenshot?.blob : null,
+        screenshots,
+        attempt: ++draft.attempts,
         headers,
         credentials: this.options.credentials,
         signal: abort.signal,
@@ -720,10 +1627,19 @@ export class Widget {
       if (!stillSending()) return;
       saveReporter(draft.reporter);
       this.close();
-      this.showToast(result);
+      this.showToast(t.sent(result.key), { url: result.url });
       this.options.onSubmitted?.(result, report);
     } catch (err) {
       if (!stillSending()) return; // fermé entre-temps
+      // Réseau coupé, serveur saturé ou redémarré : le rapport attend dans le navigateur et repartira seul.
+      if (sent && isRetryable(err) && (await this.outbox.add(sent, screenshots, draft.attempts))) {
+        if (!stillSending()) return;
+        saveReporter(draft.reporter);
+        this.close();
+        this.showToast(t.queued, { tone: "pending" });
+        return;
+      }
+      if (!stillSending()) return;
       this.state = "editing";
       setSending(false);
       const status = err instanceof SubmitError && err.status ? ` (${err.status})` : "";
@@ -742,15 +1658,32 @@ export class Widget {
       project: this.options.project,
       type: draft.type,
       title: clip(draft.title.trim(), LIMITS.title),
-      page: draft.page ?? { url: redactUrl(location.href), title: clip(document.title, LIMITS.pageTitle) },
+      // La page de l'envoi (console, requêtes) ; chaque capture porte la sienne.
+      page: { url: redactUrl(location.href), title: clip(document.title, LIMITS.pageTitle) },
       environment: draft.environment ?? collectEnvironment(this.options.env, this.options.release),
+      // Présent même vide : le serveur s'y fie plutôt qu'à selection.
+      captures: draft.captures.map((capture) => {
+        const caption = capture.caption.replace(/\s+/g, " ").trim();
+        return {
+          ...capture.entry,
+          ...(caption && { caption: clip(caption, LIMITS.caption) }),
+          ...(capture.shapes?.length && { annotated: true }),
+          hasImage: hasImage(capture),
+        };
+      }),
       createdAt: new Date().toISOString(),
     };
     const description = draft.description.trim();
     if (description) report.description = clip(description, LIMITS.description);
     const type = this.types.find((item) => item.id === draft.type);
     if (type?.severity && draft.severity) report.severity = draft.severity;
-    if (draft.selection) report.selection = draft.selection;
+    // Copie de la capture 1, pour un serveur qui ne connaît pas encore captures.
+    const first = draft.captures[0]?.entry;
+    if (first?.area && first.scroll) {
+      report.selection = { kind: first.kind, rect: first.area, scroll: first.scroll, ...(first.element && { element: first.element }) };
+    }
+    const dictation = draft.dictation && dictationOf(draft.dictation, draft.captures);
+    if (dictation) report.dictation = dictation;
 
     const reporter = cleanReporter(this.user ?? draft.reporter);
     if (reporter) report.reporter = reporter;
@@ -758,26 +1691,59 @@ export class Widget {
     if (draft.technical) {
       const consoleEntries = this.recorder.console();
       const networkEntries = this.recorder.network();
+      const steps = this.recorder.steps();
       if (consoleEntries.length) report.console = consoleEntries;
       if (networkEntries.length) report.network = networkEntries;
+      if (steps.length) report.steps = steps;
     }
     const metadata = cleanMetadata(this.options.metadata?.());
     if (metadata) report.metadata = metadata;
     return report;
   }
 
-  private showToast(result: SubmitResult) {
+  /** En-têtes de l'option headers (réévalués à chaque appel : jeton frais). */
+  private async userHeaders(): Promise<HeaderMap | undefined> {
+    return typeof this.options.headers === "function" ? await this.options.headers() : this.options.headers;
+  }
+
+  /** En-têtes de l'envoi : ceux de l'app, plus la clé du testeur. */
+  private async requestHeaders(): Promise<Headers> {
+    const headers = new Headers(await this.userHeaders());
+    const key = testerKey();
+    if (key) headers.set(KEY_HEADER, key);
+    return headers;
+  }
+
+  /** Renvoi d'un rapport en file : mêmes en-têtes et mêmes règles que l'envoi direct. */
+  private async sendQueued(report: SnapReport, screenshots: Blob[], attempt: number) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(new DOMException("Timeout", "TimeoutError")), SEND_TIMEOUT_MS);
+    try {
+      return await sendReport({
+        endpoint: this.options.endpoint,
+        report,
+        screenshots,
+        attempt,
+        headers: await this.requestHeaders(),
+        credentials: this.options.credentials,
+        signal: abort.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private showToast(message: string, options: { url?: string; tone?: "success" | "pending" } = {}) {
     if (this.toast) leave(this.toast, false);
     clearTimeout(this.toastTimer);
-    const link =
-      result.url && /^https?:\/\//i.test(result.url)
-        ? h("a", { href: result.url, target: "_blank", rel: "noopener noreferrer" }, this.t.viewTicket)
-        : null;
+    const link = safeUrl(options.url)
+      ? h("a", { href: options.url, target: "_blank", rel: "noopener noreferrer" }, this.t.viewTicket)
+      : null;
     const toast = h(
       "div",
       { class: `toast pos-${this.position}`, role: "status" },
-      h("span", { class: "dot" }),
-      h("span", {}, this.t.sent(result.key)),
+      h("span", { class: options.tone === "pending" ? "dot pending" : "dot" }),
+      h("span", {}, message),
       link,
       h(
         "button",
@@ -794,25 +1760,38 @@ export class Widget {
   // Divers
   // ---------------------------------------------------------------------------
 
+  /** Clavier de la page (le bouclier traite celui du widget, avec la même logique et avant son clone). */
   private onWindowKeydown = (e: KeyboardEvent) => {
+    if (!e.composedPath?.().includes(this.host)) this.onKey(e);
+  };
+
+  /** Raccourci, Échap et touches de défilement. Renvoie true si la touche est consommée (arrêtée ici). */
+  private onKey(e: KeyboardEvent): boolean {
     // Le raccourci ne se déclenche pas pendant une saisie (champ de la page ou du formulaire) : Alt+Maj+S
     // tape un caractère sur macOS, et fermer le formulaire ferait perdre le brouillon.
     if (this.matchesHotkey?.(e) && !isEditable(e.composedPath?.()[0] ?? e.target)) {
       e.preventDefault();
       if (this.state === "idle") this.open();
-      else this.close();
-      return;
+      else if (!this.dictation) this.close(); // une dictée ne s'interrompt que par ses propres boutons
+      return true;
     }
-    if (e.key === "Escape" && (this.state === "selecting" || this.state === "capturing" || this.state === "editing")) {
+    // L'éditeur d'annotations traite Échap lui-même (abandon du texte en cours, puis fermeture de l'éditeur).
+    // Pendant la dictée, l'app reste utilisable : son Échap lui appartient.
+    if (e.key === "Escape" && (this.annotating || this.state === "dictating")) return false;
+    if (e.key === "Escape" && this.state !== "idle" && this.state !== "sending") {
       e.preventDefault();
       e.stopPropagation();
-      this.close();
-      return;
+      // Ajout d'une capture (depuis le formulaire ou la dictée) : retour à ce qui l'a lancé.
+      if ((this.adding || this.dictation) && /^(selecting|delayed|capturing)$/.test(this.state)) this.cancelSelection();
+      else this.close();
+      return true;
     }
     if (this.state === "capturing" && SCROLL_KEYS.has(e.key)) e.preventDefault();
-  };
+    return false;
+  }
 
   private setLauncherVisible(visible: boolean) {
+    if (this.dock) this.dock.hidden = !visible;
     if (this.launcher) this.launcher.hidden = !visible;
   }
 
@@ -845,23 +1824,6 @@ function rectBetween(a: { x: number; y: number }, b: { x: number; y: number }): 
 function rectOf(el: Element): Rect {
   const r = el.getBoundingClientRect();
   return { x: r.left, y: r.top, width: r.width, height: r.height };
-}
-
-function trapFocus(e: KeyboardEvent, container: HTMLElement, root: ShadowRoot) {
-  const focusable = Array.from(
-    container.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), textarea, a[href]"),
-  ).filter((el) => !el.closest("[hidden]") && (el.tagName !== "INPUT" || (el as HTMLInputElement).type !== "radio" || (el as HTMLInputElement).checked));
-  if (focusable.length === 0) return;
-  const first = focusable[0]!;
-  const last = focusable[focusable.length - 1]!;
-  const active = root.activeElement;
-  if (e.shiftKey && active === first) {
-    e.preventDefault();
-    last.focus();
-  } else if (!e.shiftKey && active === last) {
-    e.preventDefault();
-    first.focus();
-  }
 }
 
 /** "alt+shift+s", "mod+k"… mod = Cmd sur macOS, Ctrl ailleurs. Comparé sur e.code : indépendant du clavier. */
@@ -928,53 +1890,16 @@ function isEditable(target: EventTarget | null | undefined): boolean {
 }
 
 const stopPropagation = (e: Event) => e.stopPropagation();
-
-/**
- * Styles du widget. Une feuille construite (adoptedStyleSheets) n'est pas concernée par la CSP style-src :
- * le widget reste stylé sur une page sans 'unsafe-inline'. Sinon, une balise <style> avec le nonce de la page.
- */
-function applyStyles(root: ShadowRoot, nonce: string | undefined) {
-  try {
-    if ("adoptedStyleSheets" in root && typeof CSSStyleSheet === "function" && "replaceSync" in CSSStyleSheet.prototype) {
-      const sheet = new CSSStyleSheet();
-      sheet.replaceSync(styles);
-      root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
-      return;
-    }
-  } catch {
-    // Feuilles construites indisponibles : balise <style>.
-  }
-  const style = h("style", {}, styles);
-  if (nonce) style.setAttribute("nonce", nonce);
-  root.append(style);
-}
-
-/** Nonce CSP de la page, lu sur un script qui en porte un (la propriété reste lisible, l'attribut est masqué). */
-function pageNonce(): string | undefined {
-  const script = document.querySelector<HTMLScriptElement>("script[nonce]");
-  return script?.nonce || script?.getAttribute("nonce") || undefined;
-}
+/** Appui sans prise de focus (mousedown annulé) : le bouton de l'app qui l'a garde, son menu ne se ferme pas. */
+const keepFocus = (e: Event) => e.preventDefault();
 
 /** Nom lisible d'un élément pour la légende : fichier source, sinon son texte, sinon la fin du sélecteur. */
 export function elementName(el: ElementInfo): string {
   if (el.source) return el.source;
   const text = (el.ariaLabel ?? el.text)?.replace(/\s+/g, " ").trim();
   if (text) return `${el.tag} « ${text.length > 48 ? `${text.slice(0, 47)}…` : text} »`;
-  return el.selector.split(" > ").pop() ?? el.tag;
-}
-
-const LEAVE_MS = 200;
-
-/** Retire un élément après son animation de sortie (classe leaving), sauf si le mouvement est réduit. */
-function leave(el: HTMLElement, animate: boolean) {
-  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (!animate || reduced || !el.isConnected) {
-    el.remove();
-    return;
-  }
-  el.classList.add("leaving");
-  el.inert = true;
-  setTimeout(() => el.remove(), LEAVE_MS);
+  // Dernier maillon, y compris après une frontière de shadow root (" >>> ").
+  return el.selector.split(/\s+>{1,3}\s+/).pop() ?? el.tag;
 }
 
 /** Affiche le message d'erreur et rejoue son animation, même s'il était déjà visible. */
@@ -1004,5 +1929,59 @@ function previewImage(screenshot: Screenshot, alt: string): HTMLImageElement {
 
 function releaseScreenshot(screenshot: Screenshot | null | undefined) {
   if (screenshot) URL.revokeObjectURL(screenshot.url);
+}
+
+const releaseCapture = (capture: DraftCapture) => releaseScreenshot(capture.screenshot);
+const releaseDraft = (draft: Draft | null | undefined) => draft?.captures.forEach(releaseCapture);
+
+/** L'image de la capture part avec le rapport. */
+const hasImage = (capture: DraftCapture) => capture.include && capture.screenshot !== null;
+
+/** Chemin lisible d'une URL déjà nettoyée. */
+function pathOf(url: string): string {
+  try {
+    const { pathname, search } = new URL(url);
+    return pathname + search;
+  } catch {
+    return url;
+  }
+}
+
+/** Langue de la dictée : celle du widget, précisée par celle du navigateur quand elles concordent (fr-CA). */
+export function dictationLang(locale: Locale): string {
+  const browser = typeof navigator === "undefined" ? "" : navigator.language || "";
+  if (browser.toLowerCase().startsWith(`${locale}-`)) return browser;
+  return locale === "fr" ? "fr-FR" : "en-US";
+}
+
+/** Titre tiré de la dictée : sa première phrase, 80 caractères au plus, coupée entre deux mots. */
+export function titleFrom(transcript: string): string {
+  const sentence = transcript.replace(/\s+/g, " ").trim().split(/(?<=[.!?…])\s/)[0]!.replace(/[.!?…]+$/, "");
+  const short = sentence.length > 80 ? `${sentence.slice(0, 79).replace(/\s+\S*$/, "")}…` : sentence;
+  return short.charAt(0).toUpperCase() + short.slice(1);
+}
+
+/** Durée bornée comme sur le serveur (une heure). */
+const msOf = (ms: number) => Math.min(LIMITS.dictationMs, Math.max(0, Math.round(ms) || 0));
+
+/** Dictée du rapport : les phrases citent leur capture par son index actuel (une capture supprimée n'est plus citée). */
+function dictationOf(dictation: DraftDictation, captures: DraftCapture[]): Dictation | undefined {
+  const transcript = clip(dictation.transcript.trim(), LIMITS.transcript);
+  if (!transcript) return undefined;
+  // Transcription corrigée : elle seule fait foi, les phrases d'origine ne lui correspondent plus.
+  const segments = dictation.edited
+    ? []
+    : dictation.segments.slice(0, LIMITS.segments).map(({ atMs, text, capture }) => {
+        const index = capture ? captures.indexOf(capture) : -1;
+        return { atMs: msOf(atMs), text: clip(text, LIMITS.segment), ...(index >= 0 && { capture: index }) };
+      });
+  return {
+    transcript,
+    // BCP 47 seulement (fr-FR) : une langue mal écrite dans les options ne fait pas rejeter le retour.
+    lang: dictation.lang.replace(/[^A-Za-z0-9-]/g, "-").slice(0, 50),
+    engine: dictation.engine,
+    durationMs: msOf(dictation.durationMs),
+    ...(segments.length && { segments }),
+  };
 }
 

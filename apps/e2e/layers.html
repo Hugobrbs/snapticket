@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Acme RH · Couches</title>
+    <!--
+      Page des tests de bout en bout : tout ce qu'une vraie application pose au-dessus de sa page
+      (fenêtre native, popover, menus, info-bulles, modale qui piège le focus, bandeau à z-index maximal,
+      plein écran, composant à Shadow DOM). Le widget doit rester utilisable par-dessus, sans rien fermer.
+    -->
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: #1f2937; background: #f3f4f6; }
+      header { position: fixed; inset: 0 0 auto 0; height: 56px; display: flex; align-items: center; padding: 0 24px; background: #0f766e; color: #fff; z-index: 2147483647; }
+      main { max-width: 960px; margin: 0 auto; padding: 80px 24px 160px; display: grid; gap: 16px; }
+      .card { position: relative; background: #fff; border-radius: 12px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+      .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+      button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid #0f766e; background: #fff; color: #0f766e; cursor: pointer; }
+      dialog { border: 0; border-radius: 12px; padding: 24px; width: 420px; box-shadow: 0 20px 50px rgba(0,0,0,.3); }
+      dialog::backdrop { background: rgba(15, 23, 42, 0.55); }
+      [popover] { border: 1px solid #d1d5db; border-radius: 10px; padding: 8px; margin: 0; inset: auto; top: 160px; left: 40px; }
+      .menu-item { display: block; width: 100%; text-align: left; border: 0; }
+      .tip-wrap { position: relative; }
+      .tip { display: none; position: absolute; left: 0; top: calc(100% + 6px); padding: 6px 10px; border-radius: 6px; background: #111827; color: #fff; white-space: nowrap; z-index: 50; }
+      .tip-wrap:hover .tip { display: block; }
+      #js-tip { position: absolute; top: calc(100% + 6px); left: 0; padding: 6px 10px; border-radius: 6px; background: #7c3aed; color: #fff; white-space: nowrap; }
+      #js-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 99999; background: #fff; border: 1px solid #d1d5db; border-radius: 10px; padding: 6px; min-width: 180px; box-shadow: 0 10px 30px rgba(0,0,0,.12); }
+      .overlay { position: fixed; inset: 0; z-index: 100000; display: grid; place-items: center; background: rgba(15, 23, 42, 0.5); }
+      .modal { width: 420px; padding: 24px; border-radius: 12px; background: #fff; }
+      .cookie { position: fixed; inset: auto 0 0 0; z-index: 2147483647; padding: 18px 24px; background: #111827; color: #fff; display: flex; gap: 12px; align-items: center; }
+      #board:fullscreen { background: #fff; padding: 40px; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <header><strong>Acme RH</strong></header>
+
+    <main>
+      <section class="card">
+        <h2>Fenêtres et menus natifs</h2>
+        <div class="row">
+          <button id="open-dialog">Ouvrir la fenêtre</button>
+          <button popovertarget="native-menu">Menu natif</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Menus et info-bulles de l'application</h2>
+        <div class="row">
+          <span class="tip-wrap"><button>Survolez-moi</button><span class="tip">Info-bulle CSS</span></span>
+          <span class="tip-wrap"><button id="js-tip-button">Aide JS</button><span id="js-tip" hidden>Les congés se posent par demi-journée</span></span>
+          <span class="tip-wrap"><button id="js-menu-button" aria-expanded="false">Menu JS</button>
+            <span id="js-menu" role="menu" hidden>
+              <button class="menu-item" role="menuitem">Dupliquer la demande</button>
+              <button class="menu-item" role="menuitem">Supprimer la demande</button>
+            </span>
+          </span>
+          <button id="open-modal">Modale JS</button>
+          <button id="open-fullscreen">Plein écran</button>
+        </div>
+      </section>
+
+      <section class="card" id="board">
+        <h2>Composant web</h2>
+        <order-card></order-card>
+      </section>
+    </main>
+
+    <dialog id="native-dialog" aria-labelledby="native-title">
+      <h2 id="native-title">Fenêtre native</h2>
+      <p data-testid="dialog-amount">Montant TTC : 1 200 €</p>
+      <p><label>Commentaire <input id="dialog-input" /></label></p>
+      <button id="close-dialog">Fermer</button>
+    </dialog>
+
+    <div id="native-menu" popover>
+      <button class="menu-item">Exporter la liste</button>
+      <button class="menu-item">Archiver la liste</button>
+    </div>
+
+    <div class="overlay" id="js-modal" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <h2 id="modal-title">Modale JS</h2>
+        <p><label>Nom du client <input id="modal-input" /></label></p>
+        <button id="close-modal">Fermer la modale</button>
+      </div>
+    </div>
+
+    <div class="cookie" data-testid="cookie-banner">
+      Ce site utilise des cookies. <button>Tout refuser</button><button>Accepter</button>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+
+      // Fenêtre native (top layer).
+      $("open-dialog").onclick = () => $("native-dialog").showModal();
+      $("close-dialog").onclick = () => $("native-dialog").close();
+
+      // Info-bulle JS : disparaît dès que la souris s'en va.
+      $("js-tip-button").addEventListener("mouseenter", () => ($("js-tip").hidden = false));
+      $("js-tip-button").addEventListener("mouseleave", () => ($("js-tip").hidden = true));
+
+      // Menu JS : fermé par un pointerdown ailleurs (écouteur en capture, comme Floating UI ou Headless UI).
+      const menu = $("js-menu");
+      const menuButton = $("js-menu-button");
+      menuButton.onclick = () => {
+        menu.hidden = !menu.hidden;
+        menuButton.setAttribute("aria-expanded", String(!menu.hidden));
+      };
+      document.addEventListener(
+        "pointerdown",
+        (e) => {
+          if (menu.hidden || menu.contains(e.target) || menuButton.contains(e.target)) return;
+          menu.hidden = true;
+          menuButton.setAttribute("aria-expanded", "false");
+        },
+        true,
+      );
+      // Et par un blur du bouton vers l'extérieur (comme les listes déroulantes).
+      menuButton.addEventListener("blur", (e) => {
+        if (!menu.contains(e.relatedTarget)) {
+          setTimeout(() => {
+            if (!menu.contains(document.activeElement)) menu.hidden = true;
+          }, 0);
+        }
+      });
+
+      // Modale JS : piège à focus (focus-trap) et Échap qui ferme, en capture sur document.
+      const modal = $("js-modal");
+      $("open-modal").onclick = () => {
+        modal.hidden = false;
+        $("modal-input").focus();
+      };
+      $("close-modal").onclick = () => (modal.hidden = true);
+      document.addEventListener(
+        "focusin",
+        (e) => {
+          if (!modal.hidden && !modal.contains(e.target)) $("modal-input").focus();
+        },
+        true,
+      );
+      document.addEventListener(
+        "keydown",
+        (e) => {
+          if (!modal.hidden && e.key === "Escape") modal.hidden = true;
+        },
+        true,
+      );
+      document.addEventListener(
+        "mousedown",
+        (e) => {
+          if (!modal.hidden && e.target === modal) modal.hidden = true; // clic sur le fond
+        },
+        true,
+      );
+
+      // Plein écran.
+      $("open-fullscreen").onclick = () => $("board").requestFullscreen();
+
+      // Composant web à Shadow DOM ouvert (Lit, Stencil, Ionic…).
+      customElements.define(
+        "order-card",
+        class extends HTMLElement {
+          constructor() {
+            super();
+            const root = this.attachShadow({ mode: "open" });
+            const button = document.createElement("button");
+            button.className = "save";
+            button.textContent = "Valider la commande";
+            const style = document.createElement("style");
+            style.textContent = "button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 0; background: #0f766e; color: #fff; }";
+            root.append(style, button);
+          }
+        },
+      );
+    </script>
+    <script
+      src="/snapticket.global.js"
+      data-endpoint="/api/snapticket"
+      data-project="demo"
+      data-env="recette"
+      defer
+    ></script>
+  </body>
+</html>

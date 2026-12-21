@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { MulticaTarget, Provider } from "@snapticket/server";
+import { memoryProvider, type MulticaTarget, type Provider } from "@snapticket/server";
 import { createHub } from "./app";
 import { configWarnings, loadConfig } from "./config";
 
@@ -43,7 +43,7 @@ describe("loadConfig", () => {
 
 describe("hub", () => {
   it("expose /health et /v1/reports, transmet la cible du projet au fournisseur", async () => {
-    const createTicket = vi.fn(async () => ({ id: "1", key: "DAV-1" }));
+    const createTicket = vi.fn(async () => ({ id: "1", key: "APP-1" }));
     const provider: Provider<MulticaTarget> = { name: "fake", createTicket };
     const hub = createHub(loadConfig(env), provider);
 
@@ -130,3 +130,144 @@ describe("avertissements de configuration", () => {
   });
 });
 
+describe("mémoire des tickets", () => {
+  it("dataDir (ou SNAPTICKET_DATA_DIR) : les tickets survivent à un redémarrage du hub", async () => {
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "snapticket-hub-"));
+    try {
+      const env = {
+        SNAPTICKET_DATA_DIR: dir,
+        GITLAB_TOKEN: "x",
+        SNAPTICKET_CONFIG_JSON: JSON.stringify({
+          provider: "gitlab",
+          projects: { "client-a": { origins: ["https://recette.client-a.fr"], target: { projectId: 1 } } },
+        }),
+      };
+      // L'outil de tickets garde ses tickets entre deux démarrages du hub : on le simule.
+      const tool = memoryProvider({ baseUrl: "https://gitlab.test" });
+      const key = "k".repeat(43);
+      const post = (hub: ReturnType<typeof createHub>) =>
+        hub(
+          new Request("http://localhost:3000/v1/reports?project=client-a", {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: "https://recette.client-a.fr", "x-snapticket-key": key },
+            body: JSON.stringify({ ...report, project: "client-a" }),
+          }),
+        );
+      expect((await post(createHub(loadConfig(env), tool as never))).status).toBe(201);
+      await new Promise((r) => setTimeout(r, 50));
+      const restarted = createHub(loadConfig(env), tool as never);
+      const mine = await restarted(
+        new Request("http://localhost:3000/v1/reports?project=client-a&action=mine", {
+          headers: { origin: "https://recette.client-a.fr", "x-snapticket-key": key },
+        }),
+      );
+      expect(mine.status).toBe(200);
+      expect((await mine.json()).tickets).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("autres outils de tickets", () => {
+  const json = (config: object) => JSON.stringify(config);
+
+  it("GitHub : secret dans GITHUB_TOKEN, cible validée", () => {
+    const config = {
+      provider: "github",
+      projects: { app: { origins: ["https://recette.app.test"], target: { owner: "acme", repo: "app" } } },
+    };
+    expect(() => loadConfig({ SNAPTICKET_CONFIG_JSON: json(config) })).toThrow(/GITHUB_TOKEN/);
+    const loaded = loadConfig({ SNAPTICKET_CONFIG_JSON: json(config), GITHUB_TOKEN: "x" });
+    expect(loaded.projects.app!.target).toEqual({ owner: "acme", repo: "app" });
+    expect(() => createHub(loaded)).not.toThrow();
+  });
+
+  it("une faute de frappe dans la cible est signalée au démarrage", () => {
+    const config = { provider: "github", projects: { app: { target: { owner: "acme", repository: "app" } } } };
+    expect(() => loadConfig({ SNAPTICKET_CONFIG_JSON: json(config), GITHUB_TOKEN: "x" })).toThrow(/projects\.app\.target \(github\)/);
+  });
+
+  it("Jira exige baseUrl ; GitLab et Linear se créent avec leur seul secret", () => {
+    expect(() =>
+      loadConfig({ SNAPTICKET_CONFIG_JSON: json({ provider: "jira", projects: { a: { target: { projectKey: "APP" } } } }), JIRA_TOKEN: "x" }),
+    ).toThrow(/jira/);
+    const gitlabConfig = loadConfig({
+      SNAPTICKET_CONFIG_JSON: json({ provider: "gitlab", projects: { a: { target: { projectId: 42 } } } }),
+      GITLAB_TOKEN: "x",
+    });
+    expect(() => createHub(gitlabConfig)).not.toThrow();
+    const linearConfig = loadConfig({
+      SNAPTICKET_CONFIG_JSON: json({ provider: "linear", projects: { a: { target: { teamId: "t" } } } }),
+      LINEAR_API_KEY: "x",
+    });
+    expect(() => createHub(linearConfig)).not.toThrow();
+  });
+});
+
+
+describe("dictée : consigne et libellé par projet", () => {
+  const config = (project: object) =>
+    loadConfig({
+      SNAPTICKET_CONFIG_JSON: JSON.stringify({ provider: "memory", locale: "fr", projects: { "client-a": { origins: ["https://recette.client-a.fr"], ...project } } }),
+    });
+  const dictated = { ...report, dictation: { transcript: "Le login échoue", lang: "fr-FR", engine: "local", durationMs: 2000 } };
+  const post = (hub: ReturnType<typeof createHub>, body: object) =>
+    hub(
+      new Request("http://localhost:4747/v1/reports", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://recette.client-a.fr" },
+        body: JSON.stringify(body),
+      }),
+    );
+
+  it("validées au chargement : texte non vide et borné, libellé ou false", () => {
+    expect(config({ dictationBrief: "  Rédige le ticket.  ", dictationLabel: " vocal " }).projects["client-a"]).toMatchObject({
+      dictationBrief: "Rédige le ticket.",
+      dictationLabel: "vocal",
+    });
+    expect(config({ dictationLabel: false }).projects["client-a"]!.dictationLabel).toBe(false);
+    for (const bad of [{ dictationBrief: "" }, { dictationBrief: "x".repeat(4001) }, { dictationBrief: 3 }, { dictationLabel: "" }, { dictationLabel: true }, { dictationLabel: "x".repeat(51) }]) {
+      expect(() => config(bad)).toThrow(/dictation(Brief|Label)/);
+    }
+  });
+
+  it("transmises au handler : consigne en tête et libellé sur un retour dicté", async () => {
+    const provider = memoryProvider();
+    const hub = createHub(config({ dictationBrief: "Rédige le ticket." }), provider as never);
+    expect((await post(hub, dictated)).status).toBe(201);
+    expect(provider.tickets[0]!.markdown.startsWith("### Consigne pour l'agent\n\nRédige le ticket.")).toBe(true);
+    expect(provider.tickets[0]!.labels).toEqual(["dictée"]);
+  });
+});
+
+describe("visionneuse : plusieurs captures", () => {
+  it("sert chaque image à /tickets/:id/screenshot[/N] et les affiche toutes", async () => {
+    const config = loadConfig({
+      SNAPTICKET_CONFIG_JSON: JSON.stringify({ provider: "memory", projects: { "client-a": { origins: ["https://recette.client-a.fr"] } } }),
+    });
+    const hub = createHub(config);
+    const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0]);
+    const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
+    const capture = { kind: "page", url: report.page.url, at: report.createdAt, hasImage: true };
+    const form = new FormData();
+    form.append("report", JSON.stringify({ ...report, captures: [capture, { ...capture, hasImage: false }, capture] }));
+    form.append("screenshot", new Blob([JPEG]), "1.jpg");
+    form.append("screenshot", new Blob([PNG]), "3.png");
+    const res = await hub(new Request("http://localhost:4747/v1/reports", { method: "POST", headers: { origin: "https://recette.client-a.fr" }, body: form }));
+    expect(res.status).toBe(201);
+
+    const first = await hub(new Request("http://localhost:4747/tickets/1/screenshot"));
+    expect(first.headers.get("content-type")).toBe("image/jpeg");
+    const second = await hub(new Request("http://localhost:4747/tickets/1/screenshot/2"));
+    expect(second.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await second.arrayBuffer())).toEqual(PNG);
+    expect((await hub(new Request("http://localhost:4747/tickets/1/screenshot/3"))).status).toBe(404);
+    const page = await (await hub(new Request("http://localhost:4747/tickets/1"))).text();
+    expect(page).toContain('src="/tickets/1/screenshot"');
+    expect(page).toContain('src="/tickets/1/screenshot/2"');
+  });
+});

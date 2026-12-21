@@ -11,6 +11,9 @@
       header { position: fixed; inset: 0 0 auto 0; height: 60px; display: flex; align-items: center; gap: 24px; padding: 0 24px; background: var(--brand); color: #fff; z-index: 10; }
       header strong { font-size: 18px; }
       header nav a { color: #ccfbf1; margin-right: 16px; text-decoration: none; }
+      header nav a[aria-current="page"] { color: #fff; font-weight: 600; }
+      [hidden] { display: none !important; }
+      .balance { color: #b91c1c; } /* bug volontaire : solde négatif */
       .env { margin-left: auto; padding: 2px 10px; border-radius: 999px; background: #fbbf24; color: #78350f; font-size: 12px; font-weight: 700; }
       main { max-width: 1040px; margin: 0 auto; padding: 84px 24px 120px; display: grid; gap: 24px; }
       .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
@@ -28,11 +31,26 @@
   <body>
     <header data-snap-src="src/layout/Header.tsx:12">
       <strong data-snap-src="src/layout/Header.tsx:13">Acme RH</strong>
-      <nav data-snap-src="src/layout/Header.tsx:14"><a href="#">Tableau de bord</a><a href="#">Salariés</a><a href="#">Congés</a></nav>
+      <nav data-snap-src="src/layout/Header.tsx:14"><a href="?" data-view="dashboard" aria-current="page">Tableau de bord</a><a href="#">Salariés</a><a href="?vue=conges" data-view="conges">Congés</a></nav>
       <span class="env">RECETTE</span>
     </header>
 
-    <main>
+    <!-- Deuxième « page » de l'application (navigation sans rechargement) : une capture ici, une autre au tableau de bord. -->
+    <main data-view="conges" hidden>
+      <section class="card" data-snap-src="src/pages/Leaves.tsx:18">
+        <h2>Mes congés</h2>
+        <p>Solde au 31/12 : <strong class="balance" data-testid="leave-balance">-3 jours</strong></p>
+        <table>
+          <thead><tr><th>Type</th><th>Acquis</th><th>Pris</th></tr></thead>
+          <tbody>
+            <tr><td>Congés payés</td><td>25</td><td>28</td></tr>
+            <tr><td>RTT</td><td>10</td><td>4</td></tr>
+          </tbody>
+        </table>
+      </section>
+    </main>
+
+    <main data-view="dashboard">
       <section class="grid" data-snap-src="src/pages/Dashboard.tsx:31">
         <div class="card" data-snap-src="src/components/Kpi.tsx:8"><div>Salariés</div><div class="kpi">248</div></div>
         <div class="card" data-snap-src="src/components/Kpi.tsx:8"><div>Congés en attente</div><div class="kpi">17</div></div>
@@ -76,6 +94,25 @@
     </main>
 
     <script>
+      // Routage minimal, comme une SPA : l'URL change, la page n'est pas rechargée.
+      const show = () => {
+        const view = new URLSearchParams(location.search).get("vue") === "conges" ? "conges" : "dashboard";
+        for (const main of document.querySelectorAll("main[data-view]")) main.hidden = main.dataset.view !== view;
+        for (const link of document.querySelectorAll("nav a[data-view]")) {
+          if (link.dataset.view === view) link.setAttribute("aria-current", "page");
+          else link.removeAttribute("aria-current");
+        }
+        document.title = view === "conges" ? "Congés · Acme RH · Recette" : "Acme RH · Recette";
+      };
+      for (const link of document.querySelectorAll("nav a[data-view]")) {
+        link.onclick = (event) => {
+          event.preventDefault();
+          history.pushState(null, "", link.getAttribute("href") === "?" ? location.pathname : link.href);
+          show();
+        };
+      }
+      window.addEventListener("popstate", show);
+      show();
       document.getElementById("orders").onclick = () => fetch("/api/orders?token=abc123&page=2");
       document.getElementById("crash").onclick = () => {
         console.error(new TypeError("Cannot read properties of undefined (reading 'salaire')"));

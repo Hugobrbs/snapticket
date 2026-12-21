@@ -4,7 +4,9 @@
 - [Frameworks](#frameworks) : React, Vue, Angular, Svelte, Solid, Astro, sans framework
 - [Hub](#hub) : configuration, variables d'environnement, proxy
 - [Route serveur sans hub](#route-serveur-sans-hub) : Next.js, Hono, Express, relais
+- [Côté testeur](#côté-testeur) : étapes, annotations, doublons, « Mes retours », hors ligne
 - [Multica](#multica) : routage, agent, labels
+- [Outils de tickets](#outils-de-tickets) : GitHub, GitLab, Jira, Linear
 - [Fichier source dans les tickets](#fichier-source-dans-les-tickets)
 - [Données sensibles](#données-sensibles)
 
@@ -25,7 +27,10 @@
 | `accentColor`, `cssVars` | | Couleur principale, et variables CSS `--st-*` pour reprendre la charte (voir plus bas). |
 | `launcher` | `true` | `false` pour ouvrir le widget depuis votre propre bouton, avec `open()`. |
 | `hotkey` | `"alt+shift+s"` | `mod` = Cmd sur macOS, Ctrl ailleurs. `false` pour désactiver. |
-| `screenshot`, `console`, `network` | `true` | Capture, erreurs console et requêtes en échec. |
+| `screenshot`, `console`, `network`, `steps` | `true` | Capture, erreurs console, requêtes en échec et étapes de reproduction. |
+| `maxCaptures` | `5` | Captures par retour, de 1 à 20. Le serveur doit en accepter autant (`maxScreenshots`). |
+| `captureDelay` | `3` | Décompte de la capture différée (« Dans 3 s »), en secondes, de 1 à 10. |
+| `dictation` | activée | `{ cloud?, lang?, maxDurationMs? }`, ou `false` pour retirer « Dicter ». Voir [Dictée](#dictée). |
 | `mask` | | Sélecteurs masqués sur la capture, en plus des champs sensibles (voir [Données sensibles](#données-sensibles)). |
 | `headers`, `credentials` | | En-têtes ajoutés à l'envoi (objet ou fonction asynchrone). `credentials: "include"` pour un hub protégé par cookie. |
 | `metadata` | | Fonction qui renvoie des données libres : compte, tenant, feature flags… |
@@ -36,15 +41,17 @@
 
 Le contrôleur renvoyé par `createSnapticket(options)` expose :
 - `update(options)` : recrée le widget seulement si une option structurelle change ;
-- `open("select" | "page")` et `close()` ;
+- `open("select" | "page" | "delayed" | "dictate" | "mine")` et `close()`. `"delayed"` capture la page après le décompte, `"dictate"` lance la dictée, `"mine"` ouvre « Mes retours ». Un retour réduit est toujours repris en premier ;
 - `setUser(user)` ;
 - `destroy()`.
 
-**Utilisation** : cliquer sur un élément, ou glisser pour dessiner une zone. « Page entière » capture tout l'écran, `Échap` annule et `Ctrl/Cmd + Entrée` envoie.
+**Utilisation** : cliquer sur un élément, ou glisser pour dessiner une zone. « Page entière » capture tout l'écran, « Dans 3 s » laisse le temps d'ouvrir un menu ou de survoler une info-bulle. `Échap` annule et `Ctrl/Cmd + Entrée` envoie.
+
+Le widget reste au-dessus de l'app et utilisable dans ses fenêtres modales (`<dialog>`, pièges à focus), ses popovers, ses menus et en plein écran. Il ne ferme pas les menus ouverts que le testeur veut signaler.
 
 ### Attributs du script
 
-`data-endpoint` et `data-project` sont requis. Les autres attributs sont optionnels : `data-env`, `data-release`, `data-locale`, `data-position`, `data-offset="100,36"`, `data-accent`, `data-theme`, `data-hotkey`, `data-credentials`, `data-nonce`.
+`data-endpoint` et `data-project` sont requis. Les autres attributs sont optionnels : `data-env`, `data-release`, `data-locale`, `data-position`, `data-offset="100,36"`, `data-accent`, `data-theme`, `data-hotkey`, `data-credentials`, `data-capture-delay`, `data-max-captures`, `data-dictation="false"`, `data-dictation-cloud="true"`, `data-dictation-lang="fr-FR"`, `data-nonce`.
 
 Pour passer l'utilisateur ou des callbacks, chargez le script sans `data-endpoint`, puis appelez `window.Snapticket.init({ … })`.
 
@@ -62,7 +69,11 @@ cssVars: {
 
 Autres variables : `--st-bg`, `--st-fg`, `--st-muted`, `--st-border`, `--st-danger`, `--st-success`, `--st-shadow`.
 
+`--st-accent-text` est l'accent utilisé comme texte ou contour : liens, choix sélectionné, focus. Il vaut l'accent en thème clair, et un accent éclairci en thème sombre. Fixez-le si votre accent est trop clair pour un fond blanc (un jaune, par exemple).
+
 ## Frameworks
+
+Ces paquets (`@snapticket/react`, `vue`, `angular`, `core`) ne sont pas encore publiés sur npm. En attendant, chargez le script du hub (voir le [README](../README.md#2-ajouter-le-widget)), qui marche avec tous les frameworks.
 
 Un seul widget par page. Pour l'ouvrir depuis un menu, utilisez le handle de l'adaptateur.
 
@@ -103,14 +114,20 @@ Un seul widget par page. Pour l'ouvrir depuis un menu, utilisez le handle de l'a
 
 ## Hub
 
-Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SNAPTICKET_CONFIG_JSON`). Exemple : [`apps/hub/snapticket.example.json`](../apps/hub/snapticket.example.json).
+Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SNAPTICKET_CONFIG_JSON`). Commentaires et virgules finales y sont permis, ainsi que des variables d'environnement dans les chaînes : `"${NOM}"`, ou `"${NOM:-défaut}"` (`$${` pour un `${` littéral). Exemple court : [`apps/hub/snapticket.example.json`](../apps/hub/snapticket.example.json) ; toutes les options commentées : [README](../README.md#5-configuration-complète-du-hub).
 
 | Clé | Défaut | Rôle |
 |---|---|---|
-| `provider` | `"multica"` | `"memory"` pour des essais locaux : tickets sur `/tickets`, écoute sur `127.0.0.1`, refusé si `NODE_ENV=production`. |
-| `multica` | | `{ apiUrl, workspace, webUrl? }` |
+| `provider` | `"multica"` | `"github"`, `"gitlab"`, `"jira"`, `"linear"`, ou `"memory"` pour des essais locaux : tickets sur `/tickets`, écoute sur `127.0.0.1`, refusé si `NODE_ENV=production`. |
+| `multica`, `github`, `gitlab`, `jira`, `linear` | | Section de l'outil choisi (voir [Outils de tickets](#outils-de-tickets)). |
 | `projects.<clé>.origins` | | Origines autorisées : `https://recette.app.fr`, `https://*.preview.app.fr`. `"*"` accepte n'importe quel site, sans cookies, et refuse l'identité vérifiée. |
-| `projects.<clé>.target` | | `{ projectId, agentId, routing, allowUnverifiedAgent }` (voir [Multica](#multica)). |
+| `projects.<clé>.target` | | Cible dans l'outil : projet Multica, dépôt GitHub… Une clé inconnue est refusée au démarrage. |
+| `projects.<clé>.dictationBrief` | | Consigne de l'équipe pour l'agent, placée en tête des tickets dictés, avant l'avertissement (4000 caractères au plus). Texte de confiance : il vient de la config, jamais d'un testeur. |
+| `projects.<clé>.dictationLabel` | `"dictée"` / `"dictation"` | Libellé des tickets dictés, ou `false`. Multica ne l'applique que s'il existe déjà dans l'espace ; Linear ne l'applique pas (identifiants de libellé seulement). |
+| `maxScreenshots` | `5` | Captures par retour, de 1 à 20. |
+| `maxConcurrent` | `16` | Retours traités en même temps ; au-delà, `503` et le widget réessaie. Environ 20 Mo de mémoire par retour en cours au pire : `8` pour un conteneur limité à 256 Mo. |
+| `dataDir` | | Dossier où le hub écrit la mémoire des tickets (`tickets.jsonl`). Sans lui, doublons et « Mes retours » repartent de zéro à chaque redémarrage. L'image Docker utilise `/data`. Ignoré en mode memory. |
+| `lookupRateLimit` | 120 / 10 min | Recherche de doublons et « Mes retours », par IP et par projet. |
 | `locale` | `"en"` | Langue des tickets. |
 | `cloudflareAccess` | | `{ teamDomain, audience }` : auteur vérifié par le JWT Cloudflare Access. |
 | `requireIdentity` | `false` | Refuse les retours sans auteur vérifié. |
@@ -121,7 +138,8 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 
 | Variable | Rôle |
 |---|---|
-| `MULTICA_TOKEN` | Jeton personnel du compte qui crée les tickets. |
+| `MULTICA_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `JIRA_TOKEN`, `LINEAR_API_KEY` | Secret de l'outil choisi, du compte qui crée les tickets. |
+| `SNAPTICKET_DATA_DIR` | Remplace `dataDir`. |
 | `MULTICA_CF_ACCESS_CLIENT_ID` / `_SECRET` | Service token, si l'API Multica est derrière Cloudflare Access. |
 | `PORT`, `HOST` | `3000`. `HOST` vaut `0.0.0.0`, ou `127.0.0.1` en mode memory. |
 
@@ -151,22 +169,86 @@ const handler = createSnapticketHandler({
   clientIp: ipFromHeader("x-real-ip"), // Vercel ; cf-connecting-ip sur Cloudflare
 });
 
-export { handler as POST };
+export { handler as GET, handler as POST }; // GET : « Mes retours »
 ```
 
 - **Hono, Bun, Deno, Workers** : `app.all("/api/snapticket", (c) => handler(c.req.raw))`.
 - **Node, Express** : `app.post("/api/snapticket", toNodeListener(handler, { trustProxy: 1 }))`, importé depuis `@snapticket/server/node`, sans body-parser sur cette route.
 
 Options du handler :
-- `maxBodyBytes` : 6 Mo ;
-- `maxScreenshotBytes` : 5 Mo ;
-- `maxConcurrent` : 16 ;
-- `rateLimit`, `clientIp`, `requireIdentity` ;
-- `onError`.
+- `maxBodyBytes` : 10 Mo, toutes captures comprises (même valeur par défaut dans `createRelay`). Sur Vercel, une requête est limitée à 4,5 Mo : le widget compresse ses captures, mais gardez `maxScreenshots` bas ;
+- `maxScreenshotBytes` : 5 Mo par image ;
+- `maxScreenshots` : 5 captures par retour (1 à 20) ;
+- `maxConcurrent` : 16. Au pire, environ 2 × `maxBodyBytes` de mémoire par retour en cours : baissez-le sur une petite machine plutôt que les tailles ;
+- `projects.<clé>.dictationBrief` et `dictationLabel` : comme dans le hub ;
+- `rateLimit`, `lookupRateLimit`, `clientIp`, `requireIdentity` ;
+- `store` : mémoire des tickets. Par défaut `memoryStore()`, ou `fileStore(chemin)` importé depuis `@snapticket/server/file-store` (Node). `false` désactive doublons et « Mes retours » ;
+- `dedupe` : anti-doublon d'un renvoi du même rapport (file hors ligne, délai dépassé, 504 d'un proxy alors que le ticket a été créé). Valeurs :
+  - `"memory"` : l'instance seulement ;
+  - `"store"` : en plus, le store, ce qui couvre un redémarrage, ou plusieurs instances si le store est partagé ;
+  - `"provider"` (défaut) : en plus, une recherche dans l'outil de tickets, seulement pour un renvoi annoncé par le widget (`X-Snapticket-Attempt` ≥ 2) ou un rapport créé dans le navigateur il y a 10 s ou plus. Un envoi normal n'attend donc rien de plus. Un ticket retrouvé répond 200 au lieu de 201, et n'entre pas dans « Mes retours » de celui qui renvoie : l'identifiant du rapport est lisible dans le ticket, ce n'est pas une preuve d'auteur ;
+- `findTimeoutMs` : durée maximale de cette recherche (5 s), après quoi le ticket est créé ;
+- `onError(error, { project, reportId, ticketId?, action?, capture? })`. Une image refusée par l'outil n'empêche pas le ticket : une note la remplace, et `action: "screenshot"` avec `capture` signale laquelle.
 
 Le projet, l'origine et le débit sont contrôlés avant la lecture du corps de la requête.
 
+**Format d'un retour** (pour un client ou un relais maison) : `POST` en `multipart/form-data`, avec une part `report` (JSON) puis une part `screenshot` par capture qui a une image, dans l'ordre des captures. Le JSON seul est accepté sans image.
+- `report.captures` : au plus `maxScreenshots` entrées `{ kind, element?, area?, scroll?, url, title?, at, delayed?, caption?, annotated?, hasImage }`. Dès qu'il est présent, il fait foi ; le widget recopie aussi `captures[0]` dans `selection` pour les serveurs plus anciens.
+- `report.dictation` : `{ transcript, lang, engine: "local" | "cloud", durationMs, segments? }`, où `segments[].capture` est l'index (à partir de 0) de la capture prise pendant ce passage. Avec une dictée, la description et les captures sont facultatives.
+- En-tête `X-Snapticket-Attempt` : `1` au premier envoi, `2` et plus pour un renvoi.
+- Erreurs : `400 Too many screenshots`, `400 Screenshots do not match captures`, `400 Screenshot must be PNG, JPEG or WebP`, `413 Screenshot too large`, `413 Payload too large`, `400 Invalid report` (avec `details`).
+
+**Outil de tickets maison** : `createTicket` reçoit `screenshots` (toutes les images, chacune avec son numéro de capture), `labels` (libellés en plus, comme celui de la dictée), `agentBrief` (consigne de confiance à passer à `renderMarkdown`) et `onWarning` pour une image refusée. `imagesOf(input)` lit aussi l'ancien champ `screenshot`, déprécié.
+
 **Relais** : quand le hub est sur un réseau privé, une route de l'app transmet avec `createRelay({ target, headers, forwardHeaders })`. Les secrets restent côté serveur.
+
+## Côté testeur
+
+**Étapes de reproduction.** Le widget garde les 30 dernières actions :
+- clics (avec l'élément cliqué) ;
+- champs modifiés (leur libellé, jamais leur valeur) ;
+- envois de formulaire ;
+- navigations, avec les jetons retirés des URL ;
+- touches Entrée et Échap.
+
+Le texte d'un élément masqué n'est jamais repris. Le ticket les liste dans « Étapes avant le retour ». Le testeur peut les retirer avec les autres infos techniques.
+
+**Plusieurs captures.** « Ajouter une capture » relance la sélection, jusqu'à `maxCaptures`. Chaque capture garde sa page, sa cible et sa légende, et peut perdre son image en gardant son contexte. « Réduire » met le retour de côté dans le lanceur : le testeur navigue vers une autre page de l'app, puis le reprend. Ce brouillon reste en mémoire, jamais écrit, et disparaît à la déconnexion ou au changement de compte.
+
+**Annotations.** « Annoter », sous l'aperçu, ouvre un éditeur plein écran : flèche, cadre, texte, flou, couleur. Une forme se sélectionne pour être déplacée, réorientée, redimensionnée (texte agrandi ou réduit) ou supprimée, et tout s'annule. Les annotations sont fusionnées dans l'image envoyée, et restent modifiables tant que le retour n'est pas parti.
+
+### Dictée
+
+« Dicter » : le testeur décrit le problème à voix haute pendant qu'il utilise l'app. Il peut ajouter des captures en parlant ; chacune est rattachée à la phrase en cours. À la fin, s'il n'a rien capturé, le widget propose zone ou élément, page entière, ou sans capture, puis ouvre le formulaire prérempli. Le ticket reprend la dictée, passage par passage, avec ses repères de capture, et une consigne d'équipe pour l'agent (`dictationBrief` du projet).
+
+- **Sur l'appareil par défaut** : la reconnaissance tourne dans le navigateur (Chrome récent, sous Windows, macOS et Linux), sans rien envoyer à un service vocal. Le modèle de la langue se télécharge une fois.
+- **Service en ligne** seulement avec `dictation: { cloud: true }` : le son part alors chez l'éditeur du navigateur.
+- **Navigateur sans reconnaissance sur l'appareil** (Firefox, Safari sans `cloud`) : le bouton reste, et un message conseille Google Chrome.
+- Aucun son n'est enregistré ni envoyé au serveur : seulement le texte. Le micro est coupé à « Terminer », « Annuler », à la fermeture de la page et à `destroy()`.
+
+**Doublons.** À l'ouverture du formulaire et pendant la saisie du titre, le serveur cherche les tickets ouverts du projet proches de celui en cours. Il compare la même page, le même élément ou fichier source, et des mots du titre en commun. Le testeur peut alors choisir « C'est le même » : son message est ajouté en commentaire au ticket existant.
+
+**Mes retours.** Le widget génère une clé aléatoire, gardée dans le navigateur. Le serveur n'en conserve que l'empreinte (SHA-256), et elle seule permet de consulter ses tickets.
+
+« Mes retours » (barre de sélection, ou `open("mine")`) affiche le statut de chaque ticket. Un point sur le bouton signale un ticket à revalider. Pour ceux-là, le testeur choisit :
+- « Valider » : le ticket passe en terminé ;
+- « Toujours KO » : le ticket repart à faire, avec son message en commentaire.
+
+Avec une identité vérifiée, ses tickets le suivent d'un navigateur à l'autre.
+
+| Statut Snapticket | Multica | GitHub / GitLab | Jira | Linear |
+|---|---|---|---|---|
+| à faire | backlog, todo | ouvert | catégorie « À faire » | backlog, unstarted |
+| en cours | in_progress, blocked | — | catégorie « En cours » | started |
+| à revalider | in_review | label `to-validate` | statut `toValidateStatus` | état `toValidateState` |
+| terminé | done | fermé (terminé) | catégorie « Terminé » | completed |
+
+**Hors ligne.** Si le serveur est injoignable (réseau, 429, 502, 503, 504), le retour et sa capture sont gardés dans le navigateur (IndexedDB) :
+- ils sont renvoyés au prochain chargement, au retour du réseau, puis toutes les minutes ;
+- 20 retours et 7 jours au plus ;
+- aucun doublon possible, grâce à l'identifiant du rapport.
+
+Les commentaires, validations et réouvertures d'un testeur non vérifié ne déclenchent jamais d'agent.
 
 ## Multica
 
@@ -183,7 +265,33 @@ Chaque ligne se modifie par projet : `target.routing.bug = { status, priority, a
 
 Les labels `bug`, `improvement`, `idea` et `question` sont retrouvés par leur nom, s'ils existent dans Multica. La capture est jointe à l'issue. Si le dépôt échoue, le ticket part quand même, avec une note.
 
+« Toujours KO » remet l'issue en `todo` (`target.reopenStatus` pour changer). Si l'auteur n'est pas vérifié, l'agent n'est pas relancé (`suppress_run`), et le commentaire ne le déclenche pas (`suppress_agent_ids`).
+
 > Les versions de Multica antérieures à 0.7 ignorent `suppress_run`, `attachment_ids` et `label_ids`. L'agent y démarre dès qu'il est assigné.
+
+## Outils de tickets
+
+| `provider` | Section | Secret | `target` de chaque projet |
+|---|---|---|---|
+| `multica` | `{ apiUrl, workspace, webUrl? }` | `MULTICA_TOKEN` | `{ projectId?, agentId?, routing?, allowUnverifiedAgent?, reopenStatus? }` |
+| `github` | `{ apiUrl? }` (GitHub Enterprise) | `GITHUB_TOKEN` | `{ owner, repo, labels?, assignees?, toValidateLabel?, allowPublicScreenshots? }` |
+| `gitlab` | `{ apiUrl? }` (`https://gitlab.com/api/v4`) | `GITLAB_TOKEN` | `{ projectId, labels?, toValidateLabel? }` |
+| `jira` | `{ baseUrl, email?, deployment?, webUrl? }` | `JIRA_TOKEN` | `{ projectKey, issueTypes?, labels?, priorities?, toValidateStatus?, transitions? }` |
+| `linear` | `{ apiUrl? }` | `LINEAR_API_KEY` | `{ teamId, projectId?, labelIds?, toValidateState? }` |
+
+`labels` (ou `labelIds` pour Linear) associe un type de retour à des labels : `{ "bug": ["bug", "recette"] }`.
+
+- **GitHub** : jeton à grain fin avec les droits Issues et Contents en écriture.
+  - Les captures sont déposées sur une branche `snapticket-assets` du dépôt. Sur un dépôt public, elles ne le sont pas sans `allowPublicScreenshots: true` : la page de recette serait visible de tous.
+  - Copilot n'est assigné que pour un auteur vérifié, car l'assigner lance un agent.
+- **GitLab** : jeton de projet ou personnel, avec le scope `api`.
+  - La capture est un upload du projet.
+  - Les commandes rapides (`/close`, `/assign`…) sont neutralisées dans tout le texte envoyé.
+- **Jira** :
+  - **Cloud** : jeton d'API plus `email`, description en ADF, capture en pièce jointe.
+  - **Data Center** : jeton personnel (Bearer), description en wiki markup, entièrement échappée.
+  - Valider et rouvrir passe par les transitions du workflow : la première qui mène à la bonne catégorie, ou celle nommée dans `transitions`.
+- **Linear** : clé d'API personnelle. La capture est déposée chez Linear (`fileUpload`).
 
 ## Fichier source dans les tickets
 
@@ -219,7 +327,7 @@ Par défaut, la transformation est désactivée sur un build de production : les
 - Le testeur peut retirer la capture et décocher les infos techniques avant d'envoyer.
 - Côté serveur :
   - tout est validé, nettoyé (caractères de contrôle et bidirectionnels) et borné ;
-  - le type réel de l'image est lu dans ses octets ;
+  - le nombre d'images doit correspondre aux captures, et le type réel de chaque image est lu dans ses octets ;
   - le texte du testeur est échappé : il ne peut produire ni image, ni lien caché, ni HTML, ni mention.
 
 **CSP de la page testée** : `img-src data: blob:` pour la capture, et `connect-src` vers le hub.
@@ -227,4 +335,9 @@ Par défaut, la transformation est désactivée sur un build de production : les
 ## Limites connues
 
 - La capture est un rendu du DOM. Les iframes d'un autre domaine, les canvas « tainted » et certaines vidéos apparaissent vides.
-- L'idempotence et la limite de débit sont en mémoire. Avec plusieurs instances du hub derrière un répartiteur, un renvoi peut créer un doublon.
+- La limite de débit est en mémoire, par instance du hub.
+- Anti-doublon des renvois avec plusieurs instances sans store partagé : la recherche dans l'outil le couvre « au mieux ». L'index de recherche de GitHub a jusqu'à une minute de retard, celui de Multica peut être légèrement décalé.
+- La dictée dépend de la reconnaissance vocale du navigateur : sur l'appareil, seul Chrome récent la propose aujourd'hui.
+- L'historique (console, requêtes, étapes) suit l'onglet pendant 15 minutes, rechargements compris, mais pas un nouvel onglet.
+- `fileStore` suppose un seul processus qui écrit le fichier : une instance de hub par dossier de données.
+- Les doublons ne sont cherchés que parmi les tickets créés par Snapticket.

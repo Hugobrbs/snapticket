@@ -1,4 +1,4 @@
-import type { HeaderMap, SnapReport, SubmitResult } from "./types";
+import type { SnapReport, SubmitResult } from "./types";
 
 export class SubmitError extends Error {
   constructor(
@@ -13,8 +13,12 @@ export class SubmitError extends Error {
 export interface SendOptions {
   endpoint: string;
   report: SnapReport;
-  screenshot?: Blob | null;
-  headers?: HeaderMap;
+  /** Une image par capture qui a hasImage, dans l'ordre des captures. */
+  screenshots?: Blob[];
+  /** Numéro d'essai : 1 au premier envoi, 2 et plus aux renvois (file hors ligne, nouvel essai du testeur). */
+  attempt?: number;
+  /** En-têtes de l'option headers, plus la clé du testeur (X-Snapticket-Key). */
+  headers?: HeadersInit;
   credentials?: RequestCredentials;
   /** Annule l'envoi (fermeture du formulaire, délai dépassé). */
   signal?: AbortSignal;
@@ -35,20 +39,25 @@ export function reportUrl(endpoint: string, project: string): string {
   }
 }
 
-/** Envoie le rapport en multipart : "report" (JSON) et, si présente, "screenshot" (image). */
+/** En-tête du numéro d'essai : un renvoi fait chercher plus tôt, côté serveur, un ticket déjà créé. */
+export const ATTEMPT_HEADER = "X-Snapticket-Attempt";
+
+/** Envoie le rapport en multipart : "report" (JSON), puis une part "screenshot" par image, dans l'ordre. */
 export async function sendReport(options: SendOptions): Promise<SubmitResult> {
   const body = new FormData();
   body.append("report", new Blob([JSON.stringify(options.report)], { type: "application/json" }), "report.json");
-  if (options.screenshot) {
-    const extension = options.screenshot.type === "image/png" ? "png" : "jpg";
-    body.append("screenshot", options.screenshot, `screenshot.${extension}`);
-  }
+  (options.screenshots ?? []).forEach((image, i) => {
+    const extension = image.type === "image/png" ? "png" : "jpg";
+    body.append("screenshot", image, `screenshot${i ? `-${i + 1}` : ""}.${extension}`);
+  });
+  const headers = new Headers(options.headers);
+  headers.set(ATTEMPT_HEADER, String(Math.min(50, Math.max(1, Math.floor(options.attempt ?? 1)))));
 
   const doFetch = options.fetchImpl ?? fetch;
   const res = await doFetch(reportUrl(options.endpoint, options.report.project), {
     method: "POST",
     body,
-    headers: options.headers,
+    headers,
     credentials: options.credentials ?? "same-origin",
     ...(options.signal && { signal: options.signal }),
   });

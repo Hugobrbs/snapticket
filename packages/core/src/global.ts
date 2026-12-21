@@ -1,11 +1,13 @@
 // Script autonome : window.Snapticket.init(...), ou initialisation automatique par attributs.
 //
-//   <script src="https://unpkg.com/@snapticket/core/dist/snapticket.global.js"
+//   <script src="https://snapticket.example.com/snapticket.js"
 //           data-endpoint="https://snapticket.example.com/v1/reports"
 //           data-project="mon-app" data-env="recette" defer></script>
 //
 //   Autres attributs : data-release, data-locale, data-position, data-accent, data-theme, data-offset ("x,y"),
-//   data-hotkey, data-credentials, data-nonce (CSP ; défaut : le nonce de la balise script elle-même).
+//   data-hotkey, data-credentials, data-capture-delay (secondes), data-max-captures (1 à 20), data-dictation="false"
+//   (sans dictée), data-dictation-cloud="true" (service en ligne du navigateur permis), data-dictation-lang (fr-FR),
+//   data-nonce (CSP ; défaut : le nonce de la balise script elle-même).
 
 import { init } from "./index";
 import type { Locale, Position, SnapticketOptions } from "./types";
@@ -15,6 +17,16 @@ const parseOffset = (value: string) => {
   const [x, y] = value.split(",").map((part) => Number.parseInt(part, 10));
   return { ...(Number.isFinite(x) && { x }), ...(Number.isFinite(y) && { y }) };
 };
+
+/** data-dictation="false" : pas de dictée ; sinon ses réglages, s'il y en a. */
+function parseDictation(data: DOMStringMap): SnapticketOptions["dictation"] | undefined {
+  if (data.dictation === "false") return false;
+  const options = {
+    ...(data.dictationCloud === "true" && { cloud: true }),
+    ...(data.dictationLang && { lang: data.dictationLang }),
+  };
+  return Object.keys(options).length ? options : undefined;
+}
 
 const isTheme = (value?: string): value is NonNullable<SnapticketOptions["theme"]> =>
   value === "light" || value === "dark" || value === "auto";
@@ -38,6 +50,9 @@ if (data?.endpoint && data.project) {
     ...(data.offset && { offset: parseOffset(data.offset) }),
     ...(data.hotkey && { hotkey: data.hotkey === "false" ? (false as const) : data.hotkey }),
     ...(data.credentials && { credentials: data.credentials as RequestCredentials }),
+    ...(data.captureDelay && { captureDelay: Number(data.captureDelay) }),
+    ...(data.maxCaptures && { maxCaptures: Number(data.maxCaptures) }),
+    ...(parseDictation(data) !== undefined && { dictation: parseDictation(data) }),
     ...((data.nonce || script?.nonce) && { nonce: data.nonce || script!.nonce }),
   };
   const start = () => init(options);

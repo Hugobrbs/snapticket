@@ -45,6 +45,41 @@ export interface Selection {
   element?: ElementInfo;
 }
 
+/**
+ * Une capture du retour : zone, élément ou page, éventuellement sur une autre page de l'app (le testeur a
+ * navigué entre deux captures). Son contexte est relevé au moment de la capture.
+ */
+export interface CaptureEntry {
+  kind: "area" | "element" | "page";
+  element?: ElementInfo;
+  /** Rectangle capturé dans la fenêtre (pixels CSS) : zone dessinée, boîte de l'élément ou fenêtre. */
+  area?: Rect;
+  scroll?: { x: number; y: number };
+  /** Page au moment de la capture, nettoyée (voir redactUrl). */
+  url: string;
+  title?: string;
+  at: string;
+  /** Capture différée (« Dans 3 s »). */
+  delayed?: boolean;
+  /** Légende tapée par le testeur, une ligne. */
+  caption?: string;
+  annotated?: boolean;
+  /** false : image retirée par le testeur, contexte gardé. Sinon, une part "screenshot", dans l'ordre. */
+  hasImage: boolean;
+}
+
+/** Dictée vocale : seulement le texte reconnu dans le navigateur, jamais le son. */
+export interface Dictation {
+  transcript: string;
+  /** Langue de la reconnaissance (BCP 47). */
+  lang: string;
+  /** local : sur l'appareil ; cloud : service en ligne du navigateur. */
+  engine: "local" | "cloud";
+  durationMs: number;
+  /** Phrases dans l'ordre de la parole ; capture : index dans captures de la capture prise pendant la phrase. */
+  segments?: Array<{ atMs: number; text: string; capture?: number }>;
+}
+
 export interface ConsoleEntry {
   level: "error" | "warn";
   message: string;
@@ -58,6 +93,16 @@ export interface NetworkEntry {
   status: number;
   durationMs: number;
   at: string;
+}
+
+/** Étape de reproduction : ce que le testeur a fait avant d'ouvrir le widget (jamais une valeur saisie). */
+export interface StepEntry {
+  type: "click" | "input" | "change" | "submit" | "navigate" | "key";
+  /** Libellé court : "button « Exporter »", "input « Nom »", "/factures?page=2", "Entrée". */
+  label: string;
+  at: string;
+  /** Chemin et requête de la page au moment de l'étape, déjà nettoyés (voir redactUrl). */
+  path?: string;
 }
 
 export interface Reporter {
@@ -91,12 +136,18 @@ export interface SnapReport {
   description?: string;
   severity?: Severity;
   page: { url: string; title: string };
+  /** Copie de la capture 1, pour un serveur qui ne connaît pas captures. */
   selection?: Selection;
+  /** Captures du retour, dans l'ordre (le serveur s'y fie quand le champ est présent, même vide). */
+  captures?: CaptureEntry[];
+  dictation?: Dictation;
   environment: Environment;
   /** Déclaré par le client : le serveur peut le remplacer par une identité vérifiée. */
   reporter?: Reporter;
   console?: ConsoleEntry[];
   network?: NetworkEntry[];
+  /** Les 30 dernières étapes, de la plus ancienne à la plus récente. */
+  steps?: StepEntry[];
   metadata?: Metadata;
   createdAt: string;
 }
@@ -104,9 +155,49 @@ export interface SnapReport {
 /** Réponse du serveur après création du ticket. */
 export interface SubmitResult {
   id: string;
-  /** Identifiant lisible (ex. DAV-142). */
+  /** Identifiant lisible (ex. APP-142). */
   key?: string;
   url?: string;
+}
+
+/** Statut d'un ticket, ramené à un vocabulaire commun par le serveur. */
+export type TicketStatus = "open" | "in_progress" | "to_validate" | "done" | "closed" | "unknown";
+
+/** Ticket proche du retour en cours (« Déjà signalé ? »). */
+export interface SimilarTicket {
+  id: string;
+  key?: string;
+  url?: string;
+  title: string;
+  status: TicketStatus;
+  createdAt: string;
+}
+
+/** Ticket signalé depuis ce navigateur (« Mes retours »). */
+export interface MyTicket extends SimilarTicket {
+  type: string;
+  /** Statut tel que l'outil de tickets le nomme. */
+  statusLabel: string;
+}
+
+/**
+ * select : sélection d'une zone · page : formulaire sur toute la page · mine : « Mes retours » ·
+ * delayed : capture de la page après un décompte (captureDelay), le temps d'ouvrir un menu ou de survoler une info-bulle ·
+ * dictate : dictée vocale.
+ */
+export type OpenMode = "select" | "page" | "mine" | "delayed" | "dictate";
+
+/** Dictée vocale. La reconnaissance se fait sur l'appareil ; rien n'est envoyé à un service vocal sans cloud: true. */
+export interface DictationOptions {
+  /**
+   * Sans reconnaissance sur l'appareil, utilise le service en ligne du navigateur (le son part chez son éditeur).
+   * Défaut : false.
+   */
+  cloud?: boolean;
+  /** Langue (BCP 47, ex. fr-FR). Défaut : celle du widget, précisée par celle du navigateur. */
+  lang?: string;
+  /** Durée maximale d'une dictée, en millisecondes. Défaut : 5 min. */
+  maxDurationMs?: number;
 }
 
 export type Position = "bottom-right" | "bottom-left" | "top-right" | "top-left";
@@ -152,6 +243,12 @@ export interface SnapticketOptions {
   hotkey?: string | false;
   /** Joint une capture d'écran. Défaut : true. */
   screenshot?: boolean;
+  /** Décompte de la capture différée (« Dans 3 s », open("delayed")), en secondes. Défaut : 3, entre 1 et 10. */
+  captureDelay?: number;
+  /** Captures par retour. Défaut : 5, entre 1 et 20 (le serveur doit en accepter autant : option maxScreenshots). */
+  maxCaptures?: number;
+  /** Bouton « Dicter » et dictée vocale. false pour les retirer. Défaut : activée, sur l'appareil seulement. */
+  dictation?: DictationOptions | false;
   /**
    * Sélecteurs masqués sur la capture (et dont le texte n'est jamais envoyé), en plus des champs mot de passe,
    * des champs de carte bancaire (autocomplete="cc-*"), des codes à usage unique et de [data-snap-mask].
@@ -161,6 +258,8 @@ export interface SnapticketOptions {
   console?: boolean;
   /** Enregistre les requêtes en échec. Défaut : true. */
   network?: boolean;
+  /** Enregistre les étapes de reproduction (clics, champs modifiés, navigations ; jamais les valeurs). Défaut : true. */
+  steps?: boolean;
   /** En-têtes ajoutés à l'envoi (ex. jeton d'accès). */
   headers?: HeaderMap | (() => HeaderMap | Promise<HeaderMap>);
   /** Défaut : "same-origin". "include" pour un hub sur un autre domaine protégé par cookie. */
@@ -174,8 +273,11 @@ export interface SnapticketOptions {
 }
 
 export interface SnapticketInstance {
-  /** Ouvre la sélection (select) ou directement le formulaire sur toute la page (page). */
-  open(mode?: "select" | "page"): void;
+  /**
+   * Ouvre la sélection (select), le formulaire sur toute la page (page), la liste « Mes retours » (mine), la
+   * capture différée de la page (delayed) ou la dictée (dictate). Un retour mis de côté (« Réduire ») est repris.
+   */
+  open(mode?: OpenMode): void;
   close(): void;
   setUser(user: Reporter | undefined): void;
   destroy(): void;
