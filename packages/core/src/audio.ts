@@ -307,6 +307,9 @@ export interface AudioCapture {
   stop(): void;
 }
 
+/** Attente maximale de AudioContext.resume() à l'ouverture du micro. */
+const RESUME_WAIT_MS = 1000;
+
 type AudioContextClass = typeof AudioContext;
 
 function contextClass(): AudioContextClass | undefined {
@@ -372,12 +375,22 @@ export async function startCapture(handlers: CaptureHandlers, options: { maxChun
   const onEnded = () => handlers.ended();
   track?.addEventListener("ended", onEnded);
 
-  // Safari et Chrome peuvent créer le contexte suspendu (politique de lecture automatique) : on le relance,
-  // et, à défaut, au prochain geste du testeur.
-  const resume = () => void context.resume().catch(() => {});
+  // Le navigateur peut créer le contexte suspendu (politique de lecture automatique) : on le relance.
+  // Firefox laisse alors la promesse de resume() en attente tant qu'il bloque le son : on ne l'attend
+  // qu'un instant, pour ne jamais rester sur « Préparation du micro », et le prochain geste du testeur
+  // (clic, touche) relance le contexte.
+  const resume = () => {
+    if (context.state === "suspended") void context.resume().catch(() => {});
+  };
+  const gestures = ["pointerdown", "keydown"] as const;
   if (context.state === "suspended") {
-    await context.resume().catch(() => {});
-    if (context.state === "suspended") window.addEventListener("pointerdown", resume, { capture: true, once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      context.resume().catch(() => {}),
+      new Promise<void>((done) => (timer = setTimeout(done, RESUME_WAIT_MS))),
+    ]);
+    clearTimeout(timer);
+    if (context.state === "suspended") for (const type of gestures) window.addEventListener(type, resume, { capture: true });
   }
 
   let stopped = false;
@@ -390,7 +403,7 @@ export async function startCapture(handlers: CaptureHandlers, options: { maxChun
       stopped = true;
       processor.onaudioprocess = null;
       track?.removeEventListener("ended", onEnded);
-      window.removeEventListener("pointerdown", resume, { capture: true });
+      for (const type of gestures) window.removeEventListener(type, resume, { capture: true });
       try {
         source.disconnect();
         processor.disconnect();

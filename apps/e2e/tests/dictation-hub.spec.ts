@@ -18,7 +18,8 @@ async function fakeMicrophone(page: Page) {
     const getUserMedia = async () => {
       const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const context = new Context();
-      await context.resume().catch(() => {});
+      // Pas d'attente : un navigateur qui bloque le son laisserait cette promesse en suspens.
+      void context.resume().catch(() => {});
       const oscillator = context.createOscillator();
       oscillator.frequency.value = 220;
       const gain = context.createGain();

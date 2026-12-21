@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { createChunker, createResampler, downsample, encodeWav, levelOf, rms, type ChunkEvent } from "./audio";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createChunker, createResampler, downsample, encodeWav, levelOf, rms, startCapture, type ChunkEvent } from "./audio";
 
 // Signaux synthétiques : sinusoïdes pour la voix, bruit pseudo-aléatoire (déterministe) pour le fond.
 const sine = (ms: number, frequency: number, amplitude: number, rate = 16_000) =>
@@ -196,5 +196,71 @@ describe("découpage de la parole", () => {
     expect(first!.durationMs).toBe(4000);
     const quick = run(join(noise(300, 0.002), sine(1200, 220, 0.3), noise(400, 0.002)), { silenceMs: 300 });
     expect(chunks(quick)).toHaveLength(1);
+  });
+});
+
+describe("ouverture du micro", () => {
+  /** Contexte audio de test : suspendu, et resume() ne répond jamais (Firefox quand il bloque le son). */
+  class StuckContext {
+    static last: StuckContext;
+    state: AudioContextState = "suspended";
+    sampleRate = 48_000;
+    destination = {};
+    resumes = 0;
+    closed = false;
+    constructor() {
+      StuckContext.last = this;
+    }
+    resume() {
+      this.resumes++;
+      return new Promise<void>(() => {});
+    }
+    close() {
+      this.closed = true;
+      return Promise.resolve();
+    }
+    private node() {
+      return { connect() {}, disconnect() {}, gain: { value: 1 }, onaudioprocess: null };
+    }
+    createMediaStreamSource() {
+      return this.node();
+    }
+    createScriptProcessor() {
+      return this.node();
+    }
+    createGain() {
+      return this.node();
+    }
+  }
+
+  const handlers = { level() {}, speaking() {}, open() {}, chunk() {}, drop() {}, ended() {} };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("resume() qui ne répond pas : la capture démarre quand même, et le prochain geste relance le son", async () => {
+    vi.useFakeTimers();
+    const track = { stop: vi.fn(), addEventListener() {}, removeEventListener() {} };
+    const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+    vi.stubGlobal("AudioContext", StuckContext);
+    Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: async () => stream }, configurable: true });
+
+    const pending = startCapture(handlers);
+    await vi.advanceTimersByTimeAsync(1000);
+    const capture = await pending;
+    const context = StuckContext.last;
+    expect(context.resumes).toBe(1);
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    window.dispatchEvent(new PointerEvent("pointerdown"));
+    expect(context.resumes).toBe(3);
+
+    capture.stop();
+    window.dispatchEvent(new PointerEvent("pointerdown"));
+    expect(context.resumes).toBe(3);
+    expect(track.stop).toHaveBeenCalled();
+    expect(context.closed).toBe(true);
   });
 });

@@ -382,6 +382,16 @@ Au démarrage, le hub écrit `transcription active : whisper-server sur whisper:
 
 **Kubernetes** : whisper-server en sidecar, dans le même pod que le hub, et `"url": "http://localhost:8080"`. Aucun Service à exposer. Le modèle va sur un volume, rempli par un initContainer qui lance `download-ggml-model.sh small-q5_1 /models` s'il manque. Réservez la mémoire du modèle au conteneur whisper.
 
+**Sur sa machine, sans Docker** : sur macOS avec Homebrew (ailleurs, compilez whisper.cpp ou prenez l'image ci-dessus).
+
+```bash
+brew install whisper-cpp
+curl -L -o ggml-small-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+whisper-server --host 127.0.0.1 --port 8178 -m ggml-small-q5_1.bin -sns
+```
+
+Puis `"transcription": { "url": "http://127.0.0.1:8178" }` dans la config du hub. Tout reste sur la machine : le son n'en sort pas.
+
 | Modèle | Disque | Mémoire | Pour qui |
 |---|---|---|---|
 | `base` | 142 Mio | ~388 Mo | Petites machines ; moins juste sur le vocabulaire métier. |
