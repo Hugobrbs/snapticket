@@ -24,6 +24,17 @@ describe("README : configuration complète du hub", () => {
       appTarget: { projectIds: [expect.any(String)] },
       dictationBrief: expect.any(String),
     });
+    // Dictée transcrite par le hub : la valeur par défaut de la variable sert sans WHISPER_URL.
+    expect(config.transcription).toEqual({
+      url: "http://whisper:8080",
+      timeoutMs: 30000,
+      maxConcurrent: 2,
+      maxQueue: 8,
+      rateLimit: { max: 200, windowMs: 600000 },
+    });
+    expect(loadConfig({ SNAPTICKET_CONFIG_JSON: blocks[0]!, MULTICA_TOKEN: "mul_test", WHISPER_URL: "http://localhost:8080" }).transcription!.url).toBe(
+      "http://localhost:8080",
+    );
   });
 
   it("chaque cible des autres outils est acceptée par le hub", () => {

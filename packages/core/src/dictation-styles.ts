@@ -98,6 +98,34 @@ export const styles = /* css */ `
 .speaking .wave i:nth-child(3) { animation-duration: 0.54s; }
 .speaking .wave i:nth-child(4) { animation-duration: 0.9s; }
 .speaking .wave i:nth-child(5) { animation-duration: 0.7s; }
+/*
+ * Transcription par le serveur : le widget entend le micro, l'animation suit donc la vraie voix. --st-level
+ * (0 à 1, lissé à chaque image) gonfle le micro, son halo et les barres de l'onde ; chaque barre a sa propre
+ * amplitude (--k) et sa propre inertie, pour une onde vivante plutôt qu'un bloc qui monte et descend.
+ */
+.hub .mic {
+  transform: scale(calc(1 + var(--st-level, 0) * 0.18));
+  box-shadow: 0 4px 12px -4px var(--st-ai-glow), 0 0 0 calc(var(--st-level, 0) * 7px) color-mix(in srgb, var(--st-ai-b) 22%, transparent);
+  transition: transform 0.1s ease-out, box-shadow 0.12s ease-out;
+}
+.hub.speaking .mic { animation: st-orb 4s ease-in-out infinite; }
+.hub .wave i {
+  animation: none;
+  transform: scaleY(clamp(0.16, calc(0.16 + var(--st-level, 0) * var(--k)), 1));
+  transition: transform 0.09s ease-out;
+}
+.hub .wave i:nth-child(1) { --k: 0.62; transition-duration: 0.16s; }
+.hub .wave i:nth-child(2) { --k: 1.05; transition-duration: 0.11s; }
+.hub .wave i:nth-child(3) { --k: 1.4; }
+.hub .wave i:nth-child(4) { --k: 0.95; transition-duration: 0.13s; }
+.hub .wave i:nth-child(5) { --k: 0.7; transition-duration: 0.19s; }
+/* Sans voix, l'onde respire encore doucement : le micro est ouvert, la dictée écoute. */
+.hub.listening:not(.speaking) .wave i { animation: st-wave-idle 1.8s ease-in-out infinite; }
+.dict-lost { padding-left: 10px; box-shadow: 3px 0 0 var(--st-border-strong) inset; }
+@media (prefers-reduced-motion: reduce) {
+  .hub .mic { transform: none; }
+  .hub .wave i { transform: scaleY(0.4); }
+}
 /* Titre et texte en cours de reconnaissance : reflet qui passe, couleurs lisibles sur le fond. */
 .dictation.listening .dict-head strong,
 .dict-text .interim {

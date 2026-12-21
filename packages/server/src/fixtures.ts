@@ -87,3 +87,51 @@ export function multipartFiles(
   const query = init.project === undefined ? "" : `?project=${encodeURIComponent(init.project)}`;
   return new Request(`https://recette.acme.test/api/snapticket${query}`, { method: "POST", body: form, headers });
 }
+
+/**
+ * WAV de test : PCM 16 bits mono 16 kHz par défaut, durée en ms. Les autres champs servent à fabriquer des
+ * fichiers refusés (stéréo, 44,1 kHz, flottant…). extra : blocs RIFF ajoutés avant data.
+ */
+export function makeWav(
+  ms: number,
+  format: { codec?: number; channels?: number; rate?: number; bits?: number; extra?: Uint8Array } = {},
+): Uint8Array {
+  const { codec = 1, channels = 1, rate = 16_000, bits = 16, extra = new Uint8Array() } = format;
+  const align = (channels * bits) / 8;
+  const dataBytes = Math.round((rate * ms) / 1000) * align;
+  const out = new Uint8Array(44 + extra.byteLength + dataBytes);
+  const view = new DataView(out.buffer);
+  const text = (at: number, value: string) => [...value].forEach((c, i) => (out[at + i] = c.charCodeAt(0)));
+  text(0, "RIFF");
+  view.setUint32(4, out.byteLength - 8, true);
+  text(8, "WAVE");
+  text(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, codec, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * align, true);
+  view.setUint16(32, align, true);
+  view.setUint16(34, bits, true);
+  out.set(extra, 36);
+  text(36 + extra.byteLength, "data");
+  view.setUint32(40 + extra.byteLength, dataBytes, true);
+  // Une sinusoïde (environ 500 Hz) : un vrai son, pas des zéros.
+  for (let i = 0; i < dataBytes / 2; i++) view.setInt16(44 + extra.byteLength + i * 2, Math.round(Math.sin(i / 5) * 8000), true);
+  return out;
+}
+
+/** Requête ?action=transcribe : WAV brut, langue en en-tête. */
+export function transcribeRequest(
+  body: Uint8Array | null,
+  init: { origin?: string; project?: string; headers?: Record<string, string>; method?: string } = {},
+) {
+  const headers: Record<string, string> = { host: "recette.acme.test", "content-type": "audio/wav", "x-snapticket-lang": "fr-FR", ...init.headers };
+  if (init.origin) headers.origin = init.origin;
+  const project = init.project ?? "demo";
+  return new Request(`https://recette.acme.test/api/snapticket?project=${encodeURIComponent(project)}&action=transcribe`, {
+    method: init.method ?? "POST",
+    headers,
+    ...(body && { body: body as BodyInit }),
+  });
+}

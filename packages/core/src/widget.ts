@@ -1,6 +1,7 @@
 import type { AnnotateSession, Shape } from "./annotate";
 import {
   addComment,
+  ApiError,
   findSimilar,
   isUnsupported,
   KEY_HEADER,
@@ -8,10 +9,13 @@ import {
   reopenTicket,
   safeUrl,
   testerKey,
+  transcribeChunk,
   validateTicket,
+  voiceSupport,
   type Action,
   type ApiContext,
   type SimilarQuery,
+  type VoiceSupport,
 } from "./api";
 import { captureViewport, preloadCapture, type Screenshot } from "./capture";
 import { acquireRecorder, collectEnvironment, redactUrl, type Recorder } from "./context";
@@ -236,6 +240,8 @@ export class Widget {
   private adding = false;
   /** Dictée en cours (ou en préparation). */
   private dictation: DictationSession | null = null;
+  /** Réponse de ?action=voice, gardée pour la page. */
+  private voice: Promise<VoiceSupport | null> | undefined;
 
   constructor(private readonly options: SnapticketOptions) {
     this.locale = resolveLocale(options.locale);
@@ -915,15 +921,16 @@ export class Widget {
       ),
     );
 
-    const title = h("input", {
-      class: "input",
-      name: "title",
-      maxlength: 200,
-      autocomplete: "off",
-      placeholder: t.titlePlaceholder,
-      "aria-required": "true",
-    });
+    const title = h("input", { class: "input", name: "title", maxlength: 200, autocomplete: "off" });
     title.value = draft.title;
+    // Retour dicté : le titre est facultatif tant que la dictée a du texte (le serveur fait la même règle).
+    const syncTitle = () => {
+      const optional = dictated(draft);
+      title.placeholder = optional ? t.titleOptional : t.titlePlaceholder;
+      title.setAttribute("aria-required", String(!optional));
+      if (optional) title.removeAttribute("aria-invalid");
+    };
+    syncTitle();
     title.addEventListener("input", () => {
       draft.title = title.value;
       title.removeAttribute("aria-invalid");
@@ -954,7 +961,7 @@ export class Widget {
     const error = h("p", { class: "error", role: "alert", hidden: true });
     const sendButton = h("button", { class: "btn primary", type: "submit" }, t.send);
     const preview = this.renderCaptures(draft);
-    const dictation = draft.dictation && this.renderDictation(draft.dictation);
+    const dictation = draft.dictation && this.renderDictation(draft.dictation, syncTitle);
 
     const form = h(
       "form",
@@ -1176,13 +1183,14 @@ export class Widget {
   }
 
   /** Transcription de la dictée, relue et corrigée par le testeur avant l'envoi. */
-  private renderDictation(dictation: DraftDictation): HTMLElement {
+  private renderDictation(dictation: DraftDictation, changed: () => void): HTMLElement {
     const t = this.t;
     const text = h("textarea", { class: "input", name: "dictation", maxlength: LIMITS.transcript });
     text.value = dictation.transcript;
     text.addEventListener("input", () => {
       dictation.transcript = text.value;
       dictation.edited = true;
+      changed();
     });
     const seconds = Math.round(dictation.durationMs / 1000);
     return h(
@@ -1313,15 +1321,26 @@ export class Widget {
       return;
     }
     if (generation !== this.generation || this.state !== "dictating" || this.destroyed) return;
+    const lang = options.lang || dictationLang(this.locale);
     this.dictation = dictate({
       root: this.root,
       t: this.t,
       locale: this.locale,
       nonce: this.nonce,
       position: this.position,
-      lang: options.lang || dictationLang(this.locale),
+      lang,
       cloud: options.cloud === true,
+      engine: options.engine === "hub" || options.engine === "browser" ? options.engine : "auto",
       maxDurationMs: options.maxDurationMs,
+      voice: () => this.voiceSupport(),
+      transcribe: async (wav, signal) => {
+        try {
+          return { text: await transcribeChunk(this.api, wav, lang, signal) };
+        } catch (error) {
+          // Serveur occupé (503) ou réseau : on réessaie. Le reste (format, débit, délai) ne passera pas mieux.
+          return { error: error instanceof ApiError && error.status !== 503 ? "lost" : "retry" };
+        }
+      },
       captures: () => this.draft?.captures.length ?? 0,
       canCapture: () => !!this.draft && this.draft.captures.length < this.maxCaptures,
       addCapture: () => {
@@ -1332,6 +1351,20 @@ export class Widget {
       done: (result, next) => this.finishDictation(result, next),
       cancel: () => this.close(),
     });
+  }
+
+  /**
+   * Le serveur transcrit-il la dictée ? Demandé une fois par page. Une ancienne version qui ne connaît pas
+   * l'action (400, 404, 405, 501) n'est plus redemandée ; une panne réseau, si.
+   */
+  private voiceSupport(): Promise<VoiceSupport | null> {
+    if (this.unsupported.has("voice")) return Promise.resolve(null);
+    this.voice ??= voiceSupport(this.api).catch((error: unknown) => {
+      if (isUnsupported(error) || (error instanceof ApiError && error.status === 400)) this.unsupported.add("voice");
+      this.voice = undefined;
+      return null;
+    });
+    return this.voice;
   }
 
   /** Dictée terminée : le formulaire, prérempli, après une capture si le testeur en veut une. */
@@ -1350,7 +1383,7 @@ export class Widget {
         })),
         edited: false,
       };
-      draft.title ||= titleFrom(transcript);
+      // Titre laissé vide : la dictée suffit, l'agent de l'outil de tickets l'écrira.
       // Une dictée raconte le plus souvent un problème : « Bug », s'il est proposé.
       if (this.types.some((type) => type.id === "bug")) draft.type = "bug";
     }
@@ -1422,7 +1455,8 @@ export class Widget {
     const abort = new AbortController();
     this.sendAbort = abort;
 
-    const text = [draft.title.trim(), draft.description.trim()].filter(Boolean).join("\n\n");
+    // La dictée aussi : sans titre ni description, c'est elle qui décrit le problème.
+    const text = [draft.title.trim(), draft.description.trim(), draft.dictation?.transcript.trim()].filter(Boolean).join("\n\n");
     const environment = draft.environment;
     try {
       const result = await addComment(
@@ -1575,7 +1609,7 @@ export class Widget {
     const draft = this.draft;
     const t = this.t;
 
-    if (!draft.title.trim()) {
+    if (!draft.title.trim() && !dictated(draft)) {
       showError(error, t.titleRequired);
       title.setAttribute("aria-invalid", "true");
       title.focus();
@@ -1957,12 +1991,8 @@ export function dictationLang(locale: Locale): string {
   return locale === "fr" ? "fr-FR" : "en-US";
 }
 
-/** Titre tiré de la dictée : sa première phrase, 80 caractères au plus, coupée entre deux mots. */
-export function titleFrom(transcript: string): string {
-  const sentence = transcript.replace(/\s+/g, " ").trim().split(/(?<=[.!?…])\s/)[0]!.replace(/[.!?…]+$/, "");
-  const short = sentence.length > 80 ? `${sentence.slice(0, 79).replace(/\s+\S*$/, "")}…` : sentence;
-  return short.charAt(0).toUpperCase() + short.slice(1);
-}
+/** Le brouillon porte une dictée avec du texte : le titre devient facultatif. */
+const dictated = (draft: Draft) => !!draft.dictation?.transcript.trim();
 
 /** Durée bornée comme sur le serveur (une heure). */
 const msOf = (ms: number) => Math.min(LIMITS.dictationMs, Math.max(0, Math.round(ms) || 0));

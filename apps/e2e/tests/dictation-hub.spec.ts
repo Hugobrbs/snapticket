@@ -1,0 +1,113 @@
+import { expect, test, type Page } from "@playwright/test";
+import { feedback, send, tickets } from "./helpers";
+
+// Dictée transcrite par le serveur, de bout en bout : le vrai module audio du widget (getUserMedia,
+// AudioContext, découpage, WAV) et le vrai handler (contrôles, validation du WAV). Seuls le micro et
+// whisper-server sont simulés : un oscillateur qui parle 1,5 s puis se tait 1 s, et « passage N ».
+
+declare global {
+  interface Window {
+    /** Le widget a rendu le micro (piste arrêtée). */
+    __micStopped?: boolean;
+  }
+}
+
+/** Micro simulé : getUserMedia rend le flux d'un oscillateur, coupé et rouvert en rafales. */
+async function fakeMicrophone(page: Page) {
+  await page.addInitScript(() => {
+    const getUserMedia = async () => {
+      const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const context = new Context();
+      await context.resume().catch(() => {});
+      const oscillator = context.createOscillator();
+      oscillator.frequency.value = 220;
+      const gain = context.createGain();
+      gain.gain.value = 0;
+      const output = context.createMediaStreamDestination();
+      oscillator.connect(gain);
+      gain.connect(output);
+      oscillator.start();
+      const start = context.currentTime + 0.3;
+      for (let i = 0; i < 30; i++) {
+        gain.gain.setValueAtTime(0.3, start + i * 2.5);
+        gain.gain.setValueAtTime(0, start + i * 2.5 + 1.5);
+      }
+      const track = output.stream.getAudioTracks()[0]!;
+      const stop = track.stop.bind(track);
+      track.stop = () => {
+        window.__micStopped = true;
+        stop();
+      };
+      return output.stream;
+    };
+    Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+    // Aucune reconnaissance du navigateur : le serveur doit suffire.
+    for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) {
+      Object.defineProperty(window, name, { value: undefined, configurable: true, writable: true });
+    }
+  });
+}
+
+const pill = (page: Page) => page.getByRole("region", { name: "Dictée en cours" });
+
+test.beforeEach(async ({ request }) => {
+  await request.post("/__reset");
+});
+
+test("dictée transcrite par le serveur : passages au fil de la parole, Terminer, ticket avec la dictée", async ({ page, request }) => {
+  await fakeMicrophone(page);
+  await page.goto("/voice");
+  await page.getByRole("button", { name: "Dicter" }).click();
+  await expect(pill(page)).toBeVisible();
+  await expect(pill(page)).toContainText("Le son part vers le serveur de recette de votre équipe pour être transcrit");
+  await expect(pill(page)).not.toContainText("Chrome");
+
+  // Chaque rafale devient un passage, dans l'ordre.
+  await expect(pill(page)).toContainText("passage 1", { timeout: 10_000 });
+  await expect(pill(page)).toContainText("passage 1 passage 2", { timeout: 10_000 });
+
+  await pill(page).getByRole("button", { name: "Terminer" }).click();
+  expect(await page.evaluate(() => window.__micStopped)).toBe(true); // micro rendu dès « Terminer »
+  await expect(pill(page).getByText("Joindre une partie de l'écran ?")).toBeVisible({ timeout: 35_000 });
+  await pill(page).getByRole("button", { name: "Sans capture" }).click();
+
+  const dialog = feedback(page);
+  await expect(dialog).toBeVisible();
+  const transcript = dialog.getByRole("textbox", { name: "Dictée (transcription, modifiable)" });
+  await expect(transcript).toHaveValue(/^passage 1 passage 2/);
+  await expect(dialog.getByText(/Transcrite par le serveur de recette/)).toBeVisible();
+  const said = await transcript.inputValue();
+
+  await send(page);
+  await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
+  const [ticket] = await tickets(request);
+  expect(ticket!.dictation).toMatchObject({ transcript: said, lang: "fr-FR", engine: "hub" });
+  expect(ticket!.title).toBe("[Bug] Retour dicté · /voice");
+  const segments = ticket!.dictation!.segments!;
+  expect(segments.slice(0, 2).map((s) => s.text)).toEqual(["passage 1", "passage 2"]);
+  // Début de chaque passage : une rafale toutes les 2,5 s, le premier peu après l'ouverture du micro.
+  expect(segments[1]!.atMs - segments[0]!.atMs).toBeGreaterThan(1800);
+  expect(segments[1]!.atMs - segments[0]!.atMs).toBeLessThan(3200);
+  expect(ticket!.markdown).toContain("serveur de recette de l'équipe");
+
+  // Le serveur a reçu de vrais WAV, découpés sur les silences : ~1,5 s de voix chacun, en français.
+  const heard: Array<{ language: string; durationMs: number; rms: number }> = await (await request.get("/__voice")).json();
+  const voiced = heard.filter((h) => h.rms >= 0.01);
+  expect(voiced.length).toBeGreaterThanOrEqual(2);
+  for (const chunk of voiced.slice(0, 2)) {
+    expect(chunk.language).toBe("fr");
+    expect(chunk.durationMs).toBeGreaterThan(1500);
+    expect(chunk.durationMs).toBeLessThan(2600);
+  }
+});
+
+test("Annuler pendant la dictée : micro coupé, aucun ticket", async ({ page, request }) => {
+  await fakeMicrophone(page);
+  await page.goto("/voice");
+  await page.getByRole("button", { name: "Dicter" }).click();
+  await expect(pill(page)).toContainText("passage 1", { timeout: 10_000 });
+  await pill(page).getByRole("button", { name: "Annuler" }).click();
+  await expect(pill(page)).toHaveCount(0);
+  expect(await page.evaluate(() => window.__micStopped)).toBe(true);
+  expect(await tickets(request)).toEqual([]);
+});

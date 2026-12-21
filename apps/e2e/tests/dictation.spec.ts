@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { feedback, kpi, launcher, send, tickets, TITLE } from "./helpers";
+import { feedback, kpi, launcher, send, tickets } from "./helpers";
 
 // Dictée vocale de bout en bout, avec une reconnaissance simulée (aucun micro en CI) : le test dicte par
 // window.__speech, le widget fait le reste comme avec Chrome.
@@ -66,6 +66,7 @@ async function fakeSpeech(page: Page) {
 }
 
 const dictate = (page: Page) => page.getByRole("button", { name: "Dicter" });
+const OPTIONAL_TITLE = "Facultatif : la dictée suffit";
 const say = (page: Page, text: string, isFinal = true) => page.evaluate(([t, f]) => window.__speech.say(t as string, f as boolean), [text, isFinal]);
 const pill = (page: Page) => page.getByRole("region", { name: "Dictée en cours" });
 
@@ -105,7 +106,8 @@ test("dicter, capturer pendant la dictée, terminer : le ticket a la dictée et 
   await expect(dialog).toBeVisible();
   await expect(pill(page)).toHaveCount(0);
   expect(await page.evaluate(() => window.__speech.stopped)).toBe(true);
-  await expect(dialog.getByPlaceholder(TITLE)).toHaveValue("La masse salariale affiche NaN euros sur le tableau de bord");
+  // Titre facultatif et laissé vide : la dictée suffit, l'agent l'écrira.
+  await expect(dialog.getByPlaceholder(OPTIONAL_TITLE)).toHaveValue("");
   await expect(dialog.getByRole("radio", { name: "Bug" })).toBeChecked();
   const transcript = dialog.getByRole("textbox", { name: "Dictée (transcription, modifiable)" });
   await expect(transcript).toHaveValue("La masse salariale affiche NaN euros sur le tableau de bord. Ça bloque la clôture du mois.");
@@ -115,6 +117,7 @@ test("dicter, capturer pendant la dictée, terminer : le ticket a la dictée et 
   await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
   const [ticket] = await tickets(request);
   expect(ticket!.dictation).toMatchObject({ lang: "fr-FR", engine: "local" });
+  expect(ticket!.title).toBe("[Bug] Retour dicté · /"); // titre neutre, que l'agent réécrira
   expect(ticket!.dictation!.segments).toEqual([
     expect.objectContaining({ text: "La masse salariale affiche NaN euros sur le tableau de bord.", capture: 0 }),
     expect.objectContaining({ text: "Ça bloque la clôture du mois." }),
@@ -130,6 +133,8 @@ test("dicter sans capture : la question, « Sans capture », un ticket sans imag
   await page.goto("/");
   await dictate(page).click();
   await expect(pill(page)).toBeVisible();
+  // Écoute lancée : le widget a d'abord demandé au serveur s'il transcrit (non, ici).
+  await expect(pill(page).getByText("Dictée en cours")).toBeVisible();
   await say(page, "Le menu des congés ne se ferme pas");
   await pill(page).getByRole("button", { name: "Terminer" }).click();
   await expect(pill(page).getByText("Joindre une partie de l'écran ?")).toBeVisible();
@@ -139,7 +144,7 @@ test("dicter sans capture : la question, « Sans capture », un ticket sans imag
 
   const dialog = feedback(page);
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByPlaceholder(TITLE)).toHaveValue("Le menu des congés ne se ferme pas");
+  await expect(dialog.getByPlaceholder(OPTIONAL_TITLE)).toHaveValue("");
   await expect(dialog.getByText("Aucune capture jointe")).toBeVisible();
   await send(page);
   await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();

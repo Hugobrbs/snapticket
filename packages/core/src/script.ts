@@ -1,6 +1,6 @@
 import { loadConfig, mergeOptions } from "./config";
 import { init } from "./init";
-import type { Locale, Position, SnapticketInstance, SnapticketOptions } from "./types";
+import type { DictationOptions, Locale, Position, SnapticketInstance, SnapticketOptions } from "./types";
 
 // Initialisation par les attributs de la balise <script> du script autonome (global.ts) :
 //
@@ -22,12 +22,16 @@ const parseOffset = (value: string) => {
   return { ...(Number.isFinite(x) && { x }), ...(Number.isFinite(y) && { y }) };
 };
 
+const ENGINES = ["auto", "hub", "browser"] as const;
+
 /** data-dictation="false" : pas de dictée ; sinon ses réglages, s'il y en a. */
 function parseDictation(data: DOMStringMap): SnapticketOptions["dictation"] | undefined {
   if (data.dictation === "false") return false;
-  const options = {
+  const engine = ENGINES.find((name) => name === data.dictationEngine);
+  const options: DictationOptions = {
     ...(data.dictationCloud === "true" && { cloud: true }),
     ...(data.dictationLang && { lang: data.dictationLang }),
+    ...(engine && { engine }),
   };
   return Object.keys(options).length ? options : undefined;
 }

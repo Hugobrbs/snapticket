@@ -30,7 +30,7 @@
 | `screenshot`, `console`, `network`, `steps` | `true` | Capture, erreurs console, requêtes en échec et étapes de reproduction. |
 | `maxCaptures` | `5` | Captures par retour, de 1 à 20. Le serveur doit en accepter autant (`maxScreenshots`). |
 | `captureDelay` | `3` | Décompte de la capture différée (« Dans 3 s »), en secondes, de 1 à 10. |
-| `dictation` | activée | `{ cloud?, lang?, maxDurationMs? }`, ou `false` pour retirer « Dicter ». Voir [Dictée](#dictée). |
+| `dictation` | activée | `{ engine?, cloud?, lang?, maxDurationMs? }`, ou `false` pour retirer « Dicter ». `engine` : `"auto"` (défaut : le hub s'il transcrit, sinon le navigateur), `"hub"` ou `"browser"`. Voir [Dictée](#dictée). |
 | `mask` | | Sélecteurs masqués sur la capture, en plus des champs sensibles (voir [Données sensibles](#données-sensibles)). |
 | `headers`, `credentials` | | En-têtes ajoutés à l'envoi (objet ou fonction asynchrone). `credentials: "include"` pour un hub protégé par cookie. |
 | `metadata` | | Fonction qui renvoie des données libres : compte, tenant, feature flags… |
@@ -52,7 +52,7 @@ Le widget reste au-dessus de l'app et utilisable dans ses fenêtres modales (`<d
 
 ### Attributs du script
 
-`data-endpoint` est requis, avec `data-project` ou `data-config` (voir plus bas). Les autres attributs sont optionnels : `data-env`, `data-release`, `data-locale`, `data-position`, `data-offset="100,36"`, `data-accent`, `data-theme`, `data-hotkey`, `data-credentials`, `data-capture-delay`, `data-max-captures`, `data-dictation="false"`, `data-dictation-cloud="true"`, `data-dictation-lang="fr-FR"`, `data-nonce`.
+`data-endpoint` est requis, avec `data-project` ou `data-config` (voir plus bas). Les autres attributs sont optionnels : `data-env`, `data-release`, `data-locale`, `data-position`, `data-offset="100,36"`, `data-accent`, `data-theme`, `data-hotkey`, `data-credentials`, `data-capture-delay`, `data-max-captures`, `data-dictation="false"`, `data-dictation-engine="auto|hub|browser"`, `data-dictation-cloud="true"`, `data-dictation-lang="fr-FR"`, `data-nonce`.
 
 Pour passer l'utilisateur ou des callbacks, chargez le script sans `data-endpoint`, puis appelez `window.Snapticket.init({ … })`.
 
@@ -104,7 +104,7 @@ Autres variables : `--st-bg`, `--st-fg`, `--st-muted`, `--st-border`, `--st-dang
 `--st-accent-text` est l'accent utilisé comme texte ou contour : liens, choix sélectionné, focus. Il vaut l'accent en thème clair, et un accent éclairci en thème sombre. Fixez-le si votre accent est trop clair pour un fond blanc (un jaune, par exemple).
 
 Animations : le widget anime discrètement ses états à partir de la couleur principale.
-- **Dictée** : micro animé, onde qui suit la voix, liseré dégradé.
+- **Dictée** : micro animé, onde qui suit la voix (son niveau réel quand le hub transcrit), liseré dégradé.
 - **Sélection, capture et envoi** : contour, ligne et bouton dégradés.
 - **Confirmation** : la confirmation s'affiche avec une onde.
 
@@ -176,6 +176,10 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `trustProxy` | `false` | Nombre de proxys de confiance devant le hub (`true` = 1). L'IP retenue est celle que votre proxy ajoute à `X-Forwarded-For`, jamais celle écrite par le client. |
 | `ipHeader` | | En-tête d'IP posé par la plateforme : `cf-connecting-ip` derrière Cloudflare, `fly-client-ip` sur Fly.io… À utiliser seulement si le hub n'est joignable que par elle. |
 | `publicUrl`, `memoryLimit` | | Mode memory : URL des liens, nombre de tickets gardés (200). |
+| `transcription.url` | | Dictée transcrite par le hub : URL http(s) de whisper-server (`"${WHISPER_URL}"`). Absente : pas de transcription, le widget garde le navigateur. Voir [Dictée](#dictée). |
+| `transcription.timeoutMs` | 30 s | Attente et transcription d'un morceau ; au-delà, `504`. |
+| `transcription.maxConcurrent`, `transcription.maxQueue` | 2, 8 | Morceaux transcrits en même temps, et en attente. File pleine : `503 Busy` avec `Retry-After`, et le widget réessaie. |
+| `transcription.rateLimit` | 200 / 10 min | Morceaux par IP et par projet, compteur à part de celui des retours. `false` : pas de limite. |
 
 | Variable | Rôle |
 |---|---|
@@ -185,12 +189,12 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `PORT`, `HOST` | `3000`. `HOST` vaut `0.0.0.0`, ou `127.0.0.1` en mode memory. |
 
 Endpoints :
-- `POST /v1/reports` ;
+- `POST /v1/reports` ; `?action=voice` et `?action=transcribe` pour la dictée transcrite (voir [Route serveur sans hub](#route-serveur-sans-hub)) ;
 - `GET /snapticket.js`, servi avec un ETag et revalidé à chaque chargement ;
 - `GET /snapticket.schema.json` : schéma de `snapticket.config.json`, pour l'autocomplétion (`"$schema"`) ;
 - `GET /health`.
 
-Au démarrage, le hub avertit d'une configuration risquée : agent sans identité vérifiée, origine `"*"` (plus fort sur l'entrée `"*"`), `allowUnverifiedAgent`, `appTarget` sans `requireIdentity` ni `cloudflareAccess`.
+Au démarrage, le hub avertit d'une configuration risquée : agent sans identité vérifiée, origine `"*"` (plus fort sur l'entrée `"*"`), `allowUnverifiedAgent`, `appTarget` sans `requireIdentity` ni `cloudflareAccess`. Avec `transcription`, il écrit l'hôte de whisper-server et vérifie, sans bloquer, qu'il répond.
 
 ## Route serveur sans hub
 
@@ -230,13 +234,20 @@ Options du handler :
   - `"store"` : en plus, le store, ce qui couvre un redémarrage, ou plusieurs instances si le store est partagé ;
   - `"provider"` (défaut) : en plus, une recherche dans l'outil de tickets, seulement pour un renvoi annoncé par le widget (`X-Snapticket-Attempt` ≥ 2) ou un rapport créé dans le navigateur il y a 10 s ou plus. Un envoi normal n'attend donc rien de plus. Un ticket retrouvé répond 200 au lieu de 201, et n'entre pas dans « Mes retours » de celui qui renvoie : l'identifiant du rapport est lisible dans le ticket, ce n'est pas une preuve d'auteur ;
 - `findTimeoutMs` : durée maximale de cette recherche (5 s), après quoi le ticket est créé ;
-- `onError(error, { project, reportId, ticketId?, action?, capture? })`. Une image refusée par l'outil n'empêche pas le ticket : une note la remplace, et `action: "screenshot"` avec `capture` signale laquelle.
+- `transcription` : dictée transcrite par le serveur. `{ transcribe, maxConcurrent?, maxQueue?, timeoutMs?, maxChunkMs?, rateLimit? }`, où `transcribe({ audio, language, signal })` rend le texte d'un WAV. `whisperServer({ url, timeoutMs?, prompt? })` en fournit un pour whisper-server (`POST {url}/inference`) ; `prompt` peut donner le vocabulaire de l'app. Défauts : 2 en même temps, 8 en attente, 30 s, morceaux de 30 s au plus (`maxChunkMs`, de 1 à 120 s), 200 morceaux par IP et par projet sur 10 min ;
+- `onError(error, { project, reportId, ticketId?, action?, capture? })`. Une image refusée par l'outil n'empêche pas le ticket : une note la remplace, et `action: "screenshot"` avec `capture` signale laquelle. Une transcription en échec arrive avec `action: "transcribe"`, sans le son.
 
 Le projet, l'origine et le débit sont contrôlés avant la lecture du corps de la requête.
 
+**Dictée transcrite par le serveur** : deux actions, avec les mêmes contrôles que les autres (projet annoncé, origine, préflight CORS).
+- `GET ?project=…&action=voice` : `{ transcription: true, sampleRate: 16000, maxChunkMs }`, ou `{ transcription: false }`. Le widget s'en sert pour choisir son moteur. Comptée avec les consultations (`lookupRateLimit`).
+- `POST ?project=…&action=transcribe` : le corps est le WAV brut (`Content-Type: audio/wav`), la langue est dans l'en-tête `X-Snapticket-Lang` (BCP 47, réduite à `fr`, `en`… ; absente : détection automatique). Réponse : `{ text }`, 2000 caractères au plus, phrases inventées par Whisper retirées. Le débit (`transcription.rateLimit`) puis l'identité (`requireIdentity`) sont vérifiés avant de lire le son ; la taille annoncée aussi, et la lecture s'arrête à la limite.
+- Le WAV doit être RIFF/WAVE, PCM 16 bits, mono, 16 000 Hz, avec un bloc `data`, et durer au plus `maxChunkMs`. Erreurs : `415 Audio must be WAV`, `415 Audio must be PCM 16-bit mono 16 kHz`, `400 Malformed WAV: …`, `400 Invalid language`, `413 Audio too long`, `413 Payload too large`, `503 Busy` (avec `Retry-After`), `504 Transcription timed out`, `502 Transcription failed`, `404 Transcription not enabled`.
+- Le son n'est jamais gardé ni journalisé : il ne vit que le temps de la requête.
+
 **Format d'un retour** (pour un client ou un relais maison) : `POST` en `multipart/form-data`, avec une part `report` (JSON) puis une part `screenshot` par capture qui a une image, dans l'ordre des captures. Le JSON seul est accepté sans image.
 - `report.captures` : au plus `maxScreenshots` entrées `{ kind, element?, area?, scroll?, url, title?, at, delayed?, caption?, annotated?, hasImage }`. Dès qu'il est présent, il fait foi ; le widget recopie aussi `captures[0]` dans `selection` pour les serveurs plus anciens.
-- `report.dictation` : `{ transcript, lang, engine: "local" | "cloud", durationMs, segments? }`, où `segments[].capture` est l'index (à partir de 0) de la capture prise pendant ce passage. Avec une dictée, la description et les captures sont facultatives.
+- `report.dictation` : `{ transcript, lang, engine: "local" | "cloud" | "hub", durationMs, segments? }`, où `segments[].capture` est l'index (à partir de 0) de la capture prise pendant ce passage. `engine` est déclaré par le widget, ce n'est pas une preuve. Avec une dictée qui a du texte, le titre, la description et les captures sont facultatifs. Sans titre, le ticket prend un titre neutre, que l'agent de l'outil réécrira : `[Bug] Retour dicté · /chemin` (`Dictated report` en anglais), avec le chemin de la page de la première capture, ou de l'envoi, sans requête ni fragment, 80 caractères au plus.
 - `report.target` : objet JSON de 8 Ko au plus, la cible choisie par l'app (voir [Config dans le projet](#config-dans-le-projet)). Il n'est pas transmis à l'outil dans le rapport : seulement fusionné dans la cible.
 - En-tête `X-Snapticket-Attempt` : `1` au premier envoi, `2` et plus pour un renvoi.
 - Erreurs : `400 Too many screenshots`, `400 Screenshots do not match captures`, `400 Screenshot must be PNG, JPEG or WebP`, `413 Screenshot too large`, `413 Payload too large`, `400 Invalid report` (avec `details`), `400 Target not allowed`, `400 Invalid target` (avec `details`).
@@ -262,12 +273,15 @@ Le texte d'un élément masqué n'est jamais repris. Le ticket les liste dans «
 
 ### Dictée
 
-« Dicter » : le testeur décrit le problème à voix haute pendant qu'il utilise l'app. Il peut ajouter des captures en parlant ; chacune est rattachée à la phrase en cours. À la fin, s'il n'a rien capturé, le widget propose zone ou élément, page entière, ou sans capture, puis ouvre le formulaire prérempli. Le ticket reprend la dictée, passage par passage, avec ses repères de capture, et une consigne d'équipe pour l'agent (`dictationBrief` du projet).
+« Dicter » : le testeur décrit le problème à voix haute pendant qu'il utilise l'app. Il peut ajouter des captures en parlant ; chacune est rattachée à la phrase en cours. À la fin, s'il n'a rien capturé, le widget propose zone ou élément, page entière, ou sans capture, puis ouvre le formulaire prérempli. Le titre y reste vide et facultatif (« Facultatif : la dictée suffit ») tant que la dictée a du texte. Le ticket reprend la dictée, passage par passage, avec ses repères de capture, et une consigne d'équipe pour l'agent (`dictationBrief` du projet).
 
-- **Sur l'appareil par défaut** : la reconnaissance tourne dans le navigateur (Chrome récent, sous Windows, macOS et Linux), sans rien envoyer à un service vocal. Le modèle de la langue (qualité « dictée » si le navigateur la propose) se télécharge une fois. Le navigateur ne donne pas d'avancement : le widget montre une barre animée et le temps écoulé, et propose d'écrire le retour si le téléchargement dépasse une minute.
+Trois moteurs, choisis dans cet ordre avec `engine: "auto"` (défaut) :
+- **Transcrite par le hub**, s'il a `transcription` (`?action=voice`) : tous les navigateurs récents, sans rien à télécharger. Le widget ouvre le micro, découpe la parole sur les silences (300 ms gardés avant la voix, fin après 0,75 s de silence, 25 s au plus) et envoie chaque passage en WAV 16 kHz mono, deux à la fois au plus, dans l'ordre. Un passage refusé parce que le serveur est occupé ou le réseau coupé est réessayé trois fois (1, 2, 4 s), puis signalé : « Un passage n'a pas pu être transcrit ». « Terminer » envoie le passage en cours et attend les derniers mots, 30 s au plus. Le micro et l'onde suivent le vrai niveau de la voix. Le son reste en mémoire le temps de l'envoi : jamais dans IndexedDB ni dans la file hors ligne, jamais dans le ticket.
+- **Sur l'appareil** : la reconnaissance tourne dans le navigateur (Chrome récent, sous Windows, macOS et Linux), sans rien envoyer à un service vocal. Le modèle de la langue (qualité « dictée » si le navigateur la propose) se télécharge une fois. Le navigateur ne donne pas d'avancement : le widget montre une barre animée et le temps écoulé, et propose d'écrire le retour si le téléchargement dépasse une minute.
 - **Service en ligne** seulement avec `dictation: { cloud: true }` : le son part alors chez l'éditeur du navigateur.
-- **Navigateur sans reconnaissance sur l'appareil** (Firefox, Safari sans `cloud`) : le bouton reste, et un message conseille Google Chrome.
-- Aucun son n'est enregistré ni envoyé au serveur : seulement le texte. Le micro est coupé à « Terminer », « Annuler », à la fermeture de la page et à `destroy()`.
+- **Aucun moteur possible** (hub sans transcription, et Firefox, ou Safari sans `cloud`) : le bouton reste, et un message conseille Google Chrome.
+
+`engine: "hub"` n'utilise que le hub (jamais un service vocal du navigateur) ; `"browser"` ne le consulte pas. Le micro est coupé à « Terminer », « Annuler », à la fermeture de la page et à `destroy()`.
 
 **Doublons.** À l'ouverture du formulaire et pendant la saisie du titre, le serveur cherche les tickets ouverts du projet proches de celui en cours. Il compare la même page, le même élément ou fichier source, et des mots du titre en commun. Le testeur peut alors choisir « C'est le même » : son message est ajouté en commentaire au ticket existant.
 
@@ -380,7 +394,8 @@ Par défaut, la transformation est désactivée sur un build de production : les
 - La capture est un rendu du DOM. Les iframes d'un autre domaine, les canvas « tainted » et certaines vidéos apparaissent vides.
 - La limite de débit est en mémoire, par instance du hub.
 - Anti-doublon des renvois avec plusieurs instances sans store partagé : la recherche dans l'outil le couvre « au mieux ». L'index de recherche de GitHub a jusqu'à une minute de retard, celui de Multica peut être légèrement décalé.
-- La dictée dépend de la reconnaissance vocale du navigateur : sur l'appareil, seul Chrome récent la propose aujourd'hui.
+- Sans `transcription` sur le hub, la dictée dépend de la reconnaissance vocale du navigateur : sur l'appareil, seul Chrome récent la propose aujourd'hui.
+- Dictée transcrite par le hub : la qualité et la vitesse dépendent du modèle Whisper et du CPU du hub. Le découpage sur les silences suppose un micro raisonnablement calme ; un bruit continu est appris comme fond en 3 s environ.
 - L'historique (console, requêtes, étapes) suit l'onglet pendant 15 minutes, rechargements compris, mais pas un nouvel onglet.
 - `fileStore` suppose un seul processus qui écrit le fichier : une instance de hub par dossier de données.
 - Les doublons ne sont cherchés que parmi les tickets créés par Snapticket.
