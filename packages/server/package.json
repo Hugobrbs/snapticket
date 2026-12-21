@@ -46,13 +46,23 @@
         "default": "./dist/node.cjs"
       }
     },
+    "./file-store": {
+      "import": {
+        "types": "./dist/file-store.d.ts",
+        "default": "./dist/file-store.js"
+      },
+      "require": {
+        "types": "./dist/file-store.d.cts",
+        "default": "./dist/file-store.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [
     "dist"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "publishConfig": {
     "access": "public",

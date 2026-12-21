@@ -60,6 +60,16 @@ export interface NetworkEntry {
   at: string;
 }
 
+/** Étape de reproduction : ce que le testeur a fait avant d'ouvrir le widget (jamais une valeur saisie). */
+export interface StepEntry {
+  type: "click" | "input" | "change" | "submit" | "navigate" | "key";
+  /** Libellé court : "button « Exporter »", "input « Nom »", "/factures?page=2", "Entrée". */
+  label: string;
+  at: string;
+  /** Chemin et requête de la page au moment de l'étape, déjà nettoyés (voir redactUrl). */
+  path?: string;
+}
+
 export interface Reporter {
   name?: string;
   email?: string;
@@ -97,6 +107,8 @@ export interface SnapReport {
   reporter?: Reporter;
   console?: ConsoleEntry[];
   network?: NetworkEntry[];
+  /** Les 30 dernières étapes, de la plus ancienne à la plus récente. */
+  steps?: StepEntry[];
   metadata?: Metadata;
   createdAt: string;
 }
@@ -104,10 +116,33 @@ export interface SnapReport {
 /** Réponse du serveur après création du ticket. */
 export interface SubmitResult {
   id: string;
-  /** Identifiant lisible (ex. DAV-142). */
+  /** Identifiant lisible (ex. APP-142). */
   key?: string;
   url?: string;
 }
+
+/** Statut d'un ticket, ramené à un vocabulaire commun par le serveur. */
+export type TicketStatus = "open" | "in_progress" | "to_validate" | "done" | "closed" | "unknown";
+
+/** Ticket proche du retour en cours (« Déjà signalé ? »). */
+export interface SimilarTicket {
+  id: string;
+  key?: string;
+  url?: string;
+  title: string;
+  status: TicketStatus;
+  createdAt: string;
+}
+
+/** Ticket signalé depuis ce navigateur (« Mes retours »). */
+export interface MyTicket extends SimilarTicket {
+  type: string;
+  /** Statut tel que l'outil de tickets le nomme. */
+  statusLabel: string;
+}
+
+/** select : sélection d'une zone · page : formulaire sur toute la page · mine : « Mes retours ». */
+export type OpenMode = "select" | "page" | "mine";
 
 export type Position = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 
@@ -161,6 +196,8 @@ export interface SnapticketOptions {
   console?: boolean;
   /** Enregistre les requêtes en échec. Défaut : true. */
   network?: boolean;
+  /** Enregistre les étapes de reproduction (clics, champs modifiés, navigations ; jamais les valeurs). Défaut : true. */
+  steps?: boolean;
   /** En-têtes ajoutés à l'envoi (ex. jeton d'accès). */
   headers?: HeaderMap | (() => HeaderMap | Promise<HeaderMap>);
   /** Défaut : "same-origin". "include" pour un hub sur un autre domaine protégé par cookie. */
@@ -174,8 +211,8 @@ export interface SnapticketOptions {
 }
 
 export interface SnapticketInstance {
-  /** Ouvre la sélection (select) ou directement le formulaire sur toute la page (page). */
-  open(mode?: "select" | "page"): void;
+  /** Ouvre la sélection (select), le formulaire sur toute la page (page) ou la liste « Mes retours » (mine). */
+  open(mode?: OpenMode): void;
   close(): void;
   setUser(user: Reporter | undefined): void;
   destroy(): void;

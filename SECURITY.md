@@ -26,6 +26,11 @@ Le endpoint des rapports est public : il est joignable depuis le navigateur de n
 | IP usurpée par `X-Forwarded-For` | Par défaut, seule l'IP de la socket compte. Derrière un proxy, l'IP retenue est celle que ce proxy ajoute, jamais celle écrite par le client. |
 | Faux fichier image | Le type est lu dans les octets du fichier (PNG, JPEG, WebP), jamais dans le `Content-Type` déclaré. |
 | Données personnelles dans la capture ou le contexte | Les mots de passe, cartes bancaires, codes à usage unique et `[data-snap-mask]` sont masqués sur la capture, et leur texte n'est jamais envoyé. Les jetons sont retirés des URL et des messages console. Le testeur voit tout ce qui part, et peut retirer la capture. |
+| Lecture ou modification des tickets d'un autre testeur (« Mes retours », valider, rouvrir) | Chaque navigateur a une clé aléatoire de 256 bits. Le serveur n'en garde que l'empreinte SHA-256 et ne montre à une clé que ses propres tickets. Le serveur vérifie le statut du ticket avant de le valider ou de le rouvrir. |
+| Commentaire, validation ou réouverture qui relance un agent | Pour un auteur non vérifié, le commentaire est posté sans déclencher l'agent, et la réouverture ne relance aucune exécution. |
+| Requêtes de consultation forgées depuis un autre site | Elles exigent un `Content-Type: application/json` ou un en-tête dédié : le navigateur fait donc un préflight CORS, refusé hors des origines autorisées. Elles ont leur propre limite de débit. |
+| Commandes cachées dans le texte (commandes rapides GitLab, wiki Jira, Copilot sur GitHub) | Commandes rapides neutralisées, wiki entièrement échappé. Copilot n'est assigné que pour un auteur vérifié. |
+| Étapes de reproduction trop bavardes | Seuls le libellé ou le rôle d'un élément sont gardés, jamais une valeur saisie. Le texte des éléments masqués et les jetons des URL sont retirés. |
 | Chemins des fichiers sources en production | Le plugin de build est désactivé par défaut sur un build de production. |
 
 ## Bonnes pratiques de déploiement
@@ -35,7 +40,9 @@ Le endpoint des rapports est public : il est joignable depuis le navigateur de n
 - Garder `allowUnverifiedAgent` désactivé, sauf sur un hub fermé (VPN, réseau privé).
 - Régler `trustProxy` sur le nombre exact de proxys devant le hub, ou `ipHeader` sur l'en-tête de votre plateforme.
 - Ne jamais utiliser `"provider": "memory"` en production : le hub le refuse quand `NODE_ENV=production`.
-- Donner au compte Multica du hub le minimum de droits : un membre dédié, limité aux projets concernés.
+- Donner au compte du hub le minimum de droits : un membre dédié, limité aux projets concernés (jeton GitHub à grain fin, jeton de projet GitLab…).
+- Sur GitHub, garder `allowPublicScreenshots` désactivé pour un dépôt public : les captures seraient visibles de tous.
+- La recherche de doublons montre les titres des tickets ouverts du projet aux origines autorisées. N'autorisez que vos domaines de recette.
 
 ## Dépôt
 

@@ -205,3 +205,142 @@ describe("startRecorder", () => {
     expect(console.error).toBe(errorBefore);
   });
 });
+
+describe("startRecorder : étapes de reproduction", () => {
+  let recorder: Recorder | undefined;
+  afterEach(() => {
+    recorder?.stop();
+    recorder = undefined;
+    document.body.innerHTML = "";
+  });
+
+  const start = (extra: Partial<Parameters<typeof startRecorder>[0]> = {}) =>
+    (recorder = startRecorder({ console: false, network: false, steps: true, ignoreUrl: "/x", keyLabels: { Enter: "Entrée", Escape: "Échap" }, ...extra }));
+  const labels = () => recorder!.steps().map((step) => `${step.type} ${step.label}`);
+  const click = (el: Element) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+
+  it("note la page de départ, les clics (libellé court) et le chemin courant", () => {
+    document.body.innerHTML = `<button id="export"><svg></svg><span>Exporter</span></button><a href="/f">Factures</a>`;
+    document.querySelector("a")!.addEventListener("click", (e) => e.preventDefault());
+    const path = location.pathname;
+    start();
+    click(document.querySelector("svg")!); // l'icône dans le bouton : c'est le bouton qui compte
+    click(document.querySelector("a")!);
+    const steps = recorder!.steps();
+    expect(steps[0]).toMatchObject({ type: "navigate", label: path });
+    expect(labels().slice(1)).toEqual(["click button « Exporter »", "click a « Factures »"]);
+    expect(steps[1]!.path).toBe(path);
+    expect(steps[1]!.at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it("un champ : son libellé, jamais sa valeur ; une seule étape pour toute une saisie", () => {
+    document.body.innerHTML = `
+      <label for="nom">Nom</label><input id="nom" />
+      <input name="ville" placeholder="Ville" />
+      <select aria-label="Pays"><option>France</option><option>Belgique</option></select>
+      <label><input type="checkbox" /> Accepter les CGU</label>`;
+    start();
+    const nom = document.querySelector<HTMLInputElement>("#nom")!;
+    for (const value of ["J", "Je", "Jean Secret"]) {
+      nom.value = value;
+      nom.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    nom.dispatchEvent(new Event("change", { bubbles: true })); // perte du focus : rien de plus
+    const ville = document.querySelector<HTMLInputElement>("[name=ville]")!;
+    ville.value = "Lille";
+    ville.dispatchEvent(new Event("input", { bubbles: true }));
+    const pays = document.querySelector("select")!;
+    pays.selectedIndex = 1;
+    pays.dispatchEvent(new Event("change", { bubbles: true }));
+    // Clic sur le libellé : le navigateur coche la case (clic sur le champ, puis change). Une seule étape.
+    click(document.querySelector("label:has(input)")!);
+
+    expect(labels().slice(1)).toEqual([
+      "input input « Nom »",
+      "input input « Ville »",
+      "change select « Pays »",
+      "change checkbox « Accepter les CGU »",
+    ]);
+    const all = JSON.stringify(recorder!.steps());
+    for (const value of ["Jean", "Lille", "Belgique"]) expect(all).not.toContain(value);
+  });
+
+  it("n'écrit jamais le texte d'une zone masquée", () => {
+    document.body.innerHTML = `<div data-snap-mask><button>IBAN FR76 1234</button></div><input type="password" aria-label="Mot de passe" />`;
+    start({ mask: "[data-snap-mask],input[type=\"password\"]" });
+    click(document.querySelector("button")!);
+    const password = document.querySelector("input")!;
+    password.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(labels().slice(1)).toEqual(["click button", "input input"]);
+    expect(JSON.stringify(recorder!.steps())).not.toContain("FR76");
+  });
+
+  it("envois de formulaire, Entrée et Échap, sans les retours à la ligne", () => {
+    document.body.innerHTML = `<form aria-label="Connexion"><input name="login" /><textarea name="note"></textarea></form>`;
+    start();
+    const login = document.querySelector("input")!;
+    login.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    document.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(labels().slice(1)).toEqual(["key Entrée · input « login »", "key Échap", "submit form « Connexion »"]);
+  });
+
+  it("navigations : pushState, replaceState (si l'URL change), popstate, hashchange ; chemin masqué", () => {
+    start();
+    const before = location.href;
+    history.pushState({}, "", "/factures?page=2");
+    history.replaceState({ scroll: 10 }, "", "/factures?page=2"); // même URL : ignoré
+    history.replaceState({}, "", "/reset?token=secret");
+    location.hash = "#/onglet";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    const navigations = recorder!.steps().filter((step) => step.type === "navigate");
+    expect(navigations.map((step) => step.label).slice(1)).toEqual([
+      "/factures?page=2",
+      "/reset?token=[redacted]",
+      "/reset?token=[redacted]#/onglet",
+    ]);
+    expect(navigations[1]!.path).toBeUndefined();
+    history.replaceState({}, "", before);
+  });
+
+  it("ignore tout ce qui vient du widget", () => {
+    const host = document.createElement("snapticket-widget");
+    const root = host.attachShadow({ mode: "open" });
+    const inner = document.createElement("button");
+    inner.textContent = "Envoyer";
+    root.append(inner);
+    document.documentElement.append(host);
+    start({ exclude: host });
+    inner.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+    inner.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
+    expect(labels()).toHaveLength(1); // la page de départ seulement
+    host.remove();
+  });
+
+  it("garde les 30 dernières étapes, bornées, et restaure l'historique à l'arrêt", () => {
+    const push = history.pushState;
+    document.body.innerHTML = `<button aria-label="${"x".repeat(300)}">a</button>`;
+    start();
+    expect(history.pushState).not.toBe(push);
+    for (let i = 0; i < 40; i++) click(document.querySelector("button")!);
+    const steps = recorder!.steps();
+    expect(steps).toHaveLength(30);
+    expect(steps.every((step) => step.type === "click")).toBe(true);
+    expect(steps[0]!.label.length).toBeLessThanOrEqual(200);
+    recorder!.stop();
+    expect(history.pushState).toBe(push);
+    click(document.querySelector("button")!);
+    expect(recorder!.steps()).toHaveLength(30);
+  });
+
+  it("désactivé par défaut : aucun écouteur, aucune enveloppe", () => {
+    const push = history.pushState;
+    recorder = startRecorder({ console: false, network: false, ignoreUrl: "/x" });
+    expect(history.pushState).toBe(push);
+    document.body.innerHTML = `<button>a</button>`;
+    click(document.querySelector("button")!);
+    expect(recorder.steps()).toEqual([]);
+  });
+});

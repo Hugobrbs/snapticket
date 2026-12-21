@@ -2,79 +2,160 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 
 // Configuration du hub : un fichier JSON (SNAPTICKET_CONFIG=chemin) ou une variable (SNAPTICKET_CONFIG_JSON).
-// Les secrets restent dans l'environnement : MULTICA_TOKEN, jamais dans le fichier.
+// Les secrets restent dans l'environnement (MULTICA_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, JIRA_TOKEN,
+// LINEAR_API_KEY), jamais dans le fichier.
 
-const Route = z.object({
-  status: z.string().optional(),
-  priority: z.enum(["urgent", "high", "medium", "low", "none"]).optional(),
-  assignAgent: z.boolean().optional(),
-  runAgent: z.boolean().optional(),
-  labels: z.array(z.string()).optional(),
-});
+const RateLimit = z.union([
+  z.literal(false),
+  z.object({ max: z.number().int().positive(), windowMs: z.number().int().positive() }),
+]);
+const LabelsByType = z.record(z.string(), z.array(z.string()));
+
+// Cible d'un projet, propre à chaque outil. Objets stricts : une faute de frappe est signalée au démarrage.
+const TARGETS = {
+  multica: z.strictObject({
+    projectId: z.uuid().optional(),
+    agentId: z.uuid().optional(),
+    routing: z
+      .record(
+        z.string(),
+        z.strictObject({
+          status: z.string().optional(),
+          priority: z.enum(["urgent", "high", "medium", "low", "none"]).optional(),
+          assignAgent: z.boolean().optional(),
+          runAgent: z.boolean().optional(),
+          labels: z.array(z.string()).optional(),
+        }),
+      )
+      .optional(),
+    /** Confie aussi à l'agent les retours d'auteurs non vérifiés. Dangereux si le hub est public. */
+    allowUnverifiedAgent: z.boolean().optional(),
+    /** Statut d'une issue rouverte par le testeur. Défaut : todo. */
+    reopenStatus: z.string().optional(),
+  }),
+  github: z.strictObject({
+    owner: z.string().min(1),
+    repo: z.string().min(1),
+    labels: LabelsByType.optional(),
+    assignees: z.array(z.string()).optional(),
+    toValidateLabel: z.string().optional(),
+    allowPublicScreenshots: z.boolean().optional(),
+  }),
+  gitlab: z.strictObject({
+    projectId: z.union([z.string().min(1), z.number().int().positive()]),
+    labels: LabelsByType.optional(),
+    toValidateLabel: z.string().optional(),
+  }),
+  jira: z.strictObject({
+    projectKey: z.string().min(1),
+    issueTypes: z.record(z.string(), z.string()).optional(),
+    labels: LabelsByType.optional(),
+    priorities: z
+      .union([z.literal(false), z.strictObject({ blocking: z.string(), major: z.string(), minor: z.string() }).partial()])
+      .optional(),
+    toValidateStatus: z.string().optional(),
+    transitions: z.strictObject({ done: z.string().optional(), reopened: z.string().optional() }).optional(),
+  }),
+  linear: z.strictObject({
+    teamId: z.string().min(1),
+    projectId: z.string().optional(),
+    labelIds: LabelsByType.optional(),
+    toValidateState: z.string().optional(),
+  }),
+  memory: z.record(z.string(), z.unknown()),
+} as const;
+
+export type ProviderName = keyof typeof TARGETS;
 
 const Project = z.object({
   origins: z.array(z.string()).optional(),
-  target: z
-    .object({
-      projectId: z.uuid().optional(),
-      agentId: z.uuid().optional(),
-      routing: z.record(z.string(), Route).optional(),
-      /** Confie aussi à l'agent les retours d'auteurs non vérifiés. Dangereux si le hub est public. */
-      allowUnverifiedAgent: z.boolean().optional(),
-    })
-    .default({}),
+  /** Validée ensuite selon le fournisseur choisi. */
+  target: z.record(z.string(), z.unknown()).default({}),
 });
 
-const Config = z.object({
-  locale: z.enum(["fr", "en"]).default("en"),
-  /** multica : tickets dans Multica. memory : tickets gardés en mémoire et visibles sur /tickets (essais locaux). */
-  provider: z.enum(["multica", "memory"]).default("multica"),
-  multica: z
-    .object({
-      apiUrl: z.url(),
-      workspace: z.string().min(1),
-      webUrl: z.url().optional(),
-    })
-    .optional(),
-  /** URL publique du hub, pour les liens vers les tickets en mode memory. Défaut : http://localhost:PORT */
-  publicUrl: z.url().optional(),
-  projects: z.record(z.string(), Project).refine((p) => Object.keys(p).length > 0, "Au moins un projet"),
-  cloudflareAccess: z
-    .object({ teamDomain: z.string(), audience: z.union([z.string(), z.array(z.string())]) })
-    .optional(),
-  requireIdentity: z.boolean().default(false),
-  rateLimit: z.union([z.literal(false), z.object({ max: z.number().int().positive(), windowMs: z.number().int().positive() })]).optional(),
-  /**
-   * Proxys de confiance devant le hub (Railway, Render, nginx) : true = un, ou leur nombre.
-   * false (défaut) : IP de la socket. Ne l'activez que si le hub n'est joignable que par ce proxy.
-   */
-  trustProxy: z.union([z.boolean(), z.number().int().min(0).max(10)]).default(false),
-  /** En-tête d'IP posé par la plateforme, ex. "cf-connecting-ip" derrière Cloudflare, "fly-client-ip" sur Fly.io. */
-  ipHeader: z.string().regex(/^[a-z0-9-]+$/i).optional(),
-  /** Nombre maximal de tickets gardés en mode memory (les plus anciens sont oubliés). */
-  memoryLimit: z.number().int().positive().max(10_000).default(200),
-}).refine((c) => c.provider !== "multica" || c.multica, {
-  message: "La section multica est requise avec provider: multica",
-  path: ["multica"],
-});
+const Config = z
+  .object({
+    locale: z.enum(["fr", "en"]).default("en"),
+    /** Outil de tickets. memory : tickets gardés en mémoire et visibles sur /tickets (essais locaux). */
+    provider: z.enum(["multica", "github", "gitlab", "jira", "linear", "memory"]).default("multica"),
+    multica: z.object({ apiUrl: z.url(), workspace: z.string().min(1), webUrl: z.url().optional() }).optional(),
+    github: z.object({ apiUrl: z.url().optional() }).optional(),
+    gitlab: z.object({ apiUrl: z.url().optional() }).optional(),
+    jira: z
+      .object({
+        baseUrl: z.url(),
+        /** Jira Cloud : e-mail du compte du jeton (authentification Basic). Absent : jeton Bearer (Data Center). */
+        email: z.string().optional(),
+        deployment: z.enum(["cloud", "datacenter"]).optional(),
+        webUrl: z.url().optional(),
+      })
+      .optional(),
+    linear: z.object({ apiUrl: z.url().optional() }).optional(),
+    /** URL publique du hub, pour les liens vers les tickets en mode memory. Défaut : http://localhost:PORT */
+    publicUrl: z.url().optional(),
+    projects: z.record(z.string(), Project).refine((p) => Object.keys(p).length > 0, "Au moins un projet"),
+    cloudflareAccess: z
+      .object({ teamDomain: z.string(), audience: z.union([z.string(), z.array(z.string())]) })
+      .optional(),
+    requireIdentity: z.boolean().default(false),
+    rateLimit: RateLimit.optional(),
+    /** Requêtes de consultation (doublons, « Mes retours ») par IP et par projet. Défaut : 120 / 10 min. */
+    lookupRateLimit: RateLimit.optional(),
+    /**
+     * Proxys de confiance devant le hub (Railway, Render, nginx) : true = un, ou leur nombre.
+     * false (défaut) : IP de la socket. Ne l'activez que si le hub n'est joignable que par ce proxy.
+     */
+    trustProxy: z.union([z.boolean(), z.number().int().min(0).max(10)]).default(false),
+    /** En-tête d'IP posé par la plateforme, ex. "cf-connecting-ip" derrière Cloudflare, "fly-client-ip" sur Fly.io. */
+    ipHeader: z.string().regex(/^[a-z0-9-]+$/i).optional(),
+    /**
+     * Dossier de données (ou SNAPTICKET_DATA_DIR) : la mémoire des tickets (doublons, « Mes retours »)
+     * y est écrite et survit aux redémarrages. Absent : gardée en mémoire seulement.
+     */
+    dataDir: z.string().min(1).optional(),
+    /** Nombre maximal de tickets gardés en mode memory (les plus anciens sont oubliés). */
+    memoryLimit: z.number().int().positive().max(10_000).default(200),
+  })
+  .refine((c) => c.provider !== "multica" || c.multica, {
+    message: "La section multica est requise avec provider: multica",
+    path: ["multica"],
+  })
+  .refine((c) => c.provider !== "jira" || c.jira, {
+    message: "La section jira (baseUrl) est requise avec provider: jira",
+    path: ["jira"],
+  });
+
+/** Variable d'environnement du secret de chaque outil. */
+const SECRET_ENV: Record<Exclude<ProviderName, "memory">, string> = {
+  multica: "MULTICA_TOKEN",
+  github: "GITHUB_TOKEN",
+  gitlab: "GITLAB_TOKEN",
+  jira: "JIRA_TOKEN",
+  linear: "LINEAR_API_KEY",
+};
 
 export type HubConfig = z.infer<typeof Config> & {
   port: number;
   /** Adresse d'écoute. Défaut : 127.0.0.1 en mode memory (essais locaux), 0.0.0.0 sinon. */
   host: string;
-  /** Absent en mode memory. */
-  multicaToken?: string;
-  multicaHeaders: Record<string, string>;
+  /** Secret de l'outil de tickets, lu dans l'environnement. Absent en mode memory. */
+  token?: string;
+  /** En-têtes ajoutés aux appels à l'outil (service token Cloudflare Access devant Multica). */
+  providerHeaders: Record<string, string>;
 };
 
 /** Avertissements de configuration affichés au démarrage. */
 export function configWarnings(config: HubConfig): string[] {
   const warnings: string[] = [];
   const verified = Boolean(config.cloudflareAccess);
+  if (!config.dataDir && config.provider !== "memory") {
+    warnings.push("pas de dataDir : doublons et « Mes retours » sont oubliés à chaque redémarrage");
+  }
   for (const [name, project] of Object.entries(config.projects)) {
     if (project.origins?.includes("*")) {
       warnings.push(`${name} : origins ["*"] accepte les rapports de n'importe quel site`);
     }
+    if (config.provider !== "multica") continue;
     if (project.target.allowUnverifiedAgent) {
       warnings.push(`${name} : allowUnverifiedAgent confie à l'agent des consignes écrites par n'importe qui`);
     } else if (project.target.agentId && !verified) {
@@ -91,8 +172,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
   if (!raw) throw new Error("SNAPTICKET_CONFIG (chemin) ou SNAPTICKET_CONFIG_JSON est requis");
   const config = Config.parse(JSON.parse(raw));
 
-  const token = env.MULTICA_TOKEN;
-  if (config.provider === "multica" && !token) throw new Error("MULTICA_TOKEN est requis");
+  // Cible de chaque projet, validée selon l'outil choisi.
+  const schema = TARGETS[config.provider];
+  for (const [name, project] of Object.entries(config.projects)) {
+    const result = schema.safeParse(project.target);
+    if (!result.success) {
+      throw new Error(`projects.${name}.target (${config.provider}) : ${z.prettifyError(result.error)}`);
+    }
+    project.target = result.data as Record<string, unknown>;
+  }
+
+  let token: string | undefined;
+  if (config.provider !== "memory") {
+    const name = SECRET_ENV[config.provider];
+    token = env[name];
+    if (!token) throw new Error(`${name} est requis avec provider: ${config.provider}`);
+  }
 
   // Le mode memory garde les tickets et leurs captures sans authentification sur /tickets :
   // c'est un outil d'essai local, jamais un déploiement.
@@ -101,12 +196,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
   }
 
   // Optionnel : service token Cloudflare Access si l'API Multica est derrière Access.
-  const multicaHeaders: Record<string, string> = {};
+  const providerHeaders: Record<string, string> = {};
   if (env.MULTICA_CF_ACCESS_CLIENT_ID && env.MULTICA_CF_ACCESS_CLIENT_SECRET) {
-    multicaHeaders["CF-Access-Client-Id"] = env.MULTICA_CF_ACCESS_CLIENT_ID;
-    multicaHeaders["CF-Access-Client-Secret"] = env.MULTICA_CF_ACCESS_CLIENT_SECRET;
+    providerHeaders["CF-Access-Client-Id"] = env.MULTICA_CF_ACCESS_CLIENT_ID;
+    providerHeaders["CF-Access-Client-Secret"] = env.MULTICA_CF_ACCESS_CLIENT_SECRET;
   }
 
   const host = env.HOST ?? (config.provider === "memory" ? "127.0.0.1" : "0.0.0.0");
-  return { ...config, port: Number(env.PORT ?? 3000), host, ...(token && { multicaToken: token }), multicaHeaders };
+  const dataDir = env.SNAPTICKET_DATA_DIR ?? config.dataDir;
+  return {
+    ...config,
+    ...(dataDir && { dataDir }),
+    port: Number(env.PORT ?? 3000),
+    host,
+    ...(token && { token }),
+    providerHeaders,
+  };
 }

@@ -173,10 +173,105 @@ export function leadingText(el: Element, max: number, mask?: string): string {
     },
   });
   let text = "";
+  let block: Element | null = null;
   for (let node = walker.nextNode(); node && text.length <= max; node = walker.nextNode()) {
+    // Deux blocs distincts (« CA réalisé » puis « 322 416 € ») : un espace, comme à l'écran.
+    const container = blockOf(node);
+    if (block && container !== block) text += " ";
+    block = container;
     text += node.nodeValue ?? "";
     text = text.replace(/\s+/g, " ");
   }
   return clip(text.trim(), max);
 }
 
+const INLINE = new Set([
+  "A", "ABBR", "B", "BDI", "BDO", "CITE", "CODE", "DATA", "DFN", "EM", "I", "KBD", "LABEL", "MARK",
+  "Q", "S", "SAMP", "SMALL", "SPAN", "STRONG", "SUB", "SUP", "TIME", "U", "VAR",
+]);
+
+/** Premier ancêtre qui n'est pas une balise de texte en ligne. */
+function blockOf(node: Node): Element | null {
+  let parent = node.parentElement;
+  while (parent && INLINE.has(parent.tagName)) parent = parent.parentElement;
+  return parent;
+}
+
+
+// -----------------------------------------------------------------------------
+// Libellés courts des étapes de reproduction : jamais une valeur saisie, jamais le texte d'une zone masquée.
+// -----------------------------------------------------------------------------
+
+const STEP_TEXT = 60;
+const BUTTON_INPUTS = new Set(["button", "submit", "reset", "image"]);
+
+const squash = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
+
+/** Nom de balise lisible ; pour un champ qui n'est pas du texte, son type (checkbox, radio, date…). */
+function kindOf(el: Element): string {
+  const tag = el.tagName.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 40);
+  if (el instanceof HTMLInputElement && !["text", "search", "email", "tel", "url", "number", "password", ""].includes(el.type)) {
+    return el.type;
+  }
+  return tag;
+}
+
+/** Repli sans texte : id stable, attribut de test, ou première classe stable. */
+function fallbackName(el: Element, kind: string): string {
+  if (el.id && !looksGenerated(el.id)) return `${kind}#${el.id.slice(0, 60)}`;
+  const testId = firstAttribute(el, TEST_ID_ATTRIBUTES);
+  if (testId) return `${kind}[${testId.slice(0, 60)}]`;
+  const stable = Array.from(el.classList).find((c) => !looksGenerated(c));
+  return stable ? `${kind}.${stable.slice(0, 60)}` : kind;
+}
+
+const named = (kind: string, text: string) => `${kind} « ${clip(text, STEP_TEXT)} »`;
+
+/** Libellé court d'un élément cliqué : "button « Exporter »", "a « Factures »", sinon "div#panneau". */
+export function shortLabel(el: Element, mask?: string): string {
+  const kind = kindOf(el);
+  if (mask && isMasked(el, mask)) return kind;
+  const value = el instanceof HTMLInputElement && BUTTON_INPUTS.has(el.type) ? el.getAttribute("value") : null;
+  const text =
+    squash(el.getAttribute("aria-label")) ||
+    squash(value) ||
+    leadingText(el, STEP_TEXT, mask) ||
+    squash(el.getAttribute("title")) ||
+    squash(el.getAttribute("alt"));
+  return text ? named(kind, text) : fallbackName(el, kind);
+}
+
+/** Libellé d'un champ : son label, aria-label, placeholder ou name. Jamais sa valeur. */
+export function fieldLabel(el: Element, mask?: string): string {
+  const kind = kindOf(el);
+  if (mask && isMasked(el, mask)) return kind;
+  const text =
+    squash(el.getAttribute("aria-label")) ||
+    labelledBy(el, mask) ||
+    labelText(el, mask) ||
+    squash(el.getAttribute("placeholder")) ||
+    squash(el.getAttribute("name"));
+  return text ? named(kind, text) : fallbackName(el, kind);
+}
+
+function labelledBy(el: Element, mask?: string): string {
+  const ids = el.getAttribute("aria-labelledby");
+  if (!ids) return "";
+  const root = el.getRootNode() as Document | ShadowRoot;
+  return squash(
+    ids
+      .split(/\s+/)
+      .map((id) => {
+        const target = root.getElementById?.(id);
+        return target && !(mask && isMasked(target, mask)) ? leadingText(target, STEP_TEXT, mask) : "";
+      })
+      .join(" "),
+  );
+}
+
+function labelText(el: Element, mask?: string): string {
+  const labels = (el as HTMLInputElement).labels;
+  const label = labels?.[0] ?? el.closest("label");
+  if (!label || (mask && isMasked(label, mask))) return "";
+  return leadingText(label, STEP_TEXT, mask);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { MulticaTarget, Provider } from "@snapticket/server";
+import { memoryProvider, type MulticaTarget, type Provider } from "@snapticket/server";
 import { createHub } from "./app";
 import { configWarnings, loadConfig } from "./config";
 
@@ -43,7 +43,7 @@ describe("loadConfig", () => {
 
 describe("hub", () => {
   it("expose /health et /v1/reports, transmet la cible du projet au fournisseur", async () => {
-    const createTicket = vi.fn(async () => ({ id: "1", key: "DAV-1" }));
+    const createTicket = vi.fn(async () => ({ id: "1", key: "APP-1" }));
     const provider: Provider<MulticaTarget> = { name: "fake", createTicket };
     const hub = createHub(loadConfig(env), provider);
 
@@ -127,6 +127,84 @@ describe("avertissements de configuration", () => {
     expect(warnings).toMatch(/a : agentId configuré sans identité vérifiée/);
     expect(warnings).toMatch(/b : origins \["\*"\]/);
     expect(warnings).toMatch(/b : allowUnverifiedAgent/);
+  });
+});
+
+describe("mémoire des tickets", () => {
+  it("dataDir (ou SNAPTICKET_DATA_DIR) : les tickets survivent à un redémarrage du hub", async () => {
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "snapticket-hub-"));
+    try {
+      const env = {
+        SNAPTICKET_DATA_DIR: dir,
+        GITLAB_TOKEN: "x",
+        SNAPTICKET_CONFIG_JSON: JSON.stringify({
+          provider: "gitlab",
+          projects: { "client-a": { origins: ["https://recette.client-a.fr"], target: { projectId: 1 } } },
+        }),
+      };
+      // L'outil de tickets garde ses tickets entre deux démarrages du hub : on le simule.
+      const tool = memoryProvider({ baseUrl: "https://gitlab.test" });
+      const key = "k".repeat(43);
+      const post = (hub: ReturnType<typeof createHub>) =>
+        hub(
+          new Request("http://localhost:3000/v1/reports?project=client-a", {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: "https://recette.client-a.fr", "x-snapticket-key": key },
+            body: JSON.stringify({ ...report, project: "client-a" }),
+          }),
+        );
+      expect((await post(createHub(loadConfig(env), tool as never))).status).toBe(201);
+      await new Promise((r) => setTimeout(r, 50));
+      const restarted = createHub(loadConfig(env), tool as never);
+      const mine = await restarted(
+        new Request("http://localhost:3000/v1/reports?project=client-a&action=mine", {
+          headers: { origin: "https://recette.client-a.fr", "x-snapticket-key": key },
+        }),
+      );
+      expect(mine.status).toBe(200);
+      expect((await mine.json()).tickets).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("autres outils de tickets", () => {
+  const json = (config: object) => JSON.stringify(config);
+
+  it("GitHub : secret dans GITHUB_TOKEN, cible validée", () => {
+    const config = {
+      provider: "github",
+      projects: { app: { origins: ["https://recette.app.test"], target: { owner: "acme", repo: "app" } } },
+    };
+    expect(() => loadConfig({ SNAPTICKET_CONFIG_JSON: json(config) })).toThrow(/GITHUB_TOKEN/);
+    const loaded = loadConfig({ SNAPTICKET_CONFIG_JSON: json(config), GITHUB_TOKEN: "x" });
+    expect(loaded.projects.app!.target).toEqual({ owner: "acme", repo: "app" });
+    expect(() => createHub(loaded)).not.toThrow();
+  });
+
+  it("une faute de frappe dans la cible est signalée au démarrage", () => {
+    const config = { provider: "github", projects: { app: { target: { owner: "acme", repository: "app" } } } };
+    expect(() => loadConfig({ SNAPTICKET_CONFIG_JSON: json(config), GITHUB_TOKEN: "x" })).toThrow(/projects\.app\.target \(github\)/);
+  });
+
+  it("Jira exige baseUrl ; GitLab et Linear se créent avec leur seul secret", () => {
+    expect(() =>
+      loadConfig({ SNAPTICKET_CONFIG_JSON: json({ provider: "jira", projects: { a: { target: { projectKey: "APP" } } } }), JIRA_TOKEN: "x" }),
+    ).toThrow(/jira/);
+    const gitlabConfig = loadConfig({
+      SNAPTICKET_CONFIG_JSON: json({ provider: "gitlab", projects: { a: { target: { projectId: 42 } } } }),
+      GITLAB_TOKEN: "x",
+    });
+    expect(() => createHub(gitlabConfig)).not.toThrow();
+    const linearConfig = loadConfig({
+      SNAPTICKET_CONFIG_JSON: json({ provider: "linear", projects: { a: { target: { teamId: "t" } } } }),
+      LINEAR_API_KEY: "x",
+    });
+    expect(() => createHub(linearConfig)).not.toThrow();
   });
 });
 

@@ -59,11 +59,27 @@ export const ElementInfoSchema = z.object({
 
 const MAX_METADATA_KEYS = 50;
 
+/** Nombre d'étapes gardées : les dernières, celles qui mènent au retour. */
+const MAX_STEPS = 30;
+
+/**
+ * Étape de reproduction relevée par le widget (clic, saisie, navigation…). Jamais la valeur d'un champ :
+ * le libellé décrit l'élément (« button « Exporter » », « champ « Nom » »), le chemin est déjà masqué.
+ */
+export const StepSchema = z.object({
+  type: z.enum(["click", "input", "change", "submit", "navigate", "key"]),
+  label: line(200),
+  at: isoDate,
+  path: line(500).optional(),
+});
+
+const reportType = z.string().max(50).regex(/^[a-z0-9_-]+$/i, "Type invalide");
+
 export const ReportSchema = z.object({
   version: z.literal(1),
   id: z.uuid(),
   project: z.string().min(1).max(100).regex(/^[\w.-]+$/, "Projet invalide"),
-  type: z.string().max(50).regex(/^[a-z0-9_-]+$/i, "Type invalide"),
+  type: reportType,
   title: line(200).pipe(z.string().min(1, "Titre requis")),
   description: multiline(5000).optional(),
   severity: z.enum(["blocking", "major", "minor"]).optional(),
@@ -110,7 +126,55 @@ export const ReportSchema = z.object({
     .record(line(100), z.union([line(1000), z.number(), z.boolean(), z.null()]))
     .transform((value) => Object.fromEntries(Object.entries(value).slice(0, MAX_METADATA_KEYS)))
     .optional(),
+  steps: z
+    .array(StepSchema)
+    .max(200)
+    .transform((steps) => steps.slice(-MAX_STEPS))
+    .optional(),
   createdAt: isoDate,
 });
 
 export type Report = z.infer<typeof ReportSchema>;
+export type Step = z.infer<typeof StepSchema>;
+
+// -----------------------------------------------------------------------------
+// Corps des actions (?action=…) : mêmes règles que le rapport, bornés plus court.
+// -----------------------------------------------------------------------------
+
+/** TicketResult.id renvoyé à la création : comparé tel quel aux tickets du store, jamais interprété. */
+const ticketId = z.string().min(1).max(200);
+
+/** Texte libre non vide (un message fait d'espaces ne vaut rien). */
+const message = (max: number) => multiline(max).pipe(z.string().regex(/\S/, "Message requis"));
+
+/** « Déjà signalé ? » : ce que le widget sait avant l'envoi. */
+export const SimilarRequestSchema = z.object({
+  type: reportType,
+  title: line(200).optional(),
+  page: z.object({ url: pageUrl }),
+  selector: line(1000).optional(),
+  source: line(500).optional(),
+});
+
+/** « C'est le même » : le retour devient un commentaire sur le ticket existant. */
+export const CommentRequestSchema = z.object({
+  ticketId,
+  message: message(5000),
+  context: z
+    .object({
+      url: pageUrl.optional(),
+      env: line(50).optional(),
+      release: line(100).optional(),
+      userAgent: line(1000).optional(),
+    })
+    .optional(),
+});
+
+export const ValidateRequestSchema = z.object({ ticketId });
+
+/** « Toujours KO » : message facultatif. */
+export const ReopenRequestSchema = z.object({ ticketId, message: message(5000).optional() });
+
+export type SimilarRequest = z.infer<typeof SimilarRequestSchema>;
+export type CommentRequest = z.infer<typeof CommentRequestSchema>;
+export type ReopenRequest = z.infer<typeof ReopenRequestSchema>;

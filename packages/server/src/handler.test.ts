@@ -241,9 +241,11 @@ describe("createSnapticketHandler", () => {
     expect(provider.tickets[0]!.reporter).toEqual({ email: "vrai@acme.test", verified: true, via: "SSO" });
   });
 
-  it("n'accepte que POST et OPTIONS", async () => {
+  it("n'accepte que POST et OPTIONS, et GET pour ?action=mine seulement", async () => {
     const { handler } = setup();
     expect((await handler(new Request("https://x.test/", { method: "GET" }))).status).toBe(405);
+    expect((await handler(new Request("https://x.test/?project=demo&action=similar", { method: "GET" }))).status).toBe(405);
+    expect((await handler(new Request("https://x.test/?project=demo", { method: "PUT", body: "{}" }))).status).toBe(405);
   });
 });
 

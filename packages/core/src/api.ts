@@ -1,0 +1,215 @@
+import { clip, LIMITS } from "./limits";
+import { reportUrl } from "./submit";
+import type { MyTicket, SimilarTicket, TicketStatus } from "./types";
+
+// =============================================================================
+// Actions du widget sur l'endpoint (?project=…&action=…) et clé du testeur.
+// Les réponses du serveur sont revalidées : seul ce qui a la bonne forme est affiché.
+// =============================================================================
+
+export const KEY_HEADER = "X-Snapticket-Key";
+const KEY_STORAGE = "snapticket:key";
+/** 32 octets en base64url sans remplissage. */
+const KEY_FORMAT = /^[A-Za-z0-9_-]{43}$/;
+const ACTION_TIMEOUT_MS = 15_000;
+
+let sessionKey: string | undefined;
+
+/**
+ * Clé du testeur : 32 octets aléatoires, gardés dans le navigateur. Elle relie les tickets créés ici
+ * à « Mes retours » sans compte. Le serveur n'en garde que l'empreinte. Sans stockage (navigation
+ * privée stricte), une clé vit le temps de la page.
+ */
+export function testerKey(): string | undefined {
+  try {
+    const stored = localStorage.getItem(KEY_STORAGE);
+    if (stored && KEY_FORMAT.test(stored)) return (sessionKey = stored);
+  } catch {
+    // Stockage indisponible : clé de session.
+  }
+  sessionKey ??= generateKey();
+  if (sessionKey) {
+    try {
+      localStorage.setItem(KEY_STORAGE, sessionKey);
+    } catch {
+      // Idem.
+    }
+  }
+  return sessionKey;
+}
+
+export function generateKey(): string | undefined {
+  try {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  } catch {
+    return undefined; // pas de générateur sûr : aucune clé plutôt qu'une clé devinable
+  }
+}
+
+export type Action = "similar" | "comment" | "mine" | "validate" | "reopen";
+
+export function actionUrl(endpoint: string, project: string, action: Action): string {
+  const base = reportUrl(endpoint, project);
+  try {
+    const url = new URL(base);
+    url.searchParams.set("action", action);
+    return url.href;
+  } catch {
+    return `${base}&action=${action}`;
+  }
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+/** Le serveur ne connaît pas cette action (ancienne version, store désactivé, fournisseur sans support). */
+export function isUnsupported(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 404 || error.status === 405 || error.status === 501);
+}
+
+export interface ApiContext {
+  endpoint: string;
+  project: string;
+  /** En-têtes de l'option headers, réévalués à chaque appel (jeton frais). */
+  headers: () => Promise<HeadersInit | undefined>;
+  credentials?: RequestCredentials;
+}
+
+interface CallOptions {
+  method?: "GET" | "POST";
+  body?: unknown;
+  /** Joint la clé du testeur (X-Snapticket-Key). */
+  key?: boolean;
+  signal?: AbortSignal;
+}
+
+async function call(ctx: ApiContext, action: Action, options: CallOptions): Promise<unknown> {
+  const headers = new Headers(await ctx.headers());
+  if (options.body !== undefined) headers.set("content-type", "application/json");
+  if (options.key) {
+    const key = testerKey();
+    if (key) headers.set(KEY_HEADER, key);
+  }
+  // Délai maximal, et annulation par l'appelant (nouvelle frappe, fermeture).
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), ACTION_TIMEOUT_MS);
+  const onAbort = () => abort.abort();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  if (options.signal?.aborted) abort.abort();
+  try {
+    const res = await fetch(actionUrl(ctx.endpoint, ctx.project, action), {
+      method: options.method ?? "POST",
+      headers,
+      credentials: ctx.credentials ?? "same-origin",
+      ...(options.body !== undefined && { body: JSON.stringify(options.body) }),
+      signal: abort.signal,
+    });
+    const payload: unknown = await res.json().catch(() => null);
+    if (!res.ok) {
+      const error = (payload as { error?: unknown } | null)?.error;
+      throw new ApiError(typeof error === "string" ? error : `HTTP ${res.status}`, res.status);
+    }
+    return payload;
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+// -----------------------------------------------------------------------------
+
+export interface SimilarQuery {
+  type: string;
+  title?: string;
+  page: { url: string };
+  selector?: string;
+  source?: string;
+}
+
+/** Tickets proches du retour en cours (3 au plus). */
+export async function findSimilar(ctx: ApiContext, query: SimilarQuery, signal?: AbortSignal): Promise<SimilarTicket[]> {
+  const payload = await call(ctx, "similar", { body: query, signal });
+  return list(payload, "matches", 3, parseTicket);
+}
+
+export interface CommentBody {
+  ticketId: string;
+  message: string;
+  context?: { url?: string; env?: string; release?: string; userAgent?: string };
+}
+
+/** « C'est le même » : le retour devient un commentaire sur le ticket existant. */
+export async function addComment(ctx: ApiContext, body: CommentBody, signal?: AbortSignal): Promise<{ url?: string }> {
+  const payload = (await call(ctx, "comment", { body, key: true, signal })) as { url?: unknown } | null;
+  return safeUrl(payload?.url) ? { url: payload!.url as string } : {};
+}
+
+/** Tickets signalés avec la clé de ce navigateur (20 au plus, du plus récent). */
+export async function listMine(ctx: ApiContext, signal?: AbortSignal): Promise<MyTicket[]> {
+  const payload = await call(ctx, "mine", { method: "GET", key: true, signal });
+  return list(payload, "tickets", 20, parseMine);
+}
+
+export async function validateTicket(ctx: ApiContext, ticketId: string): Promise<void> {
+  await call(ctx, "validate", { body: { ticketId }, key: true });
+}
+
+export async function reopenTicket(ctx: ApiContext, ticketId: string, message?: string): Promise<void> {
+  const text = message?.trim();
+  await call(ctx, "reopen", { body: { ticketId, ...(text && { message: clip(text, LIMITS.message) }) }, key: true });
+}
+
+// -----------------------------------------------------------------------------
+// Revalidation des réponses
+// -----------------------------------------------------------------------------
+
+const STATUSES = new Set<TicketStatus>(["open", "in_progress", "to_validate", "done", "closed", "unknown"]);
+
+/** Seuls les liens http(s) deviennent des liens cliquables (jamais javascript: ou data:). */
+export const safeUrl = (value: unknown): value is string => typeof value === "string" && /^https?:\/\//i.test(value);
+
+const text = (value: unknown, max: number) => (typeof value === "string" ? clip(value.replace(/\s+/g, " ").trim(), max) : "");
+
+function list<T>(payload: unknown, field: string, max: number, parse: (value: unknown) => T | null): T[] {
+  const items = (payload as Record<string, unknown> | null)?.[field];
+  if (!Array.isArray(items)) throw new ApiError("Réponse inattendue", 200);
+  return items
+    .slice(0, max)
+    .map(parse)
+    .filter((item): item is T => item !== null);
+}
+
+function parseTicket(value: unknown): SimilarTicket | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  const id = typeof v.id === "string" ? v.id.slice(0, 200) : "";
+  const title = text(v.title, LIMITS.title);
+  if (!id || !title) return null;
+  const key = text(v.key, 50);
+  return {
+    id,
+    title,
+    status: STATUSES.has(v.status as TicketStatus) ? (v.status as TicketStatus) : "unknown",
+    createdAt: typeof v.createdAt === "string" ? v.createdAt.slice(0, 40) : "",
+    ...(key && { key }),
+    ...(safeUrl(v.url) && { url: v.url }),
+  };
+}
+
+function parseMine(value: unknown): MyTicket | null {
+  const ticket = parseTicket(value);
+  if (!ticket) return null;
+  const v = value as Record<string, unknown>;
+  return { ...ticket, type: text(v.type, 50), statusLabel: text(v.statusLabel, 60) };
+}

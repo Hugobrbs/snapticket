@@ -22,6 +22,10 @@ export const LIMITS = {
   metadataKeys: 50,
   metadataKey: 100,
   metadataValue: 1000,
+  steps: 30,
+  stepLabel: 200,
+  stepPath: 500,
+  message: 5000,
 } as const;
 
 /** Tronque à `max` unités UTF-16 (limite du serveur), sans couper une paire de substitution. */

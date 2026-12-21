@@ -4,5 +4,5 @@ export default defineConfig({
   entry: { index: "src/index.ts" },
   format: ["esm"],
   clean: true,
-  target: "node20",
+  target: "node22",
 });

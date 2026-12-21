@@ -1,20 +1,50 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import {
   cloudflareAccess,
   createSnapticketHandler,
+  github,
+  gitlab,
+  jira,
+  linear,
   memoryProvider,
   multica,
-  type MulticaTarget,
   type Provider,
   type StoredTicket,
 } from "@snapticket/server";
+import { fileStore } from "@snapticket/server/file-store";
 import type { HubConfig } from "./config";
 import { viewer } from "./viewer";
 
+/** Outil de tickets choisi par la configuration. Le secret vient de l'environnement (config.token). */
+function createProvider(config: HubConfig): Provider<never> {
+  const token = config.token!;
+  switch (config.provider) {
+    case "multica":
+      return multica({
+        apiUrl: config.multica!.apiUrl,
+        token,
+        workspace: config.multica!.workspace,
+        webUrl: config.multica!.webUrl,
+        headers: config.providerHeaders,
+      }) as Provider<never>;
+    case "github":
+      return github({ token, ...(config.github?.apiUrl && { apiUrl: config.github.apiUrl }) }) as Provider<never>;
+    case "gitlab":
+      return gitlab({ token, ...(config.gitlab?.apiUrl && { apiUrl: config.gitlab.apiUrl }) }) as Provider<never>;
+    case "jira":
+      return jira({ token, ...config.jira! }) as Provider<never>;
+    case "linear":
+      return linear({ apiKey: token, ...(config.linear?.apiUrl && { apiUrl: config.linear.apiUrl }) }) as Provider<never>;
+    case "memory":
+      throw new Error("memory est créé par createHub");
+  }
+}
+
 /** Application du hub en Fetch API : testable sans serveur HTTP. */
-export function createHub(config: HubConfig, provider?: Provider<MulticaTarget>) {
+export function createHub(config: HubConfig, provider?: Provider<never>) {
   let tickets: StoredTicket[] | null = null;
   if (!provider) {
     if (config.provider === "memory") {
@@ -24,24 +54,23 @@ export function createHub(config: HubConfig, provider?: Provider<MulticaTarget>)
         limit: config.memoryLimit,
       });
       tickets = memory.tickets;
-      provider = memory;
+      provider = memory as Provider<never>;
     } else {
-      provider = multica({
-        apiUrl: config.multica!.apiUrl,
-        token: config.multicaToken!,
-        workspace: config.multica!.workspace,
-        webUrl: config.multica!.webUrl,
-        headers: config.multicaHeaders,
-      });
+      provider = createProvider(config);
     }
   }
 
-  const reports = createSnapticketHandler<MulticaTarget>({
+  // Les cibles ont été validées par loadConfig selon l'outil : le handler les transmet telles quelles.
+  const reports = createSnapticketHandler<never>({
     provider,
-    projects: config.projects,
+    projects: config.projects as Record<string, { target: never; origins?: string[] }>,
     locale: config.locale,
     requireIdentity: config.requireIdentity,
     ...(config.rateLimit !== undefined && { rateLimit: config.rateLimit }),
+    ...(config.lookupRateLimit !== undefined && { lookupRateLimit: config.lookupRateLimit }),
+    // Mémoire des tickets (doublons, « Mes retours ») : fichier si un dossier de données est configuré.
+    // Pas en mode memory : ses tickets disparaissent au redémarrage, leur mémoire doit disparaître avec eux.
+    ...(config.dataDir && config.provider !== "memory" && { store: fileStore(join(config.dataDir, "tickets.jsonl")) }),
     // L'adaptateur Node pose l'IP (socket, saut du proxy de confiance ou ipHeader) : c'est elle qui compte.
     ...(config.cloudflareAccess && { identify: cloudflareAccess(config.cloudflareAccess) }),
   });

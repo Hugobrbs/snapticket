@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { cssSelector, describeElement } from "./element";
+import { cssSelector, describeElement, fieldLabel, shortLabel } from "./element";
 import { buildMask } from "./mask";
 
 beforeEach(() => {
@@ -63,11 +63,47 @@ describe("describeElement", () => {
     expect(describeElement(document.querySelector("#note")!, mask).text).toBeUndefined();
   });
 
+  it("sépare le texte de blocs distincts, pas celui d'une balise en ligne", () => {
+    document.body.innerHTML = `
+      <div id="kpi"><p>CA réalisé</p><div><span>322 416 €</span><div class="badge">+141,8 %</div></div><p>vs l'an <b>der</b>nier</p></div>`;
+    expect(describeElement(document.querySelector("#kpi")!).text).toBe("CA réalisé 322 416 € +141,8 % vs l'an dernier");
+  });
+
   it("borne les champs aux limites du serveur", () => {
     document.body.innerHTML = `<div data-testid="${"t".repeat(300)}" role="${"r".repeat(150)}" aria-label="${"a".repeat(400)}"></div>`;
     const info = describeElement(document.querySelector("div")!);
     expect(info.testId).toHaveLength(200);
     expect(info.role).toHaveLength(100);
     expect(info.ariaLabel).toHaveLength(300);
+  });
+});
+
+describe("libellés des étapes", () => {
+  it("shortLabel : texte, aria-label ou valeur d'un bouton, sinon id ou attribut de test", () => {
+    document.body.innerHTML = `
+      <button aria-label="Fermer"><svg></svg></button>
+      <input type="submit" value="Valider" />
+      <div id="panneau"></div>
+      <div data-testid="carte"></div>
+      <span class="css-1x2y3z"></span>`;
+    const [close, submit, panel, card, span] = Array.from(document.querySelectorAll("button, input, div, span"));
+    expect(shortLabel(close!)).toBe("button « Fermer »");
+    expect(shortLabel(submit!)).toBe("submit « Valider »");
+    expect(shortLabel(panel!)).toBe("div#panneau");
+    expect(shortLabel(card!)).toBe("div[carte]");
+    expect(shortLabel(span!)).toBe("span");
+  });
+
+  it("fieldLabel : label, aria-labelledby, placeholder ou name ; jamais la valeur ni une zone masquée", () => {
+    document.body.innerHTML = `
+      <span id="lbl">Montant HT</span><input id="a" aria-labelledby="lbl" value="1234" />
+      <input id="b" placeholder="Rechercher" value="secret" />
+      <input id="c" name="code_postal" />
+      <label class="iban">IBAN <input id="d" /></label>`;
+    const mask = buildMask([".iban"]);
+    expect(fieldLabel(document.querySelector("#a")!, mask)).toBe("input « Montant HT »");
+    expect(fieldLabel(document.querySelector("#b")!, mask)).toBe("input « Rechercher »");
+    expect(fieldLabel(document.querySelector("#c")!, mask)).toBe("input « code_postal »");
+    expect(fieldLabel(document.querySelector("#d")!, mask)).toBe("input");
   });
 });

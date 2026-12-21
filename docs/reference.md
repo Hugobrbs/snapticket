@@ -4,7 +4,9 @@
 - [Frameworks](#frameworks) : React, Vue, Angular, Svelte, Solid, Astro, sans framework
 - [Hub](#hub) : configuration, variables d'environnement, proxy
 - [Route serveur sans hub](#route-serveur-sans-hub) : Next.js, Hono, Express, relais
+- [Côté testeur](#côté-testeur) : étapes, annotations, doublons, « Mes retours », hors ligne
 - [Multica](#multica) : routage, agent, labels
+- [Outils de tickets](#outils-de-tickets) : GitHub, GitLab, Jira, Linear
 - [Fichier source dans les tickets](#fichier-source-dans-les-tickets)
 - [Données sensibles](#données-sensibles)
 
@@ -25,7 +27,7 @@
 | `accentColor`, `cssVars` | | Couleur principale, et variables CSS `--st-*` pour reprendre la charte (voir plus bas). |
 | `launcher` | `true` | `false` pour ouvrir le widget depuis votre propre bouton, avec `open()`. |
 | `hotkey` | `"alt+shift+s"` | `mod` = Cmd sur macOS, Ctrl ailleurs. `false` pour désactiver. |
-| `screenshot`, `console`, `network` | `true` | Capture, erreurs console et requêtes en échec. |
+| `screenshot`, `console`, `network`, `steps` | `true` | Capture, erreurs console, requêtes en échec et étapes de reproduction. |
 | `mask` | | Sélecteurs masqués sur la capture, en plus des champs sensibles (voir [Données sensibles](#données-sensibles)). |
 | `headers`, `credentials` | | En-têtes ajoutés à l'envoi (objet ou fonction asynchrone). `credentials: "include"` pour un hub protégé par cookie. |
 | `metadata` | | Fonction qui renvoie des données libres : compte, tenant, feature flags… |
@@ -36,7 +38,7 @@
 
 Le contrôleur renvoyé par `createSnapticket(options)` expose :
 - `update(options)` : recrée le widget seulement si une option structurelle change ;
-- `open("select" | "page")` et `close()` ;
+- `open("select" | "page" | "mine")` et `close()` (`"mine"` ouvre « Mes retours ») ;
 - `setUser(user)` ;
 - `destroy()`.
 
@@ -107,10 +109,12 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 
 | Clé | Défaut | Rôle |
 |---|---|---|
-| `provider` | `"multica"` | `"memory"` pour des essais locaux : tickets sur `/tickets`, écoute sur `127.0.0.1`, refusé si `NODE_ENV=production`. |
-| `multica` | | `{ apiUrl, workspace, webUrl? }` |
+| `provider` | `"multica"` | `"github"`, `"gitlab"`, `"jira"`, `"linear"`, ou `"memory"` pour des essais locaux : tickets sur `/tickets`, écoute sur `127.0.0.1`, refusé si `NODE_ENV=production`. |
+| `multica`, `github`, `gitlab`, `jira`, `linear` | | Section de l'outil choisi (voir [Outils de tickets](#outils-de-tickets)). |
 | `projects.<clé>.origins` | | Origines autorisées : `https://recette.app.fr`, `https://*.preview.app.fr`. `"*"` accepte n'importe quel site, sans cookies, et refuse l'identité vérifiée. |
-| `projects.<clé>.target` | | `{ projectId, agentId, routing, allowUnverifiedAgent }` (voir [Multica](#multica)). |
+| `projects.<clé>.target` | | Cible dans l'outil : projet Multica, dépôt GitHub… Une clé inconnue est refusée au démarrage. |
+| `dataDir` | | Dossier où le hub écrit la mémoire des tickets (`tickets.jsonl`). Sans lui, doublons et « Mes retours » repartent de zéro à chaque redémarrage. L'image Docker utilise `/data`. Ignoré en mode memory. |
+| `lookupRateLimit` | 120 / 10 min | Recherche de doublons et « Mes retours », par IP et par projet. |
 | `locale` | `"en"` | Langue des tickets. |
 | `cloudflareAccess` | | `{ teamDomain, audience }` : auteur vérifié par le JWT Cloudflare Access. |
 | `requireIdentity` | `false` | Refuse les retours sans auteur vérifié. |
@@ -121,7 +125,8 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 
 | Variable | Rôle |
 |---|---|
-| `MULTICA_TOKEN` | Jeton personnel du compte qui crée les tickets. |
+| `MULTICA_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `JIRA_TOKEN`, `LINEAR_API_KEY` | Secret de l'outil choisi, du compte qui crée les tickets. |
+| `SNAPTICKET_DATA_DIR` | Remplace `dataDir`. |
 | `MULTICA_CF_ACCESS_CLIENT_ID` / `_SECRET` | Service token, si l'API Multica est derrière Cloudflare Access. |
 | `PORT`, `HOST` | `3000`. `HOST` vaut `0.0.0.0`, ou `127.0.0.1` en mode memory. |
 
@@ -151,7 +156,7 @@ const handler = createSnapticketHandler({
   clientIp: ipFromHeader("x-real-ip"), // Vercel ; cf-connecting-ip sur Cloudflare
 });
 
-export { handler as POST };
+export { handler as GET, handler as POST }; // GET : « Mes retours »
 ```
 
 - **Hono, Bun, Deno, Workers** : `app.all("/api/snapticket", (c) => handler(c.req.raw))`.
@@ -161,12 +166,50 @@ Options du handler :
 - `maxBodyBytes` : 6 Mo ;
 - `maxScreenshotBytes` : 5 Mo ;
 - `maxConcurrent` : 16 ;
-- `rateLimit`, `clientIp`, `requireIdentity` ;
+- `rateLimit`, `lookupRateLimit`, `clientIp`, `requireIdentity` ;
+- `store` : mémoire des tickets. Par défaut `memoryStore()`, ou `fileStore(chemin)` importé depuis `@snapticket/server/file-store` (Node). `false` désactive doublons et « Mes retours » ;
 - `onError`.
 
 Le projet, l'origine et le débit sont contrôlés avant la lecture du corps de la requête.
 
 **Relais** : quand le hub est sur un réseau privé, une route de l'app transmet avec `createRelay({ target, headers, forwardHeaders })`. Les secrets restent côté serveur.
+
+## Côté testeur
+
+**Étapes de reproduction.** Le widget garde les 30 dernières actions :
+- clics (avec l'élément cliqué) ;
+- champs modifiés (leur libellé, jamais leur valeur) ;
+- envois de formulaire ;
+- navigations, avec les jetons retirés des URL ;
+- touches Entrée et Échap.
+
+Le texte d'un élément masqué n'est jamais repris. Le ticket les liste dans « Étapes avant le retour ». Le testeur peut les retirer avec les autres infos techniques.
+
+**Annotations.** « Annoter », sous l'aperçu, ouvre un éditeur plein écran : flèche, cadre, texte, flou, annuler, couleur. Les annotations sont fusionnées dans l'image envoyée.
+
+**Doublons.** À l'ouverture du formulaire et pendant la saisie du titre, le serveur cherche les tickets ouverts du projet proches de celui en cours. Il compare la même page, le même élément ou fichier source, et des mots du titre en commun. Le testeur peut alors choisir « C'est le même » : son message est ajouté en commentaire au ticket existant.
+
+**Mes retours.** Le widget génère une clé aléatoire, gardée dans le navigateur. Le serveur n'en conserve que l'empreinte (SHA-256), et elle seule permet de consulter ses tickets.
+
+« Mes retours » (barre de sélection, ou `open("mine")`) affiche le statut de chaque ticket. Un point sur le bouton signale un ticket à revalider. Pour ceux-là, le testeur choisit :
+- « Valider » : le ticket passe en terminé ;
+- « Toujours KO » : le ticket repart à faire, avec son message en commentaire.
+
+Avec une identité vérifiée, ses tickets le suivent d'un navigateur à l'autre.
+
+| Statut Snapticket | Multica | GitHub / GitLab | Jira | Linear |
+|---|---|---|---|---|
+| à faire | backlog, todo | ouvert | catégorie « À faire » | backlog, unstarted |
+| en cours | in_progress, blocked | — | catégorie « En cours » | started |
+| à revalider | in_review | label `to-validate` | statut `toValidateStatus` | état `toValidateState` |
+| terminé | done | fermé (terminé) | catégorie « Terminé » | completed |
+
+**Hors ligne.** Si le serveur est injoignable (réseau, 429, 502, 503, 504), le retour et sa capture sont gardés dans le navigateur (IndexedDB) :
+- ils sont renvoyés au prochain chargement, au retour du réseau, puis toutes les minutes ;
+- 20 retours et 7 jours au plus ;
+- aucun doublon possible, grâce à l'identifiant du rapport.
+
+Les commentaires, validations et réouvertures d'un testeur non vérifié ne déclenchent jamais d'agent.
 
 ## Multica
 
@@ -183,7 +226,33 @@ Chaque ligne se modifie par projet : `target.routing.bug = { status, priority, a
 
 Les labels `bug`, `improvement`, `idea` et `question` sont retrouvés par leur nom, s'ils existent dans Multica. La capture est jointe à l'issue. Si le dépôt échoue, le ticket part quand même, avec une note.
 
+« Toujours KO » remet l'issue en `todo` (`target.reopenStatus` pour changer). Si l'auteur n'est pas vérifié, l'agent n'est pas relancé (`suppress_run`), et le commentaire ne le déclenche pas (`suppress_agent_ids`).
+
 > Les versions de Multica antérieures à 0.7 ignorent `suppress_run`, `attachment_ids` et `label_ids`. L'agent y démarre dès qu'il est assigné.
+
+## Outils de tickets
+
+| `provider` | Section | Secret | `target` de chaque projet |
+|---|---|---|---|
+| `multica` | `{ apiUrl, workspace, webUrl? }` | `MULTICA_TOKEN` | `{ projectId?, agentId?, routing?, allowUnverifiedAgent?, reopenStatus? }` |
+| `github` | `{ apiUrl? }` (GitHub Enterprise) | `GITHUB_TOKEN` | `{ owner, repo, labels?, assignees?, toValidateLabel?, allowPublicScreenshots? }` |
+| `gitlab` | `{ apiUrl? }` (`https://gitlab.com/api/v4`) | `GITLAB_TOKEN` | `{ projectId, labels?, toValidateLabel? }` |
+| `jira` | `{ baseUrl, email?, deployment?, webUrl? }` | `JIRA_TOKEN` | `{ projectKey, issueTypes?, labels?, priorities?, toValidateStatus?, transitions? }` |
+| `linear` | `{ apiUrl? }` | `LINEAR_API_KEY` | `{ teamId, projectId?, labelIds?, toValidateState? }` |
+
+`labels` (ou `labelIds` pour Linear) associe un type de retour à des labels : `{ "bug": ["bug", "recette"] }`.
+
+- **GitHub** : jeton à grain fin avec les droits Issues et Contents en écriture.
+  - Les captures sont déposées sur une branche `snapticket-assets` du dépôt. Sur un dépôt public, elles ne le sont pas sans `allowPublicScreenshots: true` : la page de recette serait visible de tous.
+  - Copilot n'est assigné que pour un auteur vérifié, car l'assigner lance un agent.
+- **GitLab** : jeton de projet ou personnel, avec le scope `api`.
+  - La capture est un upload du projet.
+  - Les commandes rapides (`/close`, `/assign`…) sont neutralisées dans tout le texte envoyé.
+- **Jira** :
+  - **Cloud** : jeton d'API plus `email`, description en ADF, capture en pièce jointe.
+  - **Data Center** : jeton personnel (Bearer), description en wiki markup, entièrement échappée.
+  - Valider et rouvrir passe par les transitions du workflow : la première qui mène à la bonne catégorie, ou celle nommée dans `transitions`.
+- **Linear** : clé d'API personnelle. La capture est déposée chez Linear (`fileUpload`).
 
 ## Fichier source dans les tickets
 
@@ -228,3 +297,5 @@ Par défaut, la transformation est désactivée sur un build de production : les
 
 - La capture est un rendu du DOM. Les iframes d'un autre domaine, les canvas « tainted » et certaines vidéos apparaissent vides.
 - L'idempotence et la limite de débit sont en mémoire. Avec plusieurs instances du hub derrière un répartiteur, un renvoi peut créer un doublon.
+- `fileStore` suppose un seul processus qui écrit le fichier : une instance de hub par dossier de données.
+- Les doublons ne sont cherchés que parmi les tickets créés par Snapticket.

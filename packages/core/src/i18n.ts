@@ -1,4 +1,7 @@
-import type { Locale, Severity } from "./types";
+import type { Locale, Severity, TicketStatus } from "./types";
+
+export type AnnotationTool = "arrow" | "rect" | "text" | "blur";
+export type AnnotationColor = "red" | "yellow" | "blue" | "black";
 
 export interface Messages {
   launcher: string;
@@ -33,6 +36,47 @@ export interface Messages {
   viewTicket: string;
   error: string;
   titleRequired: string;
+  /** Noms des touches enregistrées dans les étapes. */
+  keys: { Enter: string; Escape: string };
+  // Annotations
+  annotate: string;
+  annotateTitle: string;
+  annotateCanvas: string;
+  tools: Record<AnnotationTool, string>;
+  colors: Record<AnnotationColor, string>;
+  color: string;
+  undo: string;
+  done: string;
+  textPlaceholder: string;
+  annotateError: string;
+  // File hors ligne
+  queued: string;
+  // Doublons
+  similarTitle: string;
+  similarHint: string;
+  similarFound: (count: number) => string;
+  sameIssue: string;
+  duplicateDefault: string;
+  commented: (key?: string) => string;
+  commentError: string;
+  // Mes retours
+  mine: string;
+  mineSubtitle: string;
+  mineEmpty: string;
+  mineError: string;
+  mineUnavailable: string;
+  retry: string;
+  loading: string;
+  newFeedback: string;
+  statuses: Record<TicketStatus, string>;
+  validate: string;
+  stillBroken: string;
+  reopenLabel: string;
+  reopenPlaceholder: string;
+  validated: string;
+  reopened: string;
+  actionError: string;
+  toValidate: (count: number) => string;
 }
 
 const fr: Messages = {
@@ -59,7 +103,7 @@ const fr: Messages = {
   areaLabel: (w, h) => `Zone ${w}×${h}`,
   elementLabel: "Élément",
   pageLabel: "Page entière",
-  technical: "Joindre les erreurs console et les requêtes en échec",
+  technical: "Joindre les étapes, les erreurs console et les requêtes en échec",
   reporterName: "Votre nom",
   reporterEmail: "Votre e-mail",
   send: "Envoyer",
@@ -68,6 +112,49 @@ const fr: Messages = {
   viewTicket: "Voir",
   error: "L'envoi a échoué. Vos saisies sont conservées, réessayez.",
   titleRequired: "Le titre est obligatoire.",
+  keys: { Enter: "Entrée", Escape: "Échap" },
+  annotate: "Annoter",
+  annotateTitle: "Annoter la capture",
+  annotateCanvas: "Capture à annoter : dessinez directement dessus",
+  tools: { arrow: "Flèche", rect: "Rectangle", text: "Texte", blur: "Flou" },
+  colors: { red: "Rouge", yellow: "Jaune", blue: "Bleu", black: "Noir" },
+  color: "Couleur",
+  undo: "Annuler la dernière annotation",
+  done: "Terminer",
+  textPlaceholder: "Votre texte",
+  annotateError: "L'éditeur d'annotations n'a pas pu s'ouvrir.",
+  queued: "Envoyé dès que possible",
+  similarTitle: "Déjà signalé ?",
+  similarHint: "Ces tickets ressemblent au vôtre.",
+  similarFound: (count) => (count > 1 ? `${count} tickets similaires déjà signalés` : "Un ticket similaire déjà signalé"),
+  sameIssue: "C'est le même",
+  duplicateDefault: "Constaté à nouveau.",
+  commented: (key) => (key ? `Ajouté au ticket ${key}` : "Ajouté au ticket existant"),
+  commentError: "L'ajout au ticket a échoué. Réessayez, ou envoyez un nouveau ticket.",
+  mine: "Mes retours",
+  mineSubtitle: "Signalés depuis ce navigateur",
+  mineEmpty: "Aucun retour pour l'instant.",
+  mineError: "Impossible de charger vos retours.",
+  mineUnavailable: "Le suivi des retours n'est pas activé sur ce serveur.",
+  retry: "Réessayer",
+  loading: "Chargement…",
+  newFeedback: "Nouveau retour",
+  statuses: {
+    open: "À faire",
+    in_progress: "En cours",
+    to_validate: "À valider",
+    done: "Terminé",
+    closed: "Fermé",
+    unknown: "Inconnu",
+  },
+  validate: "Valider",
+  stillBroken: "Toujours KO",
+  reopenLabel: "Ce qui ne va toujours pas (facultatif)",
+  reopenPlaceholder: "Ex. : le bouton ne fait toujours rien sur Firefox",
+  validated: "Merci ! Ticket validé.",
+  reopened: "Ticket renvoyé en correction.",
+  actionError: "L'action a échoué, réessayez.",
+  toValidate: (count) => (count > 1 ? `${count} retours à valider` : "1 retour à valider"),
 };
 
 const en: Messages = {
@@ -94,7 +181,7 @@ const en: Messages = {
   areaLabel: (w, h) => `Area ${w}×${h}`,
   elementLabel: "Element",
   pageLabel: "Whole page",
-  technical: "Attach console errors and failed requests",
+  technical: "Attach steps, console errors and failed requests",
   reporterName: "Your name",
   reporterEmail: "Your email",
   send: "Send",
@@ -103,6 +190,49 @@ const en: Messages = {
   viewTicket: "Open",
   error: "Sending failed. Your input is kept, please retry.",
   titleRequired: "Title is required.",
+  keys: { Enter: "Enter", Escape: "Escape" },
+  annotate: "Annotate",
+  annotateTitle: "Annotate screenshot",
+  annotateCanvas: "Screenshot to annotate: draw directly on it",
+  tools: { arrow: "Arrow", rect: "Rectangle", text: "Text", blur: "Blur" },
+  colors: { red: "Red", yellow: "Yellow", blue: "Blue", black: "Black" },
+  color: "Colour",
+  undo: "Undo last annotation",
+  done: "Done",
+  textPlaceholder: "Your text",
+  annotateError: "The annotation editor could not be opened.",
+  queued: "Will be sent as soon as possible",
+  similarTitle: "Already reported?",
+  similarHint: "These tickets look like yours.",
+  similarFound: (count) => (count > 1 ? `${count} similar tickets already reported` : "One similar ticket already reported"),
+  sameIssue: "Same issue",
+  duplicateDefault: "Seen again.",
+  commented: (key) => (key ? `Added to ticket ${key}` : "Added to the existing ticket"),
+  commentError: "Couldn't add to the ticket. Retry, or send a new ticket.",
+  mine: "My feedback",
+  mineSubtitle: "Reported from this browser",
+  mineEmpty: "No feedback yet.",
+  mineError: "Couldn't load your feedback.",
+  mineUnavailable: "Feedback tracking isn't enabled on this server.",
+  retry: "Retry",
+  loading: "Loading…",
+  newFeedback: "New feedback",
+  statuses: {
+    open: "To do",
+    in_progress: "In progress",
+    to_validate: "To validate",
+    done: "Done",
+    closed: "Closed",
+    unknown: "Unknown",
+  },
+  validate: "Validate",
+  stillBroken: "Still broken",
+  reopenLabel: "What's still wrong (optional)",
+  reopenPlaceholder: "E.g. the button still does nothing on Firefox",
+  validated: "Thanks! Ticket validated.",
+  reopened: "Ticket sent back for a fix.",
+  actionError: "The action failed, please retry.",
+  toValidate: (count) => (count > 1 ? `${count} items to validate` : "1 item to validate"),
 };
 
 const catalogs: Record<Locale, Messages> = { fr, en };

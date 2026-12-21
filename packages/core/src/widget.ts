@@ -1,23 +1,44 @@
+import type { AnnotateSession } from "./annotate";
+import {
+  addComment,
+  findSimilar,
+  isUnsupported,
+  KEY_HEADER,
+  listMine,
+  reopenTicket,
+  safeUrl,
+  testerKey,
+  validateTicket,
+  type Action,
+  type ApiContext,
+  type SimilarQuery,
+} from "./api";
 import { captureViewport, preloadCapture, type Screenshot } from "./capture";
 import { collectEnvironment, redactUrl, startRecorder, type Recorder } from "./context";
-import { h, icon, ICONS } from "./dom";
+import { applyStyles, h, icon, ICONS, leave, pageNonce, trapFocus } from "./dom";
 import { describeElement, hoverLabel } from "./element";
 import { messages, resolveLocale, type Messages } from "./i18n";
 import { cleanMetadata, clip, LIMITS } from "./limits";
 import { buildMask } from "./mask";
+import { isRetryable, startOutbox, type OutboxRunner } from "./outbox";
 import { styles } from "./styles";
 import { SubmitError, sendReport, uuid } from "./submit";
+import { busy, similarBox, type SimilarBox } from "./tickets";
 import type {
   ElementInfo,
   Environment,
   FeedbackType,
+  HeaderMap,
+  Locale,
+  MyTicket,
+  OpenMode,
   Rect,
   Reporter,
   Selection,
   Severity,
+  SimilarTicket,
   SnapReport,
   SnapticketOptions,
-  SubmitResult,
 } from "./types";
 
 export const DEFAULT_TYPES: FeedbackType[] = [
@@ -33,6 +54,10 @@ const CLICK_TOLERANCE = 5;
 const MIN_AREA = 8;
 const TOAST_MS = 8000;
 const SEND_TIMEOUT_MS = 60_000;
+/** Anti-rebond de la recherche de doublons pendant la saisie du titre. */
+const SIMILAR_DEBOUNCE_MS = 600;
+/** Premier coup d'œil à « Mes retours » après l'init, pour le point du lanceur. */
+const MINE_CHECK_DELAY_MS = 3000;
 
 // Événements arrêtés à l'hôte du widget : les modales de la page (Radix, MUI, Headless UI...) ne doivent
 // ni se fermer sur un clic « à l'extérieur », ni reprendre le focus, ni bloquer le défilement du formulaire.
@@ -55,7 +80,7 @@ const HOST_EVENTS = [
 // Touches qui font défiler la page : bloquées pendant la capture, pour que les masques restent en place.
 const SCROLL_KEYS = new Set([" ", "PageDown", "PageUp", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"]);
 
-type State = "idle" | "selecting" | "capturing" | "editing" | "sending";
+type State = "idle" | "selecting" | "capturing" | "editing" | "sending" | "mine";
 
 interface Draft {
   /** Réutilisé à chaque nouvel essai : le serveur ne crée pas de doublon. */
@@ -79,6 +104,9 @@ interface DialogRefs {
   sendButton: HTMLButtonElement;
   error: HTMLElement;
   title: HTMLInputElement;
+  similar: SimilarBox;
+  /** Redessine l'aperçu (après annotation). */
+  refreshPreview: () => void;
 }
 
 export class Widget {
@@ -89,8 +117,14 @@ export class Widget {
   private readonly recorder: Recorder;
   private readonly matchesHotkey: ((e: KeyboardEvent) => boolean) | null;
   private readonly launcher: HTMLButtonElement | null = null;
+  private readonly launcherDot: HTMLElement;
   /** Sélecteur des zones sensibles : masquées sur la capture, texte jamais envoyé. */
   private readonly mask: string;
+  private readonly locale: Locale;
+  /** Nonce CSP pour les feuilles de style en balise <style> (navigateurs sans adoptedStyleSheets). */
+  private readonly nonce: string | undefined;
+  private readonly api: ApiContext;
+  private readonly outbox: OutboxRunner;
 
   private state: State = "idle";
   private user: Reporter | undefined;
@@ -106,9 +140,24 @@ export class Widget {
   private sendAbort: AbortController | null = null;
   private destroyed = false;
   private readonly idleListeners = new Set<() => void>();
+  /** Actions que l'endpoint ne connaît pas (404/501) : on ne les redemande plus. */
+  private readonly unsupported = new Set<Action>();
+  private similarTimer: ReturnType<typeof setTimeout> | undefined;
+  private similarAbort: AbortController | null = null;
+  private mineTimer: ReturnType<typeof setTimeout> | undefined;
+  private badgeLoading = false;
+  /** Tickets à valider, d'après le dernier « Mes retours ». */
+  private toValidate = 0;
+  /** Bouton « Mes retours » de la barre de sélection, mis à jour quand le compteur arrive. */
+  private mineButton: HTMLElement | null = null;
+  private panel: HTMLElement | null = null;
+  /** Éditeur d'annotations ouvert (ou en cours de chargement). */
+  private annotating = false;
+  private annotator: AnnotateSession | null = null;
 
   constructor(private readonly options: SnapticketOptions) {
-    this.t = messages(resolveLocale(options.locale));
+    this.locale = resolveLocale(options.locale);
+    this.t = messages(this.locale);
     this.types = options.types?.length ? options.types : DEFAULT_TYPES;
     this.user = options.user;
     this.mask = buildMask(options.mask);
@@ -125,9 +174,12 @@ export class Widget {
     if (options.offset?.x !== undefined) this.host.style.setProperty("--st-x", `${options.offset.x}px`);
     if (options.offset?.y !== undefined) this.host.style.setProperty("--st-y", `${options.offset.y}px`);
     this.root = this.host.attachShadow({ mode: "open" });
-    applyStyles(this.root, options.nonce ?? pageNonce());
+    this.nonce = options.nonce ?? pageNonce();
+    applyStyles(this.root, styles, this.nonce);
     for (const type of HOST_EVENTS) this.host.addEventListener(type, stopPropagation, { passive: true });
 
+    // Point « à valider » : posé sur le lanceur quand un ticket attend l'avis du testeur.
+    this.launcherDot = h("span", { class: "launcher-dot", hidden: true, "aria-hidden": "true" });
     if (options.launcher !== false) {
       this.launcher = h(
         "button",
@@ -139,9 +191,17 @@ export class Widget {
         },
         icon(ICONS.report),
         h("span", {}, this.t.launcher),
+        this.launcherDot,
       );
       this.root.append(this.launcher);
     }
+
+    this.api = {
+      endpoint: options.endpoint,
+      project: options.project,
+      credentials: options.credentials,
+      headers: () => this.userHeaders(),
+    };
 
     // Sous <html> et non <body> : les routeurs qui remplacent le body (Turbo, Astro, htmx) ne l'emportent pas,
     // et les modales qui masquent les enfants du body (aria-hidden) ne le cachent pas.
@@ -152,13 +212,32 @@ export class Widget {
       this.recorder = startRecorder({
         console: options.console !== false,
         network: options.network !== false,
+        steps: options.steps !== false,
         ignoreUrl: options.endpoint,
+        exclude: this.host,
+        mask: this.mask,
+        keyLabels: this.t.keys,
       });
     } catch (error) {
       window.removeEventListener("keydown", this.onWindowKeydown, true);
       this.host.remove();
       throw error;
     }
+
+    // Rapports restés en file (réseau coupé, serveur saturé) : renvoyés au démarrage, au retour du réseau, puis
+    // toutes les 60 s.
+    this.outbox = startOutbox({
+      endpoint: options.endpoint,
+      project: options.project,
+      send: (report, screenshot) => this.sendQueued(report, screenshot),
+      onSent: (result, report) => {
+        if (this.destroyed) return;
+        if (!this.isBusy()) this.showToast(this.t.sent(result.key), { url: result.url });
+        this.options.onSubmitted?.(result, report);
+      },
+      onFailed: (error) => this.options.onError?.(error),
+    });
+    if (this.launcher) this.mineTimer = setTimeout(() => void this.refreshBadge(), MINE_CHECK_DELAY_MS);
   }
 
   private get position() {
@@ -169,13 +248,18 @@ export class Widget {
   // API publique
   // ---------------------------------------------------------------------------
 
-  open(mode: "select" | "page" = "select") {
+  open(mode: OpenMode = "select") {
     if (this.destroyed || this.state !== "idle") return;
     if (!this.host.isConnected) document.documentElement.append(this.host);
-    // Le moteur de capture se charge pendant que le testeur choisit sa zone.
-    if (this.options.screenshot !== false) void preloadCapture();
     const active = document.activeElement;
     this.returnFocus = active instanceof HTMLElement ? active : null;
+    if (mode === "mine") {
+      void this.showMine();
+      return;
+    }
+    // Le moteur de capture se charge pendant que le testeur choisit sa zone.
+    if (this.options.screenshot !== false) void preloadCapture();
+    void this.refreshBadge();
     if (mode === "page") void this.selectPage();
     else this.startSelection();
   }
@@ -184,10 +268,15 @@ export class Widget {
     this.generation++;
     this.sendAbort?.abort();
     this.sendAbort = null;
+    this.stopSimilar();
+    this.annotator?.cancel();
+    this.annotator = null;
     this.cleanupSelection?.();
     this.cleanupSelection = null;
     this.removeCaptureUi();
     this.removeDialog(true);
+    if (this.panel) leave(this.panel, true);
+    this.panel = null;
     releaseScreenshot(this.draft?.screenshot);
     this.draft = null;
     this.state = "idle";
@@ -217,8 +306,10 @@ export class Widget {
     this.idleListeners.clear();
     this.close();
     clearTimeout(this.toastTimer);
+    clearTimeout(this.mineTimer);
     window.removeEventListener("keydown", this.onWindowKeydown, true);
     this.recorder.stop();
+    this.outbox.stop();
     this.host.remove();
   }
 
@@ -234,12 +325,32 @@ export class Widget {
     const overlay = h("div", { class: "overlay", "data-testid": "snapticket-overlay" });
     const label = h("span", { class: "box-label" });
     const box = h("div", { class: "box", hidden: true }, label);
+    const mine =
+      !this.unsupported.has("mine") &&
+      h(
+        "button",
+        {
+          class: "btn small ghost",
+          type: "button",
+          onclick: () => {
+            this.cleanupSelection?.();
+            this.cleanupSelection = null;
+            void this.showMine();
+          },
+        },
+        icon(ICONS.list),
+        t.mine,
+      );
+    // Le compteur est redemandé à chaque ouverture : il s'affiche dès que la réponse arrive.
+    this.mineButton = mine || null;
+    this.paintMineButton();
     const hint = h(
       "div",
       { class: "hint", role: "toolbar", "aria-label": t.hint },
       h("span", {}, t.hint),
       h("kbd", {}, "Esc"),
       h("button", { class: "btn small", type: "button", onclick: () => void this.selectPage() }, t.wholePage),
+      mine,
       h("button", { class: "btn small ghost", type: "button", onclick: () => this.close() }, t.cancel),
     );
 
@@ -470,6 +581,7 @@ export class Widget {
           choice("type", type.id, type.label ?? t.types[type.id] ?? type.id, draft.type === type.id, () => {
             draft.type = type.id;
             severityField.hidden = !hasSeverity();
+            this.scheduleSimilar(); // les doublons se cherchent parmi les tickets du même type
           }),
         ),
       ),
@@ -487,7 +599,9 @@ export class Widget {
     title.addEventListener("input", () => {
       draft.title = title.value;
       title.removeAttribute("aria-invalid");
+      this.scheduleSimilar();
     });
+    const similar = similarBox(t, (match, button) => void this.sendDuplicate(match, button));
 
     const description = h("textarea", {
       class: "input",
@@ -511,6 +625,7 @@ export class Widget {
 
     const error = h("p", { class: "error", role: "alert", hidden: true });
     const sendButton = h("button", { class: "btn primary", type: "submit" }, t.send);
+    const preview = this.renderPreview(draft);
 
     const form = h(
       "form",
@@ -518,10 +633,11 @@ export class Widget {
       h(
         "div",
         { class: "body" },
-        this.renderPreview(draft),
+        preview.element,
         typeField,
         severityField,
         h("label", { class: "field" }, h("span", {}, t.title), title),
+        similar.element,
         h("label", { class: "field" }, h("span", {}, t.description), description),
         reporterRow,
         h("label", { class: "check" }, technical, h("span", {}, t.technical)),
@@ -533,6 +649,7 @@ export class Widget {
         h("button", { class: "btn", type: "button", onclick: () => this.close() }, t.cancel),
         sendButton,
       ),
+      similar.announcer,
     );
     form.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -581,11 +698,13 @@ export class Widget {
 
     const backdrop = h("div", { class: "backdrop" }, dialog);
     this.root.append(backdrop);
-    this.dialog = { backdrop, dialog, sendButton, error, title };
+    this.dialog = { backdrop, dialog, sendButton, error, title, similar, refreshPreview: preview.refresh };
     title.focus({ preventScroll: true });
+    // Déjà signalé ? Première recherche dès l'ouverture : page et élément suffisent souvent.
+    void this.querySimilar();
   }
 
-  private renderPreview(draft: Draft): HTMLElement {
+  private renderPreview(draft: Draft): { element: HTMLElement; refresh: () => void } {
     const t = this.t;
     const container = h("div", { class: "preview" });
     const render = () => {
@@ -596,6 +715,14 @@ export class Widget {
       const actions = h(
         "div",
         { class: "preview-actions" },
+        draft.screenshot &&
+          draft.includeScreenshot &&
+          h(
+            "button",
+            { class: "btn small annotate", type: "button", onclick: () => void this.openAnnotator() },
+            icon(ICONS.pen),
+            t.annotate,
+          ),
         h("button", { class: "btn small ghost", type: "button", onclick: () => this.reselect() }, t.reselect),
         draft.screenshot &&
           draft.includeScreenshot &&
@@ -618,7 +745,7 @@ export class Widget {
       container.append(h("div", { class: "preview-meta" }, h("span", { title: tooltip }, caption), actions));
     };
     render();
-    return container;
+    return { element: container, refresh: render };
   }
 
   private renderReporterFields(draft: Draft): HTMLElement {
@@ -651,8 +778,226 @@ export class Widget {
   }
 
   private reselect() {
+    this.stopSimilar();
     this.removeDialog();
     this.startSelection();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Annotations (éditeur chargé à la demande)
+  // ---------------------------------------------------------------------------
+
+  private async openAnnotator() {
+    const draft = this.draft;
+    const dialog = this.dialog;
+    if (!draft?.screenshot || !dialog || this.state !== "editing" || this.annotating) return;
+    this.annotating = true;
+    dialog.backdrop.inert = true;
+    const current = () => this.dialog === dialog && this.draft === draft && this.state === "editing";
+    try {
+      const { annotate } = await import("./annotate");
+      if (!current() || !draft.screenshot) return;
+      const session = annotate({ root: this.root, screenshot: draft.screenshot, t: this.t, nonce: this.nonce });
+      this.annotator = session;
+      const result = await session.result;
+      if (!result) return;
+      if (!current()) {
+        releaseScreenshot(result);
+        return;
+      }
+      // La capture annotée remplace l'ancienne : on libère l'URL de l'ancienne.
+      releaseScreenshot(draft.screenshot);
+      draft.screenshot = result;
+      draft.includeScreenshot = true;
+      dialog.refreshPreview();
+    } catch (error) {
+      if (current()) showError(dialog.error, this.t.annotateError);
+      console.debug?.("[snapticket] annotations impossibles", error);
+    } finally {
+      this.annotating = false;
+      this.annotator = null;
+      if (this.dialog === dialog) {
+        dialog.backdrop.inert = false;
+        dialog.dialog.querySelector<HTMLElement>(".annotate")?.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Déjà signalé ?
+  // ---------------------------------------------------------------------------
+
+  private scheduleSimilar() {
+    clearTimeout(this.similarTimer);
+    if (this.unsupported.has("similar")) return;
+    this.similarTimer = setTimeout(() => void this.querySimilar(), SIMILAR_DEBOUNCE_MS);
+  }
+
+  private stopSimilar() {
+    clearTimeout(this.similarTimer);
+    this.similarAbort?.abort();
+    this.similarAbort = null;
+  }
+
+  /** Cherche des tickets proches. Silencieux en cas d'échec : la suggestion ne doit jamais gêner l'envoi. */
+  private async querySimilar() {
+    const draft = this.draft;
+    const dialog = this.dialog;
+    if (!draft || !dialog || this.state !== "editing" || this.unsupported.has("similar")) return;
+    this.stopSimilar(); // la requête précédente est annulée
+    const abort = new AbortController();
+    this.similarAbort = abort;
+    const element = draft.selection?.element;
+    const title = clip(draft.title.trim(), LIMITS.title);
+    const query: SimilarQuery = {
+      type: draft.type,
+      page: { url: draft.page?.url ?? redactUrl(location.href) },
+      ...(title && { title }),
+      ...(element?.selector && { selector: element.selector }),
+      ...(element?.source && { source: element.source }),
+    };
+    try {
+      const matches = await findSimilar(this.api, query, abort.signal);
+      if (!abort.signal.aborted && this.dialog === dialog) dialog.similar.show(matches);
+    } catch (error) {
+      if (isUnsupported(error)) this.unsupported.add("similar");
+    } finally {
+      if (this.similarAbort === abort) this.similarAbort = null;
+    }
+  }
+
+  /** « C'est le même » : le retour devient un commentaire sur le ticket existant, au lieu d'un nouveau ticket. */
+  private async sendDuplicate(match: SimilarTicket, button: HTMLButtonElement) {
+    if (this.state !== "editing" || !this.draft || !this.dialog) return;
+    const draft = this.draft;
+    const { error } = this.dialog;
+    const t = this.t;
+    this.state = "sending";
+    this.stopSimilar();
+    error.hidden = true;
+    const restore = busy(button, t.sending);
+    const stillSending = () => this.draft === draft && this.state === "sending";
+    const abort = new AbortController();
+    this.sendAbort = abort;
+
+    const text = [draft.title.trim(), draft.description.trim()].filter(Boolean).join("\n\n");
+    const environment = draft.environment;
+    try {
+      const result = await addComment(
+        this.api,
+        {
+          ticketId: match.id,
+          message: clip(text || t.duplicateDefault, LIMITS.message),
+          context: {
+            url: draft.page?.url ?? redactUrl(location.href),
+            ...(environment?.env && { env: environment.env }),
+            ...(environment?.release && { release: environment.release }),
+            ...(environment?.userAgent && { userAgent: environment.userAgent }),
+          },
+        },
+        abort.signal,
+      );
+      if (!stillSending()) return;
+      this.close();
+      this.showToast(t.commented(match.key), { url: result.url ?? match.url });
+    } catch (err) {
+      if (!stillSending()) return;
+      this.state = "editing";
+      restore();
+      showError(error, t.commentError);
+      this.options.onError?.(err);
+    } finally {
+      if (this.sendAbort === abort) this.sendAbort = null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Mes retours
+  // ---------------------------------------------------------------------------
+
+  /** Panneau « Mes retours », chargé à la demande. */
+  private async showMine() {
+    this.state = "mine";
+    this.setLauncherVisible(false);
+    const generation = this.generation;
+    let minePanel: typeof import("./mine").minePanel;
+    try {
+      ({ minePanel } = await import("./mine"));
+    } catch (error) {
+      // Module introuvable (réseau coupé, nouveau déploiement) : on referme proprement.
+      console.debug?.("[snapticket] « Mes retours » indisponible", error);
+      if (generation === this.generation && this.state === "mine") {
+        this.close();
+        this.showToast(this.t.mineError, { tone: "pending" });
+      }
+      return;
+    }
+    if (generation !== this.generation || this.state !== "mine" || this.destroyed) return; // fermé entre-temps
+    const panel = minePanel({
+      t: this.t,
+      locale: this.locale,
+      root: this.root,
+      nonce: this.nonce,
+      load: () => listMine(this.api),
+      validate: (id) => validateTicket(this.api, id),
+      reopen: (id, message) => reopenTicket(this.api, id, message),
+      onLoaded: (tickets) => this.setBadge(tickets),
+      unsupported: (error) => {
+        if (!isUnsupported(error)) return false;
+        this.unsupported.add("mine");
+        return true;
+      },
+      onClose: () => this.close(),
+      onNew: () => {
+        if (this.state !== "mine") return;
+        if (this.panel) leave(this.panel, false);
+        this.panel = null;
+        if (this.options.screenshot !== false) void preloadCapture();
+        this.startSelection();
+      },
+    });
+    this.panel = panel.backdrop;
+    this.root.append(panel.backdrop);
+    panel.focus();
+  }
+
+  /** Met à jour le point du lanceur, une fois après l'init puis à chaque ouverture. Silencieux en cas d'échec. */
+  private async refreshBadge() {
+    if (!this.launcher || this.destroyed || this.badgeLoading || this.unsupported.has("mine")) return;
+    this.badgeLoading = true;
+    try {
+      const tickets = await listMine(this.api);
+      if (!this.destroyed) this.setBadge(tickets);
+    } catch (error) {
+      if (isUnsupported(error)) {
+        this.unsupported.add("mine");
+        this.mineButton?.remove();
+      }
+    } finally {
+      this.badgeLoading = false;
+    }
+  }
+
+  /** Compteur des tickets à valider sur le bouton « Mes retours » de la barre, s'il est affiché. */
+  private paintMineButton() {
+    const button = this.mineButton;
+    if (!button) return;
+    const waiting = this.toValidate;
+    button.querySelector(".count")?.remove();
+    if (waiting > 0) {
+      button.append(h("span", { class: "count", "aria-hidden": "true" }, String(waiting)));
+      button.setAttribute("aria-label", `${this.t.mine} (${this.t.toValidate(waiting)})`);
+    } else {
+      button.removeAttribute("aria-label");
+    }
+  }
+
+  private setBadge(tickets: MyTicket[]) {
+    const count = tickets.filter((ticket) => ticket.status === "to_validate").length;
+    this.toValidate = count;
+    this.launcherDot.hidden = count === 0;
+    this.paintMineButton();
+    this.launcher?.setAttribute("aria-label", count ? `${this.t.launcher} (${this.t.toValidate(count)})` : this.t.launcher);
   }
 
   private removeCaptureUi() {
@@ -690,6 +1035,7 @@ export class Widget {
     };
 
     this.state = "sending";
+    this.stopSimilar();
     error.hidden = true;
     setSending(true);
     // Fermé (ou rouvert sur un autre brouillon) pendant une attente : ce résultat ne concerne plus personne.
@@ -697,6 +1043,9 @@ export class Widget {
     const abort = new AbortController();
     this.sendAbort = abort;
     const timer = setTimeout(() => abort.abort(new DOMException("Timeout", "TimeoutError")), SEND_TIMEOUT_MS);
+    const screenshot = draft.includeScreenshot ? (draft.screenshot?.blob ?? null) : null;
+    /** Rapport parti vers le serveur : seul un échec de l'envoi lui-même le met en file (pas beforeSend ni headers). */
+    let sent: SnapReport | null = null;
 
     try {
       let report: SnapReport | false = this.buildReport(draft);
@@ -707,12 +1056,13 @@ export class Widget {
         setSending(false);
         return;
       }
-      const headers = typeof this.options.headers === "function" ? await this.options.headers() : this.options.headers;
+      const headers = await this.requestHeaders();
       if (!stillSending()) return;
+      sent = report;
       const result = await sendReport({
         endpoint: this.options.endpoint,
         report,
-        screenshot: draft.includeScreenshot ? draft.screenshot?.blob : null,
+        screenshot,
         headers,
         credentials: this.options.credentials,
         signal: abort.signal,
@@ -720,10 +1070,19 @@ export class Widget {
       if (!stillSending()) return;
       saveReporter(draft.reporter);
       this.close();
-      this.showToast(result);
+      this.showToast(t.sent(result.key), { url: result.url });
       this.options.onSubmitted?.(result, report);
     } catch (err) {
       if (!stillSending()) return; // fermé entre-temps
+      // Réseau coupé, serveur saturé ou redémarré : le rapport attend dans le navigateur et repartira seul.
+      if (sent && isRetryable(err) && (await this.outbox.add(sent, screenshot))) {
+        if (!stillSending()) return;
+        saveReporter(draft.reporter);
+        this.close();
+        this.showToast(t.queued, { tone: "pending" });
+        return;
+      }
+      if (!stillSending()) return;
       this.state = "editing";
       setSending(false);
       const status = err instanceof SubmitError && err.status ? ` (${err.status})` : "";
@@ -758,26 +1117,58 @@ export class Widget {
     if (draft.technical) {
       const consoleEntries = this.recorder.console();
       const networkEntries = this.recorder.network();
+      const steps = this.recorder.steps();
       if (consoleEntries.length) report.console = consoleEntries;
       if (networkEntries.length) report.network = networkEntries;
+      if (steps.length) report.steps = steps;
     }
     const metadata = cleanMetadata(this.options.metadata?.());
     if (metadata) report.metadata = metadata;
     return report;
   }
 
-  private showToast(result: SubmitResult) {
+  /** En-têtes de l'option headers (réévalués à chaque appel : jeton frais). */
+  private async userHeaders(): Promise<HeaderMap | undefined> {
+    return typeof this.options.headers === "function" ? await this.options.headers() : this.options.headers;
+  }
+
+  /** En-têtes de l'envoi : ceux de l'app, plus la clé du testeur. */
+  private async requestHeaders(): Promise<Headers> {
+    const headers = new Headers(await this.userHeaders());
+    const key = testerKey();
+    if (key) headers.set(KEY_HEADER, key);
+    return headers;
+  }
+
+  /** Renvoi d'un rapport en file : mêmes en-têtes et mêmes règles que l'envoi direct. */
+  private async sendQueued(report: SnapReport, screenshot: Blob | null) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(new DOMException("Timeout", "TimeoutError")), SEND_TIMEOUT_MS);
+    try {
+      return await sendReport({
+        endpoint: this.options.endpoint,
+        report,
+        screenshot,
+        headers: await this.requestHeaders(),
+        credentials: this.options.credentials,
+        signal: abort.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private showToast(message: string, options: { url?: string; tone?: "success" | "pending" } = {}) {
     if (this.toast) leave(this.toast, false);
     clearTimeout(this.toastTimer);
-    const link =
-      result.url && /^https?:\/\//i.test(result.url)
-        ? h("a", { href: result.url, target: "_blank", rel: "noopener noreferrer" }, this.t.viewTicket)
-        : null;
+    const link = safeUrl(options.url)
+      ? h("a", { href: options.url, target: "_blank", rel: "noopener noreferrer" }, this.t.viewTicket)
+      : null;
     const toast = h(
       "div",
       { class: `toast pos-${this.position}`, role: "status" },
-      h("span", { class: "dot" }),
-      h("span", {}, this.t.sent(result.key)),
+      h("span", { class: options.tone === "pending" ? "dot pending" : "dot" }),
+      h("span", {}, message),
       link,
       h(
         "button",
@@ -803,7 +1194,12 @@ export class Widget {
       else this.close();
       return;
     }
-    if (e.key === "Escape" && (this.state === "selecting" || this.state === "capturing" || this.state === "editing")) {
+    // L'éditeur d'annotations traite Échap lui-même (abandon du texte en cours, puis fermeture de l'éditeur).
+    if (e.key === "Escape" && this.annotating) return;
+    if (
+      e.key === "Escape" &&
+      (this.state === "selecting" || this.state === "capturing" || this.state === "editing" || this.state === "mine")
+    ) {
       e.preventDefault();
       e.stopPropagation();
       this.close();
@@ -845,23 +1241,6 @@ function rectBetween(a: { x: number; y: number }, b: { x: number; y: number }): 
 function rectOf(el: Element): Rect {
   const r = el.getBoundingClientRect();
   return { x: r.left, y: r.top, width: r.width, height: r.height };
-}
-
-function trapFocus(e: KeyboardEvent, container: HTMLElement, root: ShadowRoot) {
-  const focusable = Array.from(
-    container.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), textarea, a[href]"),
-  ).filter((el) => !el.closest("[hidden]") && (el.tagName !== "INPUT" || (el as HTMLInputElement).type !== "radio" || (el as HTMLInputElement).checked));
-  if (focusable.length === 0) return;
-  const first = focusable[0]!;
-  const last = focusable[focusable.length - 1]!;
-  const active = root.activeElement;
-  if (e.shiftKey && active === first) {
-    e.preventDefault();
-    last.focus();
-  } else if (!e.shiftKey && active === last) {
-    e.preventDefault();
-    first.focus();
-  }
 }
 
 /** "alt+shift+s", "mod+k"… mod = Cmd sur macOS, Ctrl ailleurs. Comparé sur e.code : indépendant du clavier. */
@@ -929,52 +1308,12 @@ function isEditable(target: EventTarget | null | undefined): boolean {
 
 const stopPropagation = (e: Event) => e.stopPropagation();
 
-/**
- * Styles du widget. Une feuille construite (adoptedStyleSheets) n'est pas concernée par la CSP style-src :
- * le widget reste stylé sur une page sans 'unsafe-inline'. Sinon, une balise <style> avec le nonce de la page.
- */
-function applyStyles(root: ShadowRoot, nonce: string | undefined) {
-  try {
-    if ("adoptedStyleSheets" in root && typeof CSSStyleSheet === "function" && "replaceSync" in CSSStyleSheet.prototype) {
-      const sheet = new CSSStyleSheet();
-      sheet.replaceSync(styles);
-      root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
-      return;
-    }
-  } catch {
-    // Feuilles construites indisponibles : balise <style>.
-  }
-  const style = h("style", {}, styles);
-  if (nonce) style.setAttribute("nonce", nonce);
-  root.append(style);
-}
-
-/** Nonce CSP de la page, lu sur un script qui en porte un (la propriété reste lisible, l'attribut est masqué). */
-function pageNonce(): string | undefined {
-  const script = document.querySelector<HTMLScriptElement>("script[nonce]");
-  return script?.nonce || script?.getAttribute("nonce") || undefined;
-}
-
 /** Nom lisible d'un élément pour la légende : fichier source, sinon son texte, sinon la fin du sélecteur. */
 export function elementName(el: ElementInfo): string {
   if (el.source) return el.source;
   const text = (el.ariaLabel ?? el.text)?.replace(/\s+/g, " ").trim();
   if (text) return `${el.tag} « ${text.length > 48 ? `${text.slice(0, 47)}…` : text} »`;
   return el.selector.split(" > ").pop() ?? el.tag;
-}
-
-const LEAVE_MS = 200;
-
-/** Retire un élément après son animation de sortie (classe leaving), sauf si le mouvement est réduit. */
-function leave(el: HTMLElement, animate: boolean) {
-  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (!animate || reduced || !el.isConnected) {
-    el.remove();
-    return;
-  }
-  el.classList.add("leaving");
-  el.inert = true;
-  setTimeout(() => el.remove(), LEAVE_MS);
 }
 
 /** Affiche le message d'erreur et rejoue son animation, même s'il était déjà visible. */

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { JPEG, makeReport } from "../fixtures";
-import { multica, resolveRoute, type MulticaTarget } from "./multica";
+import { multica, multicaStatus, resolveRoute, type MulticaTarget } from "./multica";
 
 const AGENT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const VERIFIED = { email: "qa@acme.test", verified: true, via: "SSO" } as const;
@@ -155,5 +155,85 @@ describe("resolveRoute", () => {
       runAgent: false,
     });
     expect(resolveRoute(makeReport({ type: "custom" }), {})).toMatchObject({ status: "backlog", assignAgent: false });
+  });
+});
+
+/** Faux Multica pour les tickets existants : GET/PUT /api/issues/{id}, POST /api/issues/{id}/comments. */
+function fakeIssues(issue: Record<string, unknown> | Response = { id: "iss-1", status: "in_review" }, putResponse?: Response) {
+  const calls: Array<{ method: string; path: string; body: unknown }> = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? "GET";
+    calls.push({ method, path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.pathname === "/api/issues/iss-1" && method === "GET") return issue instanceof Response ? issue : Response.json(issue);
+    if (url.pathname === "/api/issues/iss-1" && method === "PUT") return putResponse ?? new Response(null, { status: 204 });
+    if (url.pathname === "/api/issues/iss-1/comments" && method === "POST") return Response.json({ id: "c-1" }, { status: 201 });
+    return new Response("not found", { status: 404 });
+  });
+  const provider = multica({ apiUrl: "https://api.multica.test", token: "mul_test", workspace: "acme", fetch: fetchMock as typeof fetch });
+  return { provider, calls };
+}
+
+const REF = { id: "iss-1", key: "ACME-7" };
+
+describe("multica : tickets existants", () => {
+  it("getStatus ramène les statuts Multica au vocabulaire commun", async () => {
+    const { provider, calls } = fakeIssues();
+    expect(await provider.getStatus!(REF, target)).toEqual({ status: "to_validate", label: "In Review" });
+    expect(calls).toEqual([{ method: "GET", path: "/api/issues/iss-1", body: undefined }]);
+
+    expect(multicaStatus("backlog").status).toBe("open");
+    expect(multicaStatus("todo").status).toBe("open");
+    expect(multicaStatus("in_progress").status).toBe("in_progress");
+    expect(multicaStatus("blocked").status).toBe("in_progress");
+    expect(multicaStatus("done").status).toBe("done");
+    expect(multicaStatus("cancelled")).toEqual({ status: "closed", label: "Cancelled" });
+    expect(multicaStatus("waiting_customer")).toEqual({ status: "in_progress", label: "Waiting customer" });
+    expect(multicaStatus("constructor").status).toBe("in_progress");
+    expect(multicaStatus(undefined)).toEqual({ status: "unknown", label: "" });
+  });
+
+  it("getStatus remonte l'erreur de Multica (le handler en fait un statut unknown)", async () => {
+    const { provider } = fakeIssues(new Response("ko", { status: 500 }));
+    await expect(provider.getStatus!(REF, target)).rejects.toThrow(/500/);
+  });
+
+  it("auteur non vérifié : le commentaire ne réveille ni l'agent du projet ni l'agent assigné", async () => {
+    const { provider, calls } = fakeIssues({ id: "iss-1", status: "in_review", assignee_type: "agent", assignee_id: "agent-humainement-assigne" });
+    await provider.addComment!({ ref: REF, target, markdown: "> donnée", trusted: false, locale: "fr" });
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/issues/iss-1", "POST /api/issues/iss-1/comments"]);
+    expect(calls[1]!.body).toEqual({ content: "> donnée", suppress_agent_ids: [AGENT, "agent-humainement-assigne"] });
+  });
+
+  it("auteur non vérifié : si l'issue est illisible, le commentaire n'est pas posté", async () => {
+    const { provider, calls } = fakeIssues(new Response("ko", { status: 503 }));
+    await expect(provider.addComment!({ ref: REF, target, markdown: "x", trusted: false, locale: "fr" })).rejects.toThrow(/503/);
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("auteur vérifié : commentaire posté tel quel, sans suppression", async () => {
+    const { provider, calls } = fakeIssues();
+    await provider.addComment!({ ref: REF, target, markdown: "ok", trusted: true, locale: "fr" });
+    expect(calls).toEqual([{ method: "POST", path: "/api/issues/iss-1/comments", body: { content: "ok" } }]);
+  });
+
+  it("setStatus : done, réouverture en todo (ou reopenStatus), suppress_run sans auteur vérifié", async () => {
+    const { provider, calls } = fakeIssues();
+    await provider.setStatus!({ ref: REF, target, status: "done", trusted: true });
+    await provider.setStatus!({ ref: REF, target, status: "reopened", trusted: false });
+    await provider.setStatus!({ ref: REF, target: { ...target, reopenStatus: "in_progress" }, status: "reopened", trusted: true });
+    await provider.setStatus!({ ref: REF, target: { ...target, allowUnverifiedAgent: true }, status: "reopened", trusted: false });
+    expect(calls.map((c) => [c.method, c.path, c.body])).toEqual([
+      ["PUT", "/api/issues/iss-1", { status: "done" }],
+      ["PUT", "/api/issues/iss-1", { status: "todo", suppress_run: true }],
+      ["PUT", "/api/issues/iss-1", { status: "in_progress" }],
+      ["PUT", "/api/issues/iss-1", { status: "todo" }],
+    ]);
+  });
+
+  it("encode l'identifiant dans le chemin", async () => {
+    const { provider, calls } = fakeIssues();
+    await provider.getStatus!({ id: "../admin?x=1" }, target).catch(() => {});
+    expect(calls[0]!.path).toBe("/api/issues/..%2Fadmin%3Fx%3D1");
   });
 });

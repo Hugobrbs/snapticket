@@ -35,7 +35,8 @@ import {
 } from "@angular/core";
 
 export interface SnapticketHandle {
-  open(mode?: "select" | "page"): void;
+  /** select : sélection d'une zone · page : formulaire sur toute la page · mine : « Mes retours ». */
+  open(mode?: "select" | "page" | "mine"): void;
   close(): void;
   setUser(user?: Reporter): void;
 }

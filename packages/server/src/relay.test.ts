@@ -53,4 +53,47 @@ describe("createRelay", () => {
     expect(res.status).toBe(201);
     expect(seen).toEqual({ ip: "198.51.100.7", url: "https://hub.test/v1/reports?project=demo" });
   });
+
+  it("transmet l'action, la clé du testeur, et « Mes retours » en GET", async () => {
+    const seen: Array<{ method: string; url: string; key: string | null; origin: string | null; body: unknown }> = [];
+    const relay = createRelay({
+      target: "https://hub.test/v1/reports",
+      fetch: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        seen.push({
+          method: init?.method ?? "GET",
+          url: String(input),
+          key: headers.get("x-snapticket-key"),
+          origin: headers.get("origin"),
+          body: init?.body,
+        });
+        return Response.json({ tickets: [] });
+      },
+    });
+    const key = "k".repeat(43);
+    const get = await relay(new Request("https://app.test/api/snapticket?project=demo&action=mine", { headers: { "x-snapticket-key": key } }));
+    expect(get.status).toBe(200);
+    expect(seen[0]).toEqual({
+      method: "GET",
+      url: "https://hub.test/v1/reports?project=demo&action=mine",
+      key,
+      origin: "https://app.test", // GET de même origine : sans Origin, le relais donne la sienne
+      body: undefined,
+    });
+
+    await relay(
+      new Request("https://app.test/api/snapticket?project=demo&action=validate", {
+        method: "POST",
+        body: '{"ticketId":"1"}',
+        headers: { "content-type": "application/json", "x-snapticket-key": key, origin: "https://app.test" },
+      }),
+    );
+    expect(seen[1]).toMatchObject({ method: "POST", url: "https://hub.test/v1/reports?project=demo&action=validate", key });
+  });
+
+  it("refuse un GET qui n'est pas « Mes retours »", async () => {
+    const relay = createRelay({ target: "https://hub.test/v1/reports", fetch: async () => new Response("{}") });
+    expect((await relay(new Request("https://app.test/api/snapticket?project=demo"))).status).toBe(405);
+    expect((await relay(new Request("https://app.test/api/snapticket?action=similar"))).status).toBe(405);
+  });
 });

@@ -28,15 +28,57 @@ export interface TicketInput<TTarget> {
 
 export interface TicketResult {
   id: string;
-  /** Identifiant lisible, ex. DAV-142. */
+  /** Identifiant lisible, ex. APP-142. */
   key?: string;
   url?: string;
 }
 
-/** Un outil de tickets : Multica aujourd'hui, GitHub, GitLab, Linear, Jira… demain. */
+/**
+ * Statut normalisé d'un ticket, quel que soit l'outil :
+ * open (à faire), in_progress (en cours), to_validate (corrigé, à revalider par le testeur),
+ * done (terminé), closed (abandonné), unknown (outil injoignable ou statut inconnu).
+ */
+export type TicketStatus = "open" | "in_progress" | "to_validate" | "done" | "closed" | "unknown";
+
+/** Référence d'un ticket créé, telle que renvoyée par createTicket. */
+export type TicketRef = TicketResult;
+
+export interface TicketStatusInfo {
+  status: TicketStatus;
+  /** Libellé du statut dans l'outil (ex. "In Review"), pour l'affichage. */
+  label: string;
+}
+
+export interface CommentInput<TTarget> {
+  ref: TicketRef;
+  target: TTarget;
+  /** Markdown déjà échappé et préfixé par renderComment. */
+  markdown: string;
+  /** Auteur vérifié par le serveur. Sinon, aucun agent ne doit être déclenché par ce commentaire. */
+  trusted: boolean;
+  locale: Locale;
+}
+
+export interface StatusChangeInput<TTarget> {
+  ref: TicketRef;
+  target: TTarget;
+  /** done : le testeur valide la correction. reopened : toujours en échec, le ticket repart à faire. */
+  status: "done" | "reopened";
+  /** Auteur vérifié. Sinon, la réouverture ne relance aucun agent. */
+  trusted: boolean;
+}
+
+/**
+ * Un outil de tickets : Multica, GitHub, GitLab, Jira, Linear…
+ * Seul createTicket est obligatoire ; les autres méthodes activent « Mes retours » (statut, validation,
+ * réouverture) et l'ajout à un ticket existant (doublons).
+ */
 export interface Provider<TTarget = unknown> {
   name: string;
   createTicket(input: TicketInput<TTarget>): Promise<TicketResult>;
+  getStatus?(ref: TicketRef, target: TTarget): Promise<TicketStatusInfo>;
+  addComment?(input: CommentInput<TTarget>): Promise<void>;
+  setStatus?(input: StatusChangeInput<TTarget>): Promise<void>;
 }
 
 export interface ProjectConfig<TTarget = unknown> {

@@ -1,6 +1,16 @@
 import { renderMarkdown, ticketTitle } from "../markdown";
 import type { Report } from "../schema";
-import type { Provider, Screenshot, TicketInput, TicketResult } from "../types";
+import type {
+  CommentInput,
+  Provider,
+  Screenshot,
+  StatusChangeInput,
+  TicketInput,
+  TicketRef,
+  TicketResult,
+  TicketStatus,
+  TicketStatusInfo,
+} from "../types";
 
 // =============================================================================
 // Fournisseur Multica (https://github.com/multica-ai/multica)
@@ -9,6 +19,11 @@ import type { Provider, Screenshot, TicketInput, TicketResult } from "../types";
 // 1. POST /api/upload-file (multipart "file")  → pièce jointe (id, markdown_url)
 // 2. GET  /api/labels?resource_type=issue      → ids des labels, par nom (mis en cache)
 // 3. POST /api/issues                          → issue, avec attachment_ids et label_ids
+//
+// Tickets existants (« Mes retours », doublons) :
+//   GET  /api/issues/{id}           → statut
+//   POST /api/issues/{id}/comments  → commentaire (suppress_agent_ids si l'auteur n'est pas vérifié)
+//   PUT  /api/issues/{id}           → statut (suppress_run si l'auteur n'est pas vérifié)
 //
 // Une issue assignée à un agent en statut "todo" lance l'agent. suppress_run l'en empêche
 // (versions récentes de Multica ; les anciennes ignorent le champ et lancent l'agent).
@@ -42,8 +57,11 @@ export interface MulticaTarget {
   /**
    * Confie aussi à l'agent les rapports d'auteurs non vérifiés. Défaut : false.
    * Dangereux si le endpoint est joignable par des inconnus : n'importe qui pourrait donner des consignes à l'agent.
+   * S'applique aussi aux commentaires et aux réouvertures.
    */
   allowUnverifiedAgent?: boolean;
+  /** Statut Multica d'un ticket rouvert par le testeur (« Toujours KO »). Défaut : "todo". */
+  reopenStatus?: string;
 }
 
 export interface MulticaOptions {
@@ -88,6 +106,34 @@ interface Label {
   resource_type?: string;
 }
 
+interface Issue {
+  id?: string;
+  status?: unknown;
+  assignee_type?: string | null;
+  assignee_id?: string | null;
+}
+
+/** Statuts Multica → statut normalisé. Un statut inconnu (ajouté plus tard) est traité comme « en cours ». */
+const STATUS_MAP: Record<string, TicketStatus> = {
+  backlog: "open",
+  todo: "open",
+  in_progress: "in_progress",
+  blocked: "in_progress",
+  in_review: "to_validate",
+  done: "done",
+  cancelled: "closed",
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  backlog: "Backlog",
+  todo: "Todo",
+  in_progress: "In Progress",
+  blocked: "Blocked",
+  in_review: "In Review",
+  done: "Done",
+  cancelled: "Cancelled",
+};
+
 export class MulticaError extends Error {
   constructor(
     message: string,
@@ -121,7 +167,16 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
       const detail = (await res.text().catch(() => "")).slice(0, 300);
       throw new MulticaError(`Multica ${method} ${path} → ${res.status} ${detail}`.trim(), res.status);
     }
-    return (await res.json()) as T;
+    // Une mise à jour peut répondre 204 sans corps.
+    const text = await res.text();
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  const issuePath = (ref: TicketRef) => `/api/issues/${encodeURIComponent(ref.id)}`;
+
+  async function getIssue(ref: TicketRef): Promise<Issue> {
+    const res = await call<Issue | { issue?: Issue } | undefined>("GET", issuePath(ref));
+    return (res && "issue" in res && res.issue ? res.issue : (res as Issue | undefined)) ?? {};
   }
 
   async function upload(screenshot: Screenshot): Promise<Attachment> {
@@ -198,7 +253,45 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
         }),
       };
     },
+
+    async getStatus(ref: TicketRef): Promise<TicketStatusInfo> {
+      return multicaStatus((await getIssue(ref)).status);
+    },
+
+    async addComment({ ref, target, markdown, trusted }: CommentInput<MulticaTarget>): Promise<void> {
+      // Un commentaire sur une issue assignée à un agent le réveille. Auteur non vérifié : aucun agent,
+      // ni celui du projet, ni celui qu'un humain a pu assigner depuis (lu sur l'issue ; si la lecture
+      // échoue, le commentaire n'est pas posté plutôt que posté sans garde).
+      let suppress: string[] = [];
+      if (!trusted && !target.allowUnverifiedAgent) {
+        const issue = await getIssue(ref);
+        const assigned = issue.assignee_type === "agent" && typeof issue.assignee_id === "string" ? issue.assignee_id : undefined;
+        suppress = [...new Set([target.agentId, assigned].filter((id): id is string => !!id))];
+      }
+      await call(
+        "POST",
+        `${issuePath(ref)}/comments`,
+        JSON.stringify({ content: markdown, ...(suppress.length && { suppress_agent_ids: suppress }) }),
+      );
+    },
+
+    async setStatus({ ref, target, status, trusted }: StatusChangeInput<MulticaTarget>): Promise<void> {
+      const value = status === "done" ? "done" : (target.reopenStatus ?? "todo");
+      // Une issue assignée à un agent qui repasse en « todo » relance l'agent : pas pour un auteur non vérifié.
+      const quiet = !trusted && !target.allowUnverifiedAgent;
+      await call("PUT", issuePath(ref), JSON.stringify({ status: value, ...(quiet && { suppress_run: true }) }));
+    },
   };
+}
+
+/** Statut Multica → statut normalisé et libellé affiché par Multica. */
+export function multicaStatus(raw: unknown): TicketStatusInfo {
+  if (typeof raw !== "string" || !raw) return { status: "unknown", label: "" };
+  const status = Object.hasOwn(STATUS_MAP, raw) ? STATUS_MAP[raw]! : "in_progress";
+  const label = Object.hasOwn(STATUS_LABELS, raw)
+    ? STATUS_LABELS[raw]!
+    : raw.replace(/[^\w -]/g, "").replace(/_/g, " ").slice(0, 50).replace(/^./, (c) => c.toUpperCase());
+  return { status, label };
 }
 
 /** Routage effectif : défaut du type, surchargé par la configuration du projet, puis gravité. */

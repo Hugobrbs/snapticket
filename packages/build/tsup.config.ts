@@ -6,7 +6,7 @@ export default defineConfig([
     format: ["esm", "cjs"],
     dts: true,
     clean: true,
-    target: "node20",
+    target: "node22",
     external: ["@babel/core"],
   },
   {
@@ -14,7 +14,7 @@ export default defineConfig([
     entry: { loader: "src/loader.ts" },
     format: ["cjs"],
     clean: false,
-    target: "node20",
+    target: "node22",
     external: ["@babel/core"],
     footer: { js: "module.exports = Object.assign(module.exports.default, module.exports);" },
   },

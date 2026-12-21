@@ -10,6 +10,7 @@
 //     headers: { "CF-Access-Client-Id": "...", "CF-Access-Client-Secret": "..." },
 //     forwardHeaders: ["cf-access-jwt-assertion"],
 //   });
+//   export const GET = POST; // « Mes retours » (?action=mine) se lit en GET
 
 import { attachedClientIp, json, readLimited } from "./http";
 
@@ -34,10 +35,17 @@ export function createRelay(options: RelayOptions) {
   const getIp = options.clientIp ?? attachedClientIp;
 
   return async function relay(request: Request): Promise<Response> {
-    if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
+    const params = new URL(request.url).searchParams;
+    const action = params.get("action");
+    // GET : uniquement « Mes retours » ; le hub refuse lui-même toute autre combinaison.
+    const isGet = request.method === "GET" && action === "mine";
+    if (request.method !== "POST" && !isGet) {
+      return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
+    }
 
     const headers = new Headers(options.headers);
-    for (const name of ["content-type", "origin", ...(options.forwardHeaders ?? [])]) {
+    // x-snapticket-key : clé du testeur (Mes retours, validation) ; le hub ne garde que son empreinte.
+    for (const name of ["content-type", "origin", "x-snapticket-key", ...(options.forwardHeaders ?? [])]) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);
     }
@@ -45,19 +53,23 @@ export function createRelay(options: RelayOptions) {
     // (jamais un en-tête du client recopié). Côté hub : trustProxy pour lire ce saut.
     const ip = getIp(request);
     if (ip) headers.set("x-forwarded-for", ip);
+    // Un GET de même origine part sans en-tête Origin : le relais indique la sienne, que le hub contrôle
+    // comme pour un POST (un navigateur envoie toujours Origin en cross-origin, donc rien n'est contourné).
+    if (isGet && !headers.has("origin")) headers.set("origin", new URL(request.url).origin);
 
-    const body = await readLimited(request, maxBody);
-    if (!body) return json({ error: "Payload too large" }, 413);
+    const body = isGet ? undefined : await readLimited(request, maxBody);
+    if (body === null) return json({ error: "Payload too large" }, 413);
 
     try {
-      // Le projet annoncé (?project=) suit : le hub contrôle origine et débit avant de lire le corps.
+      // Le projet annoncé (?project=) et l'action suivent : le hub contrôle origine et débit avant de lire le corps.
       const target = new URL(options.target);
-      const project = new URL(request.url).searchParams.get("project");
+      const project = params.get("project");
       if (project !== null) target.searchParams.set("project", project);
+      if (action !== null) target.searchParams.set("action", action);
       const res = await doFetch(target, {
-        method: "POST",
+        method: isGet ? "GET" : "POST",
         headers,
-        body: body as BodyInit,
+        ...(body && { body: body as BodyInit }),
         redirect: "manual",
         signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
       });

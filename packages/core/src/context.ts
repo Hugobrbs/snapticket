@@ -1,5 +1,6 @@
+import { fieldLabel, shortLabel } from "./element";
 import { clip, LIMITS } from "./limits";
-import type { ConsoleEntry, Environment, NetworkEntry } from "./types";
+import type { ConsoleEntry, Environment, NetworkEntry, StepEntry } from "./types";
 
 const MAX_CONSOLE = 30;
 const MAX_NETWORK = 20;
@@ -131,12 +132,27 @@ function safeTimezone(): string {
 }
 
 // -----------------------------------------------------------------------------
-// Enregistreur : erreurs console et requêtes en échec
+// Enregistreur : erreurs console, requêtes en échec et étapes de reproduction
 // -----------------------------------------------------------------------------
+
+export interface RecorderOptions {
+  console: boolean;
+  network: boolean;
+  /** Étapes de reproduction (clics, champs, envois de formulaire, navigations, Entrée et Échap). */
+  steps?: boolean;
+  ignoreUrl: string;
+  /** Hôte du widget : ses propres interactions ne sont jamais des étapes. */
+  exclude?: Element;
+  /** Zones masquées : leur texte n'entre jamais dans une étape. */
+  mask?: string;
+  /** Noms des touches dans la langue du widget. */
+  keyLabels?: { Enter: string; Escape: string };
+}
 
 export interface Recorder {
   console(): ConsoleEntry[];
   network(): NetworkEntry[];
+  steps(): StepEntry[];
   /** Suspend l'enregistrement (ex. pendant la capture, qui télécharge images et polices). Renvoie la reprise. */
   pause(): () => void;
   stop(): void;
@@ -151,7 +167,7 @@ export interface Recorder {
  * s'ils sont encore en place : un outil installé après nous (Sentry, Datadog...) n'est pas débranché,
  * notre crochet devient simplement transparent.
  */
-export function startRecorder(options: { console: boolean; network: boolean; ignoreUrl: string }): Recorder {
+export function startRecorder(options: RecorderOptions): Recorder {
   const consoleEntries: ConsoleEntry[] = [];
   const networkEntries: NetworkEntry[] = [];
   const cleanups: Array<() => void> = [];
@@ -283,9 +299,12 @@ export function startRecorder(options: { console: boolean; network: boolean; ign
     }
   }
 
+  const steps = options.steps ? recordSteps(options, recording, cleanups) : null;
+
   return {
     console: () => consoleEntries.slice(),
     network: () => networkEntries.slice(),
+    steps: () => steps?.map((step) => ({ ...step })) ?? [],
     pause() {
       pauses++;
       let resumed = false;
@@ -300,6 +319,195 @@ export function startRecorder(options: { console: boolean; network: boolean; ign
     },
   };
 }
+
+// -----------------------------------------------------------------------------
+// Étapes de reproduction
+// -----------------------------------------------------------------------------
+
+/** Champs dont la saisie se fait au clavier : une étape « input » par champ, pas par frappe. */
+const TEXT_INPUTS = new Set(["text", "search", "email", "tel", "url", "number", "password", ""]);
+/** Ce qu'un clic vise vraiment : on remonte de l'icône au bouton, du texte au lien. */
+const INTERACTIVE =
+  'a[href], button, summary, label, input, select, textarea, [role="button"], [role="link"], [role="menuitem"], ' +
+  '[role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="option"], [contenteditable]:not([contenteditable="false"])';
+
+/** Chemin, requête et fragment de la page courante, nettoyés. */
+export function currentPath(): string {
+  try {
+    const url = new URL(redactUrl(location.href));
+    return clip(`${url.pathname}${url.search}${url.hash}`, LIMITS.stepPath);
+  } catch {
+    return "";
+  }
+}
+
+function isTextField(el: Element): boolean {
+  if (el instanceof HTMLTextAreaElement) return true;
+  if (el instanceof HTMLInputElement) return TEXT_INPUTS.has(el.type);
+  return (el as HTMLElement).isContentEditable === true;
+}
+
+function isFormControl(el: Element): boolean {
+  if (el instanceof HTMLInputElement) return !["button", "submit", "reset", "image"].includes(el.type);
+  return el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement || (el as HTMLElement).isContentEditable === true;
+}
+
+/** Champ associé à un <label> : le clic sur le libellé d'une case à cocher devient l'étape « change » du champ. */
+function labelControl(label: Element): boolean {
+  if (!(label instanceof HTMLLabelElement)) return false;
+  return Boolean(label.control ?? label.querySelector("input, select, textarea"));
+}
+
+/** Élément d'origine de l'événement, y compris dans un composant à shadow root ouvert. */
+function eventElement(e: Event): Element | null {
+  const first = e.composedPath?.()[0] ?? e.target;
+  if (first instanceof Element) return first;
+  return e.target instanceof Element ? e.target : null;
+}
+
+/**
+ * Enregistre les dernières actions du testeur dans un tampon borné, pour que le ticket dise comment
+ * reproduire. Écoute en phase de capture sur window (l'app ne peut pas nous les cacher), ignore tout
+ * ce qui vient du widget, et ne lit jamais la valeur d'un champ.
+ */
+function recordSteps(options: RecorderOptions, recording: () => boolean, cleanups: Array<() => void>): StepEntry[] {
+  const steps: StepEntry[] = [];
+  const mask = options.mask;
+  const keyLabels = options.keyLabels ?? { Enter: "Enter", Escape: "Escape" };
+  /** Dernier champ saisi : les frappes suivantes dans le même champ mettent l'étape à jour. */
+  let typing: Element | null = null;
+  let lastPath = currentPath();
+
+  const fromWidget = (e: Event) => {
+    const host = options.exclude;
+    if (!host) return false;
+    if (e.composedPath?.().includes(host)) return true;
+    return e.target instanceof Node && (e.target === host || host.contains(e.target));
+  };
+
+  const push = (type: StepEntry["type"], label: string, path: string | null = currentPath()) => {
+    if (!recording()) return;
+    const step: StepEntry = { type, label: clip(label, LIMITS.stepLabel), at: now() };
+    if (path) step.path = path;
+    steps.push(step);
+    if (steps.length > LIMITS.steps) steps.shift();
+    typing = null;
+  };
+
+  // Chaque écouteur est protégé : une erreur ici ne doit jamais remonter dans la page.
+  const safe =
+    <E extends Event>(handler: (e: E) => void) =>
+    (e: E) => {
+      try {
+        if (!fromWidget(e)) handler(e);
+      } catch {
+        // Comptabilité seulement.
+      }
+    };
+
+  const onClick = safe((e: MouseEvent) => {
+    const el = eventElement(e);
+    if (!el) return;
+    const target = el.closest(INTERACTIVE) ?? el;
+    // Champs et libellés de cases : l'étape « input » ou « change » qui suit dit mieux ce qui s'est passé.
+    if (isFormControl(target) || labelControl(target)) return;
+    push("click", shortLabel(target, mask));
+  });
+
+  const onInput = safe((e: Event) => {
+    const el = eventElement(e);
+    if (!el || !isTextField(el)) return;
+    const last = steps[steps.length - 1];
+    if (typing === el && last?.type === "input") {
+      last.at = now();
+      return;
+    }
+    push("input", fieldLabel(el, mask));
+    typing = el;
+  });
+
+  const onChange = safe((e: Event) => {
+    const el = eventElement(e);
+    // Un champ texte a déjà son étape « input » : son « change » (à la perte du focus) n'apporte rien.
+    if (!el || isTextField(el) || !isFormControl(el)) return;
+    push("change", fieldLabel(el, mask));
+  });
+
+  const onSubmit = safe((e: SubmitEvent) => {
+    const form = eventElement(e);
+    if (!(form instanceof HTMLFormElement)) return;
+    const name = squash(form.getAttribute("aria-label")) || squash(form.getAttribute("name")) || squash(form.id);
+    if (name) push("submit", `form « ${clip(name, 60)} »`);
+    else push("submit", e.submitter ? shortLabel(e.submitter, mask) : "form");
+  });
+
+  const onKeydown = safe((e: KeyboardEvent) => {
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    if (e.repeat || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+    const el = eventElement(e);
+    // Entrée dans une zone de texte : un retour à la ligne, pas une action.
+    if (e.key === "Enter" && el && (el instanceof HTMLTextAreaElement || (el as HTMLElement).isContentEditable)) return;
+    const where =
+      el && el !== document.body && el !== document.documentElement
+        ? isFormControl(el)
+          ? fieldLabel(el, mask)
+          : shortLabel(el, mask)
+        : "";
+    push("key", where ? `${keyLabels[e.key]} · ${where}` : keyLabels[e.key]);
+  });
+
+  const onNavigate = () => {
+    try {
+      const path = currentPath();
+      if (!path || path === lastPath) return; // replaceState sur la même URL (restauration du défilement…)
+      lastPath = path;
+      push("navigate", path, null);
+    } catch {
+      // Idem.
+    }
+  };
+
+  // Point de départ : la page où commence l'enregistrement.
+  if (lastPath) push("navigate", lastPath, null);
+
+  const listeners: Array<[string, EventListener]> = [
+    ["click", onClick as EventListener],
+    ["input", onInput],
+    ["change", onChange],
+    ["submit", onSubmit as EventListener],
+    ["keydown", onKeydown as EventListener],
+  ];
+  for (const [type, listener] of listeners) window.addEventListener(type, listener, { capture: true, passive: true });
+  window.addEventListener("popstate", onNavigate);
+  window.addEventListener("hashchange", onNavigate);
+  cleanups.push(() => {
+    for (const [type, listener] of listeners) window.removeEventListener(type, listener, { capture: true });
+    window.removeEventListener("popstate", onNavigate);
+    window.removeEventListener("hashchange", onNavigate);
+  });
+
+  // Routeurs des SPA : pushState et replaceState ne déclenchent aucun événement, on les enveloppe.
+  // Même règle que pour fetch : à l'arrêt, on ne retire notre enveloppe que si elle est encore en place.
+  if (typeof history !== "undefined") {
+    for (const method of ["pushState", "replaceState"] as const) {
+      const original = history[method];
+      if (typeof original !== "function") continue;
+      const wrapper = function (this: History, ...args: Parameters<History["pushState"]>) {
+        const result = original.apply(this, args);
+        onNavigate();
+        return result;
+      };
+      history[method] = wrapper;
+      cleanups.push(() => {
+        if (history[method] === wrapper) history[method] = original;
+      });
+    }
+  }
+
+  return steps;
+}
+
+const squash = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
 
 const now = () => new Date().toISOString();
 const elapsed = (started: number) => Math.max(0, Math.round(performance.now() - started));

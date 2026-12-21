@@ -2,14 +2,20 @@
 
 Les retours de recette, directement en tickets.
 
-Sur une app en recette, le testeur clique sur **Signaler**, puis sur un élément, ou dessine une zone. Il choisit le type de retour (bug, amélioration, idée, question), écrit deux lignes et envoie. Le ticket arrive dans **Multica** avec tout le contexte :
-- la capture ;
+Sur une app en recette, le testeur clique sur **Signaler**, puis sur un élément, ou dessine une zone. Il choisit le type de retour (bug, amélioration, idée, question), écrit deux lignes et envoie. Le ticket arrive dans **Multica, GitHub, GitLab, Jira ou Linear** avec tout le contexte :
+- la capture, que le testeur peut annoter (flèche, cadre, texte, flou) ;
+- les **étapes qui ont mené au problème** (clics, champs, navigations, sans aucune valeur saisie) ;
 - la page et l'élément ciblé (jusqu'au fichier source et à la ligne) ;
 - le navigateur ;
 - les erreurs console et les requêtes en échec.
 
+Côté testeur :
+- **« Déjà signalé ? »** : le widget propose les tickets proches, pour commenter au lieu de créer un doublon.
+- **« Mes retours »** : le testeur suit ses tickets, et valide ou rouvre ceux qui sont à revalider.
+- **Hors ligne** : un retour envoyé sans réseau part dès que la connexion revient.
+
 ```
-App en recette ──(widget)──▶ Hub Snapticket ──(jeton, côté serveur)──▶ Multica
+App en recette ──(widget)──▶ Hub Snapticket ──(jeton, côté serveur)──▶ Multica, GitHub, GitLab, Jira, Linear
 ```
 
 Marche avec n'importe quel front : React, Next.js, Vue, Nuxt, Angular, Svelte, Solid, Astro, ou une simple page HTML.
@@ -41,8 +47,11 @@ Le hub reçoit les retours et crée les tickets. Il garde le jeton Multica : le 
 
 ```bash
 docker build -f apps/hub/Dockerfile -t snapticket-hub .
-docker run -p 3000:3000 -e MULTICA_TOKEN=mul_xxx -e SNAPTICKET_CONFIG_JSON="$(cat snapticket.json)" snapticket-hub
+docker run -p 3000:3000 -v snapticket-data:/data \
+  -e MULTICA_TOKEN=mul_xxx -e SNAPTICKET_CONFIG_JSON="$(cat snapticket.json)" snapticket-hub
 ```
+
+Le volume `/data` garde la mémoire des tickets (doublons, « Mes retours ») entre deux redémarrages.
 
 **Viser le bon Multica :**
 
@@ -54,7 +63,9 @@ docker run -p 3000:3000 -e MULTICA_TOKEN=mul_xxx -e SNAPTICKET_CONFIG_JSON="$(ca
 | `MULTICA_TOKEN` | Un jeton personnel (**Settings → Tokens**) du compte qui créera les tickets. Il se passe dans l'environnement, jamais dans le fichier. |
 | `projectId`, `agentId` | Les UUID du projet et de l'agent dans Multica. |
 
-Pour essayer sans Multica, utilisez `"provider": "memory"`. Les tickets s'affichent alors sur `http://localhost:3000/tickets`.
+**Un autre outil ?** Indiquez `"provider": "github"`, `"gitlab"`, `"jira"` ou `"linear"`, et passez son secret dans l'environnement (`GITHUB_TOKEN`, `GITLAB_TOKEN`, `JIRA_TOKEN` ou `LINEAR_API_KEY`). La cible de chaque projet est décrite dans la [référence](docs/reference.md#outils-de-tickets).
+
+Pour essayer sans aucun outil, utilisez `"provider": "memory"`. Les tickets s'affichent alors sur `http://localhost:3000/tickets`.
 
 ## 2. Ajouter le widget
 

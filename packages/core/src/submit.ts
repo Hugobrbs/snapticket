@@ -1,4 +1,4 @@
-import type { HeaderMap, SnapReport, SubmitResult } from "./types";
+import type { SnapReport, SubmitResult } from "./types";
 
 export class SubmitError extends Error {
   constructor(
@@ -14,7 +14,8 @@ export interface SendOptions {
   endpoint: string;
   report: SnapReport;
   screenshot?: Blob | null;
-  headers?: HeaderMap;
+  /** En-têtes de l'option headers, plus la clé du testeur (X-Snapticket-Key). */
+  headers?: HeadersInit;
   credentials?: RequestCredentials;
   /** Annule l'envoi (fermeture du formulaire, délai dépassé). */
   signal?: AbortSignal;

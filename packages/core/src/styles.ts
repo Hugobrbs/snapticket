@@ -67,6 +67,17 @@ button, input, textarea { font: inherit; color: inherit; letter-spacing: inherit
 button { cursor: pointer; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--st-accent); outline-offset: 2px; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 /* Bouton flottant ------------------------------------------------------------ */
 .launcher {
@@ -88,6 +99,18 @@ button { cursor: pointer; }
 .launcher:hover { background: var(--st-accent-hover); transform: translateY(-2px); }
 .launcher:active { transform: translateY(0) scale(0.97); }
 .launcher svg { width: 18px; height: 18px; }
+/* Ticket à valider : point rouge cerclé de blanc, visible quelle que soit la couleur du lanceur. */
+.launcher-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--st-danger);
+  box-shadow: 0 0 0 2px #ffffff, 0 2px 6px rgba(14, 18, 27, 0.3);
+  animation: st-pop 0.35s var(--st-ease) both;
+}
 .pos-bottom-right { right: var(--st-x); bottom: var(--st-y); }
 .pos-bottom-left { left: var(--st-x); bottom: var(--st-y); }
 .pos-top-right { right: var(--st-x); top: var(--st-y); }
@@ -139,8 +162,11 @@ button { cursor: pointer; }
   top: 16px;
   left: 50%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  justify-content: center;
+  gap: 6px 12px;
+  max-width: calc(100vw - 24px);
   padding: 6px 6px 6px 16px;
   border-radius: 14px;
   background: var(--st-bg);
@@ -149,6 +175,19 @@ button { cursor: pointer; }
   cursor: default;
   transform: translateX(-50%);
   animation: st-drop 0.35s var(--st-ease) both;
+}
+.hint > span { white-space: normal; }
+.hint .count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--st-accent);
+  color: var(--st-on-accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
 }
 .hint kbd {
   padding: 1px 6px;
@@ -209,6 +248,7 @@ button { cursor: pointer; }
 .btn.primary:hover { background: var(--st-accent-hover); }
 .btn.primary:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--st-bg), 0 0 0 4px var(--st-accent-ring); }
 .btn:disabled { cursor: progress; opacity: 0.75; transform: none; }
+.btn svg { width: 16px; height: 16px; flex-shrink: 0; }
 .btn.small { height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
 .btn.ghost { background: transparent; box-shadow: none; color: var(--st-muted); }
 .btn.ghost:hover { background: var(--st-weak); color: var(--st-fg); }
@@ -311,6 +351,7 @@ button { cursor: pointer; }
 }
 .preview-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -318,8 +359,10 @@ button { cursor: pointer; }
   font-size: 12px;
   color: var(--st-muted);
 }
-.preview-meta span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.preview-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.preview-meta > span { flex: 1; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.btn.annotate { color: var(--st-accent); box-shadow: 0 0 0 1px var(--st-accent-ring) inset; }
+.btn.annotate:hover { background: var(--st-accent-soft); color: var(--st-accent); }
 
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 fieldset:not([hidden]) { animation: st-rise 0.35s var(--st-ease) both; }
@@ -405,7 +448,75 @@ textarea.input { min-height: 96px; resize: vertical; }
 .toast.pos-top-right, .toast.pos-top-left { top: calc(var(--st-y) + 56px); }
 .toast a { color: var(--st-accent); font-weight: 500; text-decoration: none; }
 .toast a:hover { text-decoration: underline; }
-.toast .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--st-success); box-shadow: 0 0 0 4px color-mix(in srgb, var(--st-success) 18%, transparent); }
+.toast .dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--st-success); box-shadow: 0 0 0 4px color-mix(in srgb, var(--st-success) 18%, transparent); }
+/* En file d'attente : point de la couleur principale qui pulse doucement. */
+.toast .dot.pending { background: var(--st-accent); box-shadow: 0 0 0 4px var(--st-accent-ring); animation: st-pulse 1.6s ease-in-out infinite; }
+
+/* Tickets : pastilles de statut, clés ---------------------------------------- */
+.status {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--st-weak);
+  color: var(--st-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 0 0 1px var(--st-border) inset;
+}
+.status-open { color: var(--st-fg); box-shadow: 0 0 0 1px var(--st-border-strong) inset; }
+.status-in_progress { background: var(--st-accent-soft); color: var(--st-accent); box-shadow: none; }
+.status-to_validate { background: var(--st-accent); color: var(--st-on-accent); box-shadow: none; }
+/* Vert assombri (ou éclairci en thème sombre) vers la couleur du texte : lisible sur la pastille teintée. */
+.status-done {
+  background: color-mix(in srgb, var(--st-success) 14%, var(--st-bg));
+  color: color-mix(in srgb, var(--st-success) 55%, var(--st-fg));
+  box-shadow: none;
+}
+.ticket-key {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--st-weak);
+  color: var(--st-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 20px;
+  box-shadow: 0 0 0 1px var(--st-border) inset;
+}
+.ticket-link { color: var(--st-accent); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.ticket-link:hover { text-decoration: underline; }
+
+/* Déjà signalé ? ---------------------------------------------------------------- */
+.similar {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--st-weak);
+  box-shadow: 3px 0 0 var(--st-accent) inset, 0 0 0 1px var(--st-border) inset;
+}
+.similar:not([hidden]) { animation: st-rise 0.35s var(--st-ease) both; }
+.similar-title { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; margin: 0; font-size: 13px; color: var(--st-muted); }
+.similar-title strong { font-size: 14px; font-weight: 500; color: var(--st-fg); }
+.similar-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.similar-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 8px 8px 10px;
+  border-radius: 10px;
+  background: var(--st-bg);
+  box-shadow: 0 0 0 1px var(--st-border) inset;
+}
+.similar-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 160px; }
+.similar-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.similar-side { display: flex; align-items: center; gap: 8px; }
 
 @keyframes st-fade { from { opacity: 0; } }
 @keyframes st-fade-out { to { opacity: 0; } }
@@ -417,6 +528,7 @@ textarea.input { min-height: 96px; resize: vertical; }
 @keyframes st-dialog-in { from { opacity: 0; transform: translateY(12px) scale(0.96); } }
 @keyframes st-dialog-out { to { opacity: 0; transform: translateY(6px) scale(0.98); } }
 @keyframes st-spin { to { transform: rotate(360deg); } }
+@keyframes st-pulse { 50% { opacity: 0.45; } }
 @keyframes st-shake {
   20%, 60% { transform: translateX(-4px); }
   40%, 80% { transform: translateX(4px); }

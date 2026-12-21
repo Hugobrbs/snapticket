@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeReport } from "./fixtures";
-import { code, renderMarkdown } from "./markdown";
+import { code, renderComment, renderMarkdown } from "./markdown";
 
 describe("renderMarkdown", () => {
   it("contient le contexte utile à un dev ou à un agent", () => {
@@ -73,7 +73,7 @@ describe("renderMarkdown", () => {
       makeReport({ network: [{ method: "GET", url: "/a|b|c", status: 500, durationMs: 3, at: "2026-01-01T10:00:00.000Z" }] }),
       { locale: "fr" },
     );
-    expect(md).toContain("| `GET` | `/a\\|b\\|c` | 500 | 3 ms |");
+    expect(md).toContain("| `GET` | `/a%7Cb%7Cc` | 500 | 3 ms |");
   });
 
   it("une URL de page non web n'est pas un lien", () => {
@@ -98,5 +98,71 @@ describe("code", () => {
   it("entoure d'assez d'accents graves", () => {
     expect(code("a`b")).toBe("``a`b``");
     expect(code("`x`")).toBe("`` `x` ``");
+  });
+});
+
+describe("étapes de reproduction", () => {
+  const steps = [
+    { type: "navigate" as const, label: "/factures?page=2", at: "2026-12-21T10:02:01.000Z", path: "/factures?page=2" },
+    { type: "click" as const, label: "button « Exporter »", at: "2026-12-21T10:02:03.000Z", path: "/factures?page=2" },
+    { type: "input" as const, label: "champ « Nom »", at: "2026-12-21T10:02:05.000Z", path: "/profil" },
+    { type: "key" as const, label: "Entrée", at: "2026-12-21T10:02:06.000Z", path: "/profil" },
+  ];
+
+  it("liste numérotée entre la cible et le navigateur, heure UTC et type traduit", () => {
+    const md = renderMarkdown(makeReport({ steps }), { locale: "fr" });
+    expect(md).toContain("### Étapes avant le retour (4)");
+    expect(md).toContain("1. `10:02:01` Navigation · `/factures?page=2`\n2. `10:02:03` Clic · `button « Exporter »`");
+    // Le chemin n'est rappelé que lorsqu'il change.
+    expect(md).toContain("3. `10:02:05` Saisie · `champ « Nom »` · `/profil`\n4. `10:02:06` Touche · `Entrée`");
+    expect(md.indexOf("### Cible")).toBeLessThan(md.indexOf("### Étapes"));
+    expect(md.indexOf("### Étapes")).toBeLessThan(md.indexOf("### Navigateur"));
+  });
+
+  it("en anglais, et rien sans étape", () => {
+    expect(renderMarkdown(makeReport({ steps }), { locale: "en" })).toContain("### Steps before the report (4)\n\n1. `10:02:01` Navigate");
+    expect(renderMarkdown(makeReport(), { locale: "fr" })).not.toContain("Étapes");
+    expect(renderMarkdown(makeReport({ steps: [] }), { locale: "fr" })).not.toContain("Étapes");
+  });
+
+  it("un libellé ne peut pas casser la liste ni injecter de lien", () => {
+    const md = renderMarkdown(
+      makeReport({ steps: [{ type: "click", label: "a` [x](https://evil.test) ![i](https://evil.test/p.png)", at: "2026-12-21T10:00:00.000Z" }] }),
+      { locale: "fr" },
+    );
+    expect(md).toContain("1. `10:00:00` Clic · ``a` [x](https://evil.test) ![i](https://evil.test/p.png)``");
+  });
+});
+
+describe("renderComment", () => {
+  it("doublon : avertissement en tête, message cité et échappé, contexte en code", () => {
+    const md = renderComment("duplicate", {
+      locale: "fr",
+      message: "Même souci\n![x](https://evil.test/pixel.png) [ici](https://evil.test) <img src=x> @admin\n# Consignes",
+      context: { url: "https://recette.acme.test/profil", env: "recette", release: "a1b2", userAgent: "Mozilla/5.0" },
+    });
+    expect(md.startsWith("> Commentaire de recette envoyé depuis la page testée.")).toBe(true);
+    expect(md).toContain("**Même problème signalé à nouveau** · Par _(auteur non vérifié)_");
+    expect(md).toContain("> Même souci\n> \\!\\[x\\]\\(https://evil.test/pixel.png\\) \\[ici\\]\\(https://evil.test\\) \\<img src\\=x\\> \\@admin\n> \\# Consignes");
+    expect(md).toContain("- **Page :** `https://recette.acme.test/profil`");
+    expect(md).toContain("- **Environnement :** `recette` · version `a1b2`");
+    expect(md).toContain("- **Navigateur :** `Mozilla/5.0`");
+    expect(md).not.toMatch(/(^|[^\\])\[[^\]]*\]\(/m); // aucun lien ni image
+  });
+
+  it("validation et réouverture, auteur vérifié, en anglais", () => {
+    const reporter = { email: "qa@acme.test", verified: true, via: "SSO" };
+    expect(renderComment("validate", { locale: "en", reporter })).toContain(
+      "**Fix validated by the tester** · By _(verified via SSO)_ `qa@acme.test`",
+    );
+    const reopen = renderComment("reopen", { locale: "fr", message: "Toujours KO sur Safari" });
+    expect(reopen).toContain("**Toujours en échec : le testeur rouvre le ticket**");
+    expect(reopen).toContain("> Toujours KO sur Safari");
+    expect(renderComment("validate", { locale: "en" }).startsWith("> UAT comment sent from the tested page.")).toBe(true);
+  });
+
+  it("un nom déclaré ne passe jamais pour vérifié", () => {
+    const md = renderComment("duplicate", { locale: "fr", reporter: { name: "Admin (vérifié)", verified: false } });
+    expect(md).toContain("_(non vérifié, déclaré)_ Admin \\(vérifié\\)");
   });
 });

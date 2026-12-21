@@ -28,3 +28,32 @@ export {
 } from "./providers/multica";
 export { memoryProvider, type MemoryProviderOptions, type StoredTicket } from "./providers/memory";
 export type { Identity, Locale, ProjectConfig, Provider, Screenshot, TicketInput, TicketResult } from "./types";
+
+// Recette v2 : étapes, commentaires, store des tickets, actions du widget (Mes retours, doublons).
+export { renderComment, type CommentKind, type CommentOptions } from "./markdown";
+export { memoryStore, type MemoryStoreOptions, type TicketRecord, type TicketStore } from "./store";
+export type { MyTicket, SimilarTicket } from "./actions";
+export type { Step } from "./schema";
+export type { StoredComment } from "./providers/memory";
+export type { CommentInput, StatusChangeInput, TicketRef, TicketStatus, TicketStatusInfo } from "./types";
+
+// Autres outils de tickets.
+export {
+  github,
+  GitHubError,
+  DEFAULT_GITHUB_LABELS,
+  GITHUB_ASSETS_BRANCH,
+  type GitHubOptions,
+  type GitHubTarget,
+} from "./providers/github";
+export { gitlab, GitLabError, DEFAULT_GITLAB_LABELS, type GitLabOptions, type GitLabTarget } from "./providers/gitlab";
+export {
+  jira,
+  JiraError,
+  DEFAULT_JIRA_PRIORITIES,
+  type JiraDeployment,
+  type JiraOptions,
+  type JiraTarget,
+} from "./providers/jira";
+export { markdownToAdf, markdownToWiki } from "./providers/jira-format";
+export { linear, LinearError, type LinearOptions, type LinearTarget } from "./providers/linear";
