@@ -36,3 +36,22 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm lint:packages
+
+  hub-image:
+    name: Image Docker du hub
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Construire l'image
+        run: docker build -f apps/hub/Dockerfile -t snapticket-hub:ci .
+      - name: Démarrer le hub et vérifier /health
+        run: |
+          docker run -d --name hub -p 3000:3000 -e GITLAB_TOKEN=ci \
+            -e 'SNAPTICKET_CONFIG_JSON={"provider":"gitlab","projects":{"app":{"origins":["https://recette.app.test"],"target":{"projectId":1}}}}' \
+            snapticket-hub:ci
+          for i in $(seq 1 20); do curl -fsS http://localhost:3000/health && exit 0; sleep 1; done
+          docker logs hub
+          exit 1
