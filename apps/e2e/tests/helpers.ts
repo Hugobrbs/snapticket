@@ -5,6 +5,10 @@ import { expect, type APIRequestContext, type Locator, type Page } from "@playwr
 export interface Ticket {
   id: string;
   key: string;
+  /** report.project : clé de l'app (data-project ou snapticket.config.json). */
+  project: string;
+  /** Cible effective reçue par l'outil : celle du serveur, précisée par l'app. */
+  target: Record<string, unknown> | null;
   title: string;
   status: string;
   markdown: string;

@@ -107,6 +107,44 @@ En TypeScript, déclarez le global une fois : `declare global { interface Window
 
 Si l'app a une CSP, ajoutez le domaine du hub à `script-src` et `connect-src`.
 
+### Config dans le projet
+
+Les réglages du widget et la cible des tickets peuvent vivre dans le code de chaque app, dans un `snapticket.config.json` versionné. Le hub reste unique pour toute l'organisation : une nouvelle app n'y change rien (entrée `"*"`, voir la [section 5](#5-configuration-complète-du-hub)).
+
+```jsonc
+// public/snapticket.config.json, servi par l'app
+{
+  "$schema": "https://snapticket.example.com/snapticket.schema.json", // autocomplétion, servie par le hub
+  "project": "mon-app",            // clé du projet dans le hub (ou son entrée "*")
+  "locale": "fr",
+  "position": "bottom-right",
+  "accentColor": "#45277F",
+  "maxCaptures": 5,                // le hub doit en accepter autant (maxScreenshots)
+  "dictation": { "lang": "fr-FR" },
+  "types": [{ "id": "bug", "severity": true }, { "id": "improvement" }, { "id": "idea" }, { "id": "question" }],
+
+  // Où et comment créer les tickets. Le hub doit l'autoriser (appTarget), sinon les retours sont refusés.
+  "target": {
+    "projectId": "2b7c4c1e-8d3f-4a6b-9f10-5e2d7a1c9b40", // projet Multica de l'app
+    "agentId": "9d0e6f3a-1b2c-4d5e-8f70-a1b2c3d4e5f6",   // assigné seulement si l'auteur est vérifié
+    // Colonne, priorité, labels et agent par type, fusionnés avec le routage du hub champ par champ.
+    "routing": {
+      "bug": { "status": "todo", "priority": "high", "labels": ["bug"] },
+      "idea": { "status": "backlog" }
+    },
+    "reopenStatus": "todo",    // colonne d'un ticket rouvert (« Toujours KO »)
+    "dictationLabel": "dictée" // libellé des tickets dictés
+  }
+}
+```
+
+Le vrai fichier est du JSON strict, sans commentaires : l'éditeur affiche les mêmes explications grâce à `$schema`.
+
+- **Balise du hub** : `data-config="/snapticket.config.json"` à la place de `data-project`. Les autres `data-*` l'emportent sur le fichier, qui n'est lu que sur l'origine de la page.
+- **React, Vue, Angular…** : importez le fichier, puis ``window.Snapticket.init({ ...config, endpoint: `${hub}/v1/reports` })``.
+- L'endpoint, l'activation (section 3) et l'utilisateur restent dans le code ou l'environnement de l'app.
+- Avec GitHub, GitLab, Jira ou Linear, `target` ne règle que les labels et statuts par type : le dépôt, le projet ou l'équipe restent dans le hub ([détail](docs/reference.md#config-dans-le-projet)).
+
 ## 3. Activer seulement en préprod
 
 Deux verrous indépendants :
@@ -123,7 +161,7 @@ Par défaut :
 - une amélioration va en backlog, assignée sans lancer l'agent ;
 - une idée ou une question va en backlog, non assignée.
 
-Tout se règle par projet dans `target.routing`.
+Tout se règle dans `target.routing` : par projet dans le hub, ou par l'app dans son `snapticket.config.json`.
 
 ## 5. Configuration complète du hub
 
@@ -192,6 +230,19 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
       "dictationBrief": "Reformule la dictée en ticket : étapes, résultat attendu, résultat obtenu. Appuie-toi sur les captures.",
       // Libellé ajouté aux tickets dictés. Défaut : "dictée" (fr) ou "dictation" (en). false : aucun.
       "dictationLabel": "dictée",
+    },
+
+    // Toute app sans entrée à son nom : un seul hub pour toute l'organisation, chaque app réglée par son
+    // snapticket.config.json. Même contrôle d'origine ; limite de débit par clé de projet réelle.
+    "*": {
+      "origins": ["https://*.example.com", "http://localhost:5173"],
+      // L'app choisit sa cible (projet, colonnes, labels…), fusionnée sur "target" ci-dessous. true, ou
+      // { "projectIds": […] } pour limiter les projets qu'elle peut viser. Défaut : false (retour refusé).
+      // À réserver à un hub aux auteurs vérifiés (cloudflareAccess, requireIdentity).
+      "appTarget": { "projectIds": ["2b7c4c1e-8d3f-4a6b-9f10-5e2d7a1c9b40"] },
+      "target": { "routing": { "bug": { "labels": ["bug", "recette"] } } }, // défauts de toutes les apps
+      // Jamais choisie par l'app : la consigne de confiance reste ici, pour toutes les apps.
+      "dictationBrief": "Reformule la dictée en ticket : étapes, résultat attendu, résultat obtenu.",
     },
   },
 

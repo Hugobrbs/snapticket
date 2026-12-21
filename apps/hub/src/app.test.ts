@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { memoryProvider, type MulticaTarget, type Provider } from "@snapticket/server";
+import { memoryProvider, multica, type MulticaTarget, type Provider } from "@snapticket/server";
 import { createHub } from "./app";
 import { configWarnings, loadConfig } from "./config";
 
@@ -127,6 +127,98 @@ describe("avertissements de configuration", () => {
     expect(warnings).toMatch(/a : agentId configuré sans identité vérifiée/);
     expect(warnings).toMatch(/b : origins \["\*"\]/);
     expect(warnings).toMatch(/b : allowUnverifiedAgent/);
+  });
+});
+
+describe("config dans le projet : entrée \"*\" et appTarget", () => {
+  const APP_PROJECT = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const hubConfig = (extra: object = {}, projects: object = {}) =>
+    loadConfig({
+      MULTICA_TOKEN: "mul_test",
+      SNAPTICKET_CONFIG_JSON: JSON.stringify({
+        locale: "fr",
+        multica: { apiUrl: "https://api.multica.test", workspace: "acme" },
+        projects: {
+          "*": {
+            origins: ["https://*.example.com", "http://localhost:5173"],
+            target: { routing: { bug: { labels: ["recette"] } } },
+            appTarget: { projectIds: [APP_PROJECT] },
+            dictationBrief: "Rédige le ticket.",
+          },
+          ...projects,
+        },
+        ...extra,
+      }),
+    });
+
+  it("charge l'entrée \"*\" et appTarget ; refuse un appTarget mal écrit", () => {
+    const config = hubConfig();
+    expect(config.projects["*"]).toMatchObject({ appTarget: { projectIds: [APP_PROJECT] }, dictationBrief: "Rédige le ticket." });
+    expect(hubConfig({}, { nomme: { appTarget: true } }).projects.nomme!.appTarget).toBe(true);
+    for (const bad of [{ appTarget: "oui" }, { appTarget: { projects: [] } }, { appTarget: { projectIds: [""] } }]) {
+      expect(() => hubConfig({}, { nomme: bad })).toThrow(/appTarget/);
+    }
+  });
+
+  it("avertit : appTarget sans identité vérifiée, origine \"*\" sur l'entrée \"*\"", () => {
+    const warnings = configWarnings(hubConfig({}, { libre: { appTarget: true, origins: ["https://libre.example.com"] } })).join("\n");
+    expect(warnings).toMatch(/\* : appTarget sans requireIdentity ni cloudflareAccess .* projets de appTarget\.projectIds/);
+    expect(warnings).toMatch(/libre : appTarget sans requireIdentity ni cloudflareAccess .* n'importe quel projet du workspace/);
+    const verified = configWarnings(hubConfig({ cloudflareAccess: { teamDomain: "acme.cloudflareaccess.com", audience: "aud" } })).join("\n");
+    expect(verified).not.toMatch(/appTarget/);
+    const open = configWarnings(hubConfig({}, { "*": { origins: ["*"], appTarget: true } })).join("\n");
+    expect(open).toMatch(/\* : origins \["\*"\] accepte les rapports de n'importe quel site, sous n'importe quel nom de projet/);
+  });
+
+  it("un retour d'une app non listée passe par \"*\" avec la cible de son snapticket.config.json", async () => {
+    const createTicket = vi.fn(async () => ({ id: "1", key: "APP-1" }));
+    const hub = createHub(hubConfig(), { name: "fake", createTicket, parseAppTarget: (raw: unknown) => raw as object });
+    const post = (target: object, origin = "https://recette.example.com") =>
+      hub(
+        new Request("https://hub.test/v1/reports?project=mon-app", {
+          method: "POST",
+          headers: { "content-type": "application/json", origin },
+          body: JSON.stringify({ ...report, id: crypto.randomUUID(), project: "mon-app", target }),
+        }),
+      );
+    const target = { projectId: APP_PROJECT, routing: { bug: { status: "backlog" } } };
+    expect((await post(target)).status).toBe(201);
+    expect(createTicket).toHaveBeenCalledWith(
+      expect.objectContaining({ target: { projectId: APP_PROJECT, routing: { bug: { labels: ["recette"], status: "backlog" } } } }),
+    );
+    expect((await post({ projectId: PROJECT })).status).toBe(400);
+    expect((await post(target, "https://evil.test")).status).toBe(403);
+  });
+
+  it("la consigne de l'entrée \"*\" sert aux retours dictés de toutes les apps", async () => {
+    const provider = memoryProvider();
+    const hub = createHub(hubConfig(), provider as never);
+    const res = await hub(
+      new Request("https://hub.test/v1/reports?project=autre-app", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://localhost:5173" },
+        body: JSON.stringify({
+          ...report,
+          project: "autre-app",
+          dictation: { transcript: "Le login échoue", lang: "fr-FR", engine: "local", durationMs: 2000 },
+        }),
+      }),
+    );
+    expect(res.status).toBe(201);
+    expect(provider.tickets[0]!.markdown.startsWith("### Consigne pour l'agent\n\nRédige le ticket.")).toBe(true);
+  });
+
+  it("sert le schéma de snapticket.config.json, pour l'autocomplétion", async () => {
+    const hub = createHub(hubConfig(), multica({ apiUrl: "https://api.multica.test", token: "t", workspace: "acme" }));
+    const res = await hub(new Request("https://hub.test/snapticket.schema.json"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/schema+json");
+    expect(res.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
+    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+    const schema = (await res.json()) as { properties: Record<string, unknown> };
+    expect(schema.properties).toHaveProperty("target");
+    const etag = res.headers.get("etag")!;
+    expect((await hub(new Request("https://hub.test/snapticket.schema.json", { headers: { "if-none-match": etag } }))).status).toBe(304);
   });
 });
 

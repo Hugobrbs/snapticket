@@ -73,11 +73,18 @@ export type ProviderName = keyof typeof TARGETS;
 
 const Project = z.object({
   origins: z.array(z.string()).optional(),
-  /** Validée ensuite selon le fournisseur choisi. */
+  /** Validée ensuite selon le fournisseur choisi. Avec appTarget : les défauts, précisés par chaque app. */
   target: z.record(z.string(), z.unknown()).default({}),
   /**
+   * L'app peut préciser la cible dans son snapticket.config.json (champ target) : true, ou
+   * { projectIds: [...] } pour limiter les projets qu'elle peut viser. Défaut : false (retours refusés).
+   */
+  appTarget: z
+    .union([z.boolean(), z.strictObject({ projectIds: z.array(z.string().trim().min(1)).max(500).optional() })])
+    .optional(),
+  /**
    * Consigne de l'équipe pour l'agent, en tête des tickets dictés, avant la zone non fiable. Texte de
-   * confiance : il vient de ce fichier, jamais d'un testeur. Défaut : aucune.
+   * confiance : il vient de ce fichier, jamais d'un testeur ni d'une app. Défaut : aucune.
    */
   dictationBrief: z.string().trim().min(1).max(4000).optional(),
   /** Libellé des tickets dictés. Défaut : « dictée » (fr) ou « dictation » (en). false : aucun. */
@@ -104,6 +111,7 @@ const Config = z
     linear: z.object({ apiUrl: z.url().optional() }).optional(),
     /** URL publique du hub, pour les liens vers les tickets en mode memory. Défaut : http://localhost:PORT */
     publicUrl: z.url().optional(),
+    /** Un projet par app, par clé (data-project ou project du snapticket.config.json) ; "*" sert à toutes les autres. */
     projects: z.record(z.string(), Project).refine((p) => Object.keys(p).length > 0, "Au moins un projet"),
     cloudflareAccess: z
       .object({ teamDomain: z.string(), audience: z.union([z.string(), z.array(z.string())]) })
@@ -171,7 +179,20 @@ export function configWarnings(config: HubConfig): string[] {
   }
   for (const [name, project] of Object.entries(config.projects)) {
     if (project.origins?.includes("*")) {
-      warnings.push(`${name} : origins ["*"] accepte les rapports de n'importe quel site`);
+      warnings.push(
+        name === "*"
+          ? `* : origins ["*"] accepte les rapports de n'importe quel site, sous n'importe quel nom de projet`
+          : `${name} : origins ["*"] accepte les rapports de n'importe quel site`,
+      );
+    }
+    if (project.appTarget && !config.requireIdentity && !config.cloudflareAccess) {
+      const reach =
+        typeof project.appTarget === "object" && project.appTarget.projectIds
+          ? "n'importe lequel des projets de appTarget.projectIds"
+          : "n'importe quel projet du workspace";
+      warnings.push(
+        `${name} : appTarget sans requireIdentity ni cloudflareAccess : n'importe qui joignant le hub depuis une origine permise peut viser ${reach}`,
+      );
     }
     if (config.provider !== "multica") continue;
     if (project.target.allowUnverifiedAgent) {

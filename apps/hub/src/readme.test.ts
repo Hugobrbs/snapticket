@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
+import { multica } from "@snapticket/server";
 import { loadConfig } from "./config";
 import { parseJsonc } from "./jsonc";
 
@@ -16,6 +18,12 @@ describe("README : configuration complète du hub", () => {
     const config = loadConfig({ SNAPTICKET_CONFIG_JSON: blocks[0]!, MULTICA_TOKEN: "mul_test" });
     expect(config.provider).toBe("multica");
     expect(config.projects["mon-app"]!.target).toMatchObject({ projectId: expect.any(String), routing: expect.any(Object) });
+    // L'entrée "*" : un hub pour toute l'organisation, chaque app réglée par son snapticket.config.json.
+    expect(config.projects["*"]).toMatchObject({
+      origins: expect.arrayContaining(["http://localhost:5173"]),
+      appTarget: { projectIds: [expect.any(String)] },
+      dictationBrief: expect.any(String),
+    });
   });
 
   it("chaque cible des autres outils est acceptée par le hub", () => {
@@ -36,5 +44,26 @@ describe("README : configuration complète du hub", () => {
       };
       expect(() => loadConfig({ SNAPTICKET_CONFIG_JSON: JSON.stringify(config), [secret]: "secret" }), provider).not.toThrow();
     });
+  });
+});
+
+describe("README : config dans le projet", () => {
+  const start = readme.indexOf("### Config dans le projet");
+  const part = readme.slice(start, readme.indexOf("## 3.", start));
+  const block = /```jsonc\n([\s\S]*?)```/.exec(part)?.[1];
+  const schema = JSON.parse(
+    readFileSync(createRequire(import.meta.url).resolve("@snapticket/core/snapticket.schema.json"), "utf8"),
+  ) as { properties: Record<string, unknown>; definitions: { target: { properties: Record<string, unknown> } } };
+
+  it("le snapticket.config.json d'exemple n'a que des clés du schéma, et sa cible est acceptée par Multica", () => {
+    expect(block).toBeDefined();
+    const config = parseJsonc(block!) as Record<string, unknown> & { target: Record<string, unknown> };
+    for (const key of Object.keys(config)) expect(schema.properties, key).toHaveProperty([key]);
+    for (const key of Object.keys(config.target)) expect(schema.definitions.target.properties, key).toHaveProperty([key]);
+    // dictationLabel est lu par le serveur lui-même, pas par le fournisseur.
+    const { dictationLabel, ...target } = config.target;
+    expect(dictationLabel).toBe("dictée");
+    const provider = multica({ apiUrl: "https://api.multica.example.com", token: "t", workspace: "mon-equipe" });
+    expect(provider.parseAppTarget!(target)).toEqual(target);
   });
 });

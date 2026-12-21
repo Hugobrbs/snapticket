@@ -149,6 +149,8 @@ export interface SnapReport {
   /** Les 30 dernières étapes, de la plus ancienne à la plus récente. */
   steps?: StepEntry[];
   metadata?: Metadata;
+  /** Cible choisie par l'app (option target), telle quelle. */
+  target?: Record<string, unknown>;
   createdAt: string;
 }
 
@@ -266,6 +268,13 @@ export interface SnapticketOptions {
   credentials?: RequestCredentials;
   /** Données libres ajoutées au rapport (id de compte, feature flags…). */
   metadata?: () => Metadata;
+  /**
+   * Où et comment le hub crée les tickets de cette app : projet Multica, colonne et labels par type de
+   * retour… (champ target de snapticket.config.json). Envoyé tel quel dans chaque rapport (report.target,
+   * objet JSON de 8 Ko au plus). Le serveur ne l'accepte que si le projet l'autorise (appTarget), et ne
+   * retient que ce que l'outil de tickets permet à une app de choisir : sinon, l'envoi est refusé (400).
+   */
+  target?: Record<string, unknown>;
   /** Dernier mot avant l'envoi : modifier le rapport, ou renvoyer false pour annuler. */
   beforeSend?: (report: SnapReport) => SnapReport | false | Promise<SnapReport | false>;
   onSubmitted?: (result: SubmitResult, report: SnapReport) => void;

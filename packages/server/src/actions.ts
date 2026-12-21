@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { mergeTargets } from "./app-target";
 import { renderComment } from "./markdown";
 import {
   CommentRequestSchema,
@@ -187,7 +188,7 @@ async function similar<TTarget>(
     .slice(0, SIMILAR_STATUS_CHECKS);
 
   // Un ticket terminé ou abandonné n'est plus un doublon : on signale à nouveau.
-  const infos = await Promise.all(candidates.map((c) => ctx.statuses.get(input.project, c.record.ticket, input.config.target)));
+  const infos = await Promise.all(candidates.map((c) => ctx.statuses.get(input.project, c.record.ticket, targetOf(c.record, input.config))));
   const matches: SimilarTicket[] = [];
   candidates.forEach(({ record }, i) => {
     const status = infos[i]!.status;
@@ -265,7 +266,7 @@ async function comment<TTarget>(
   await upstream(() =>
     ctx.provider.addComment!({
       ref: record.ticket,
-      target: input.config.target,
+      target: targetOf(record, input.config),
       markdown,
       trusted: input.identity?.verified === true,
       locale: ctx.locale,
@@ -280,7 +281,7 @@ async function comment<TTarget>(
 
 async function mine<TTarget>(ctx: ActionContext<TTarget>, input: ActionInput<TTarget>): Promise<ActionResult> {
   const records = await ctx.store.byReporter(input.project, reporterMatch(input), MAX_MINE);
-  const infos = await Promise.all(records.map((r) => ctx.statuses.get(input.project, r.ticket, input.config.target)));
+  const infos = await Promise.all(records.map((r) => ctx.statuses.get(input.project, r.ticket, targetOf(r, input.config))));
   const tickets: MyTicket[] = records.map((record, i) => {
     const info = infos[i]!;
     return {
@@ -328,7 +329,8 @@ async function changeStatus<TTarget>(
   if (!record || !owns(record, input)) return notFound;
 
   // Statut frais (pas le cache) : on ne clôt pas un ticket en cours, on ne relance pas un ticket déjà à faire.
-  const current = await ctx.statuses.refresh(input.project, record.ticket, input.config.target);
+  const target = targetOf(record, input.config);
+  const current = await ctx.statuses.refresh(input.project, record.ticket, target);
   if (change === "done" && current.status === "done") return { status: 200, body: { status: "done" } };
   if (!(change === "done" ? VALIDATE_FROM : REOPEN_FROM).has(current.status)) {
     return { status: 409, body: { error: "Ticket status does not allow this change", status: current.status } };
@@ -342,11 +344,9 @@ async function changeStatus<TTarget>(
       message,
       reporter: input.identity,
     });
-    await upstream(() =>
-      ctx.provider.addComment!({ ref: record.ticket, target: input.config.target, markdown, trusted, locale: ctx.locale }),
-    );
+    await upstream(() => ctx.provider.addComment!({ ref: record.ticket, target, markdown, trusted, locale: ctx.locale }));
   }
-  await upstream(() => ctx.provider.setStatus!({ ref: record.ticket, target: input.config.target, status: change, trusted }));
+  await upstream(() => ctx.provider.setStatus!({ ref: record.ticket, target, status: change, trusted }));
   ctx.statuses.forget(input.project, record.ticket.id);
   return { status: 200, body: { status: change === "done" ? "done" : "open" } };
 }
@@ -355,11 +355,22 @@ async function changeStatus<TTarget>(
 // Création : enregistrement du ticket
 // -----------------------------------------------------------------------------
 
+/**
+ * Cible d'un ticket pour les actions : celle du projet aujourd'hui, précisée par ce que l'app avait choisi à
+ * la création (projet Multica, statut de réouverture, label « à valider »…). Le ticket ne garde que la part
+ * de l'app : ce que le serveur seul décide (allowUnverifiedAgent, dépôt…) suit sa config actuelle, et un
+ * durcissement s'applique donc aussi aux tickets déjà créés.
+ */
+export function targetOf<TTarget>(record: Pick<TicketRecord, "appTarget">, config: ProjectConfig<TTarget>): TTarget {
+  return record.appTarget ? mergeTargets(config.target, record.appTarget) : config.target;
+}
+
 /** Enregistrement gardé après une création réussie : rien de la description, de la console ni de la capture. */
 export function ticketRecord(
   report: Report,
   ticket: TicketResult,
   reporter: { key?: string; identity?: Identity | null },
+  appTarget?: object,
 ): TicketRecord {
   const email = reporter.identity?.verified ? reporter.identity.email?.trim().toLowerCase() : undefined;
   // Élément de la capture 1 : captures[0] fait foi quand le widget envoie des captures (voir schema.ts).
@@ -376,6 +387,7 @@ export function ticketRecord(
     ...(reporter.key && { reporterKey: reporter.key }),
     ...(email && { reporterEmail: email }),
     verified: reporter.identity?.verified === true,
+    ...(appTarget && Object.keys(appTarget).length > 0 && { appTarget: { ...appTarget } }),
     createdAt: new Date().toISOString(),
   };
 }

@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { appText, byType, MAX_APP_LABELS } from "../app-target";
 import { renderMarkdown, ticketTitle } from "../markdown";
 import type { Report } from "../schema";
 import type {
@@ -51,6 +53,15 @@ export interface LinearTarget {
   /** Nom de l'état « corrigé, à revalider » (type started), ex. "In Review". */
   toValidateState?: string;
 }
+
+/**
+ * Ce qu'une app peut choisir (snapticket.config.json, champ target) : labels (UUID) par type et état « à
+ * valider ». L'équipe et le projet restent au serveur.
+ */
+const LinearAppTarget = z.strictObject({
+  labelIds: byType(z.array(z.uuid()).max(MAX_APP_LABELS)).optional(),
+  toValidateState: appText(100).optional(),
+});
 
 /** Priorité Linear d'un bug selon sa gravité : 1 urgente, 2 haute, 3 moyenne, 4 basse. */
 const SEVERITY_PRIORITY: Record<NonNullable<Report["severity"]>, number> = { blocking: 1, major: 2, minor: 4 };
@@ -155,6 +166,8 @@ export function linear(options: LinearOptions): Provider<LinearTarget> {
 
   return {
     name: "linear",
+
+    parseAppTarget: (raw: unknown): Partial<LinearTarget> => LinearAppTarget.parse(raw),
 
     async createTicket(input: TicketInput<LinearTarget>): Promise<TicketResult> {
       const { report, reporter, target, locale } = input;

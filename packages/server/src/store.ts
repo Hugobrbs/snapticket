@@ -1,3 +1,4 @@
+import { isPlainObject } from "./app-target";
 import type { TicketResult } from "./types";
 
 // =============================================================================
@@ -29,6 +30,12 @@ export interface TicketRecord {
   /** E-mail de l'auteur, en minuscules, seulement s'il est vérifié par le serveur. */
   reporterEmail?: string;
   verified: boolean;
+  /**
+   * Part de la cible choisie par l'app à la création (report.target, déjà validée par le fournisseur).
+   * Les actions sur le ticket (statut, validation, réouverture, commentaire, doublons) la réappliquent sur
+   * la cible actuelle du projet. Absente : la cible du projet seule (anciens enregistrements compris).
+   */
+  appTarget?: Record<string, unknown>;
   /** Date de création côté serveur (ISO). */
   createdAt: string;
 }
@@ -173,6 +180,7 @@ export function isTicketRecord(value: unknown): value is TicketRecord {
     optStr(r.reporterKey) &&
     optStr(r.reporterEmail) &&
     typeof r.verified === "boolean" &&
+    (r.appTarget === undefined || isPlainObject(r.appTarget)) &&
     str(r.createdAt)
   );
 }

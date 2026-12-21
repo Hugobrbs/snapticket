@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { appLabels, byType } from "../app-target";
 import { renderMarkdown, ticketTitle } from "../markdown";
 import type { Report } from "../schema";
 import type {
@@ -91,6 +93,30 @@ export const DEFAULT_MULTICA_ROUTING: Record<string, MulticaRoute> = {
   idea: { status: "backlog", priority: "low", assignAgent: false, labels: ["idea"] },
   question: { status: "backlog", priority: "none", assignAgent: false, labels: ["question"] },
 };
+
+/** Statuts d'une issue Multica (colonnes du tableau). */
+export const MULTICA_STATUSES = ["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"] as const;
+
+/**
+ * Ce qu'une app peut choisir (snapticket.config.json, champ target) : son projet et son agent, la colonne,
+ * la priorité, les labels et l'agent par type de retour, le statut de réouverture. Jamais
+ * allowUnverifiedAgent : il reste réservé au serveur. L'agent n'est de toute façon assigné que pour un
+ * auteur vérifié : l'app ne peut pas assouplir cette règle.
+ */
+const MulticaAppTarget = z.strictObject({
+  projectId: z.uuid().optional(),
+  agentId: z.uuid().optional(),
+  routing: byType(
+    z.strictObject({
+      status: z.enum(MULTICA_STATUSES).optional(),
+      priority: z.enum(["urgent", "high", "medium", "low", "none"]).optional(),
+      labels: appLabels.optional(),
+      assignAgent: z.boolean().optional(),
+      runAgent: z.boolean().optional(),
+    }),
+  ).optional(),
+  reopenStatus: z.enum(MULTICA_STATUSES).optional(),
+});
 
 const SEVERITY_PRIORITY: Record<NonNullable<Report["severity"]>, MulticaPriority> = {
   blocking: "urgent",
@@ -214,6 +240,8 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
 
   return {
     name: "multica",
+
+    parseAppTarget: (raw: unknown): Partial<MulticaTarget> => MulticaAppTarget.parse(raw),
 
     async createTicket(input: TicketInput<MulticaTarget>): Promise<TicketResult> {
       const { report, reporter, target, locale } = input;

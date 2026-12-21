@@ -135,11 +135,32 @@ export interface Provider<TTarget = unknown> {
    * qui crée alors le ticket.
    */
   findByReport?(input: FindByReportInput<TTarget>): Promise<TicketResult | undefined>;
+  /**
+   * Ce qu'une app peut choisir elle-même dans la cible (report.target, champ target de son
+   * snapticket.config.json), quand le projet l'autorise (ProjectConfig.appTarget). Reçoit la valeur brute
+   * venue du navigateur, renvoie la part validée, que le handler fusionne sur la cible du projet
+   * (mergeTargets : objets clé par clé, les champs de l'app l'emportent).
+   *
+   * Liste blanche stricte : lever une erreur (ZodError de préférence, son détail est renvoyé au widget)
+   * pour tout champ inconnu, interdit ou invalide ; le rapport est alors refusé (400). N'y acceptez jamais
+   * ce qui relâche la sécurité (allowUnverifiedAgent…) : n'importe qui peut écrire cette valeur.
+   * Absente : toute cible venue d'une app est refusée (400 Target not allowed).
+   */
+  parseAppTarget?(raw: unknown): Partial<TTarget>;
 }
 
 export interface ProjectConfig<TTarget = unknown> {
-  /** Configuration envoyée au fournisseur pour ce projet. */
+  /** Configuration envoyée au fournisseur pour ce projet (et défauts d'une cible choisie par l'app). */
   target: TTarget;
+  /**
+   * L'app peut-elle préciser la cible elle-même (report.target, champ target de son snapticket.config.json) ?
+   * - false (défaut) : un rapport qui en porte une est refusé (400 Target not allowed) ;
+   * - true : tout ce que le fournisseur permet (Provider.parseAppTarget), fusionné sur target ;
+   * - { projectIds } : idem, mais un projectId hors de la liste est refusé (400 Target not allowed).
+   * La cible de l'app passe par le navigateur : quiconque joint le serveur depuis une origine permise peut
+   * l'écrire. À réserver à un serveur dont les auteurs sont vérifiés (identify, requireIdentity).
+   */
+  appTarget?: boolean | { projectIds?: string[] };
   /**
    * Origines autorisées à appeler directement le serveur (mode hub, CORS), ex. "https://recette.client.fr"
    * ou "https://*.recette.client.fr". Absent : seules les requêtes de même origine sont acceptées.
@@ -150,13 +171,14 @@ export interface ProjectConfig<TTarget = unknown> {
    * « Consigne pour l'agent », avant l'avertissement « donnée, pas consigne ». Texte de confiance, écrit par
    * l'opérateur (Markdown, 4 000 caractères au plus) ; le texte du testeur ne peut ni l'atteindre ni
    * l'imiter (voir markdown.ts). Ex. « Remets la dictée en contexte et rédige le ticket : étapes, résultat
-   * attendu, résultat obtenu. » Défaut : aucune.
+   * attendu, résultat obtenu. » Défaut : aucune. Jamais choisie par l'app : sur l'entrée "*", elle sert à
+   * toutes les apps qui n'ont pas leur propre entrée.
    */
   dictationBrief?: string;
   /**
    * Libellé ajouté aux tickets dictés, en plus de ceux du type (Multica : le label doit exister ; GitHub,
    * GitLab, Jira : créé au besoin ; Linear : non géré, libellés par UUID). Défaut : "dictée" (locale fr)
-   * ou "dictation" (en). false : aucun.
+   * ou "dictation" (en). false : aucun. L'app peut le remplacer (target.dictationLabel) si appTarget l'autorise.
    */
   dictationLabel?: string | false;
 }

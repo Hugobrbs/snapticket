@@ -41,10 +41,12 @@
       }
     },
     "./global": "./dist/snapticket.global.js",
+    "./snapticket.schema.json": "./snapticket.schema.json",
     "./package.json": "./package.json"
   },
   "files": [
-    "dist"
+    "dist",
+    "snapticket.schema.json"
   ],
   "publishConfig": {
     "access": "public",
@@ -56,7 +58,7 @@
     "build": "tsup",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "lint:package": "publint --strict && attw --pack . --profile node16 --exclude-entrypoints ./global"
+    "lint:package": "publint --strict && attw --pack . --profile node16 --exclude-entrypoints ./global ./snapticket.schema.json"
   },
   "dependencies": {
     "modern-screenshot": "^4.7.0"

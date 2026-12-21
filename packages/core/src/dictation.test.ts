@@ -26,6 +26,8 @@ class FakeRecognition {
   onresult: ((event: unknown) => void) | null = null;
   onerror: ((event: { error: string }) => void) | null = null;
   onend: (() => void) | null = null;
+  onspeechstart: (() => void) | null = null;
+  onspeechend: (() => void) | null = null;
   started = false;
   aborted = false;
   stopped = false;
@@ -94,7 +96,7 @@ describe("dictée : moteurs", () => {
   it("sur l'appareil par défaut : processLocally, langue du widget, résultats provisoires", async () => {
     start();
     await listening();
-    expect(FakeRecognition.available).toHaveBeenCalledWith({ langs: ["fr-FR"], processLocally: true });
+    expect(FakeRecognition.available).toHaveBeenCalledWith({ langs: ["fr-FR"], processLocally: true, quality: "dictation" });
     const r = current();
     expect(r).toMatchObject({ lang: "fr-FR", continuous: true, interimResults: true, processLocally: true, started: true });
     expect(pill()!.getAttribute("role")).toBe("region");
@@ -110,6 +112,34 @@ describe("dictée : moteurs", () => {
     expect($(".dict-text").textContent).toBe("Le bouton exporter ne répond pas.");
   });
 
+  it("micro animé : pastille « écoute », voix détectée par les résultats et les débuts de parole", async () => {
+    start();
+    await listening();
+    const r = current();
+    expect(pill()!.classList.contains("listening")).toBe(true);
+    expect(shadow().querySelector(".dictation .mic svg")).not.toBeNull();
+    expect(shadow().querySelectorAll(".dictation .wave i")).toHaveLength(5);
+    expect(pill()!.classList.contains("speaking")).toBe(false);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    r.say("le bouton", false);
+    expect(pill()!.classList.contains("speaking")).toBe(true);
+    vi.advanceTimersByTime(1300); // plus de résultat : l'animation retombe
+    expect(pill()!.classList.contains("speaking")).toBe(false);
+
+    r.onspeechstart!();
+    expect(pill()!.classList.contains("speaking")).toBe(true);
+    r.onspeechend!();
+    expect(pill()!.classList.contains("speaking")).toBe(false);
+    vi.useRealTimers();
+
+    // Arrêt : plus d'écoute, ni de voix détectée.
+    r.onspeechstart!();
+    $<HTMLButtonElement>(".dictation .btn.ghost").click(); // Annuler
+    expect(r.onspeechstart).toBeNull();
+    expect(pill()?.classList.contains("speaking") ?? false).toBe(false);
+  });
+
   it("modèle à télécharger : proposé une fois, puis l'écoute démarre", async () => {
     FakeRecognition.status = "downloadable";
     let finish!: (ok: boolean) => void;
@@ -118,12 +148,36 @@ describe("dictée : moteurs", () => {
     await vi.waitFor(() => expect(button("Télécharger le modèle")).not.toBeNull());
     expect(pill()!.textContent).toContain("rien n'est envoyé à un service vocal");
     expect(FakeRecognition.instances).toHaveLength(0);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
     button("Télécharger le modèle")!.click();
-    expect(FakeRecognition.install).toHaveBeenCalledWith({ langs: ["fr-FR"], processLocally: true });
+    expect(FakeRecognition.install).toHaveBeenCalledWith({ langs: ["fr-FR"], processLocally: true, quality: "dictation" });
+    // Le navigateur ne donne pas d'avancement : barre animée, temps écoulé, et ce que ce téléchargement apporte.
     expect(pill()!.textContent).toContain("Téléchargement du modèle vocal…");
+    expect(shadow().querySelector(".dict-progress")).not.toBeNull();
+    expect(pill()!.textContent).toContain("Une seule fois pour cette langue");
+    expect($(".dict-head .dict-time").textContent).toBe("0:00");
+    expect($<HTMLElement>(".dict-slow").hidden).toBe(true);
+    vi.advanceTimersByTime(30_000);
+    expect($(".dict-head .dict-time").textContent).toBe("0:30");
+    expect($<HTMLElement>(".dict-slow").hidden).toBe(true);
+    vi.advanceTimersByTime(31_000);
+    expect($(".dict-head .dict-time").textContent).toBe("1:01");
+    expect($<HTMLElement>(".dict-slow").hidden).toBe(false); // long : on peut annuler et écrire
+    vi.useRealTimers();
     finish(true);
     await listening();
     expect(current().processLocally).toBe(true);
+  });
+
+  it("pas de modèle « dictée » pour la langue : celui par défaut du navigateur", async () => {
+    FakeRecognition.status = "downloadable";
+    FakeRecognition.available.mockImplementationOnce(async () => "unavailable"); // quality: "dictation"
+    start();
+    await vi.waitFor(() => expect(button("Télécharger le modèle")).not.toBeNull());
+    expect(FakeRecognition.available).toHaveBeenLastCalledWith({ langs: ["fr-FR"], processLocally: true });
+    button("Télécharger le modèle")!.click();
+    expect(FakeRecognition.install).toHaveBeenCalledWith({ langs: ["fr-FR"], processLocally: true });
+    await listening();
   });
 
   it("téléchargement refusé ou en échec : message, pas de repli silencieux vers le service en ligne", async () => {
