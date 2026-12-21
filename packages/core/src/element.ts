@@ -244,7 +244,12 @@ export function shortLabel(el: Element, mask?: string): string {
 /** Libellé d'un champ : son label, aria-label, placeholder ou name. Jamais sa valeur. */
 export function fieldLabel(el: Element, mask?: string): string {
   const kind = kindOf(el);
-  if (mask && isMasked(el, mask)) return kind;
+  if (mask && isMasked(el, mask)) {
+    // Champ masqué (mot de passe, IBAN…) : ses propres attributs peuvent porter la donnée, on les ignore.
+    // Un libellé extérieur et non masqué (« Mot de passe ») reste utile et ne dit rien de la valeur.
+    const outside = labelledBy(el, mask) || labelText(el, mask);
+    return outside ? named(kind, outside) : kind;
+  }
   const text =
     squash(el.getAttribute("aria-label")) ||
     labelledBy(el, mask) ||

@@ -106,4 +106,15 @@ describe("libellés des étapes", () => {
     expect(fieldLabel(document.querySelector("#c")!, mask)).toBe("input « code_postal »");
     expect(fieldLabel(document.querySelector("#d")!, mask)).toBe("input");
   });
+
+  it("fieldLabel d'un champ masqué : son libellé extérieur, jamais ses propres attributs", () => {
+    document.body.innerHTML = `
+      <label>Mot de passe <input id="p" type="password" placeholder="ex. Hugo2026!" /></label>
+      <input id="s" type="password" aria-label="Code 4521" name="pin" />
+      <label>Titulaire <span data-snap-mask>Jean Secret</span> <input id="t" data-snap-mask /></label>`;
+    const mask = buildMask();
+    expect(fieldLabel(document.querySelector("#p")!, mask)).toBe("input « Mot de passe »");
+    expect(fieldLabel(document.querySelector("#s")!, mask)).toBe("input");
+    expect(fieldLabel(document.querySelector("#t")!, mask)).toBe("input « Titulaire »");
+  });
 });

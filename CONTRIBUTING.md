@@ -5,6 +5,7 @@ Les issues et pull requests sont bienvenues.
 ```bash
 pnpm install
 pnpm build && pnpm typecheck && pnpm test
+pnpm e2e    # parcours du testeur dans Chromium (une fois : pnpm --filter @snapticket/e2e exec playwright install chromium)
 pnpm demo   # http://localhost:4848, tickets sur /tickets
 ```
 

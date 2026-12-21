@@ -1,0 +1,170 @@
+import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
+
+// Parcours d'un testeur sur la page de démo, dans un vrai Chromium : sélection, capture, envoi,
+// annotations, doublons, « Mes retours » et file hors ligne.
+
+interface Ticket {
+  id: string;
+  key: string;
+  title: string;
+  status: string;
+  markdown: string;
+  comments: string[];
+  screenshot: { type: string; bytes: number } | null;
+}
+
+const TITLE = "Le problème ou l'idée en une phrase";
+
+const launcher = (page: Page) => page.getByRole("button", { name: /^Signaler/ });
+const feedback = (page: Page) => page.getByRole("dialog", { name: "Nouveau retour" });
+const kpi = (page: Page, text: string) => page.locator(".card", { hasText: text });
+
+async function tickets(request: APIRequestContext): Promise<Ticket[]> {
+  return (await request.get("/__tickets")).json();
+}
+
+/** Ouvre le widget et clique sur l'élément : le calque de sélection reçoit le clic, d'où la souris. */
+async function pick(page: Page, target: Locator) {
+  await target.scrollIntoViewIfNeeded();
+  await launcher(page).click();
+  await expect(page.getByTestId("snapticket-overlay")).toBeVisible();
+  const box = (await target.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(feedback(page)).toBeVisible();
+}
+
+async function send(page: Page) {
+  const dialog = feedback(page);
+  const name = dialog.getByLabel("Votre nom");
+  if (await name.isVisible()) await name.fill("Camille Recette");
+  await dialog.getByRole("button", { name: "Envoyer" }).click();
+  await expect(dialog).toBeHidden();
+}
+
+async function report(page: Page, target: Locator, title: string) {
+  await pick(page, target);
+  await feedback(page).getByPlaceholder(TITLE).fill(title);
+  await send(page);
+}
+
+test.beforeEach(async ({ page, request }) => {
+  await request.post("/__reset");
+  await page.goto("/");
+  await expect(launcher(page)).toBeVisible();
+});
+
+test("un retour sur un élément crée un ticket complet, sans données sensibles", async ({ page, request }) => {
+  await page.getByRole("button", { name: "Charger les commandes" }).click();
+  await page.getByRole("button", { name: "Calculer les primes" }).click();
+  await page.getByLabel("Mot de passe").fill("nouveau-secret-456");
+
+  await report(page, kpi(page, "Masse salariale"), "La masse salariale affiche NaN €");
+  await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
+
+  const [ticket] = await tickets(request);
+  expect(ticket!.screenshot?.bytes).toBeGreaterThan(5_000);
+  const markdown = ticket!.markdown;
+  expect(markdown).toContain("src/components/Kpi.tsx:8");
+  expect(markdown).toContain("Étapes avant le retour");
+  expect(markdown).toContain("« Charger les commandes »");
+  expect(markdown).toContain("« Mot de passe »");
+  expect(markdown).toContain("503");
+  expect(markdown).toContain("Cannot read properties of undefined");
+  // Jeton d'URL, mot de passe (valeur initiale et saisie), IBAN masqué : rien ne part.
+  for (const secret of ["abc123", "tres-secret-123", "nouveau-secret-456", "FR76"]) {
+    expect(markdown).not.toContain(secret);
+  }
+});
+
+test("les annotations sont fusionnées dans la capture envoyée", async ({ page, request }) => {
+  await pick(page, page.getByTestId("leave-table"));
+  const dialog = feedback(page);
+  const preview = dialog.locator("img").first();
+  const before = await preview.getAttribute("src");
+
+  await dialog.getByRole("button", { name: "Annoter" }).click();
+  await page.getByRole("button", { name: "Rectangle" }).click();
+  const canvas = page.locator("canvas");
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.move(box.x + 40, box.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 220, box.y + 140, { steps: 8 });
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Terminer" }).click();
+
+  await expect(canvas).toHaveCount(0);
+  await expect(preview).not.toHaveAttribute("src", before!);
+  await dialog.getByPlaceholder(TITLE).fill("Les dates de Louis sont inversées");
+  await send(page);
+  await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
+  expect((await tickets(request))[0]!.screenshot?.type).toBe("image/jpeg");
+});
+
+test("« Déjà signalé ? » propose le ticket proche et le commente au lieu d'en créer un", async ({ page, request }) => {
+  await report(page, kpi(page, "Masse salariale"), "La masse salariale affiche NaN");
+  await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
+
+  await pick(page, kpi(page, "Masse salariale"));
+  const dialog = feedback(page);
+  await dialog.getByPlaceholder(TITLE).fill("Masse salariale à NaN");
+  await expect(dialog.getByText("Déjà signalé ?")).toBeVisible();
+  await expect(dialog.getByText("La masse salariale affiche NaN")).toBeVisible();
+  await dialog.getByRole("button", { name: "C'est le même" }).click();
+  await expect(page.getByText("Ajouté au ticket DEMO-1")).toBeVisible();
+
+  const list = await tickets(request);
+  expect(list).toHaveLength(1);
+  expect(list[0]!.comments).toHaveLength(1);
+  expect(list[0]!.comments[0]).toContain("Masse salariale à NaN");
+});
+
+test("« Mes retours » : le testeur valide un ticket et en rouvre un autre", async ({ page, request }) => {
+  await report(page, kpi(page, "Salariés"), "Le nombre de salariés est faux");
+  await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
+  await report(page, page.getByTestId("leave-table"), "Les dates de Louis sont inversées");
+  await expect(page.getByText("Ticket DEMO-2 créé")).toBeVisible();
+  await request.post("/__status/1?s=to_validate");
+  await request.post("/__status/2?s=to_validate");
+
+  await launcher(page).click();
+  const entry = page.getByRole("button", { name: /^Mes retours/ });
+  await expect(entry).toContainText("2");
+  await entry.click();
+
+  const panel = page.getByRole("dialog", { name: "Mes retours" });
+  const first = panel.locator(".ticket", { hasText: "Le nombre de salariés" });
+  await first.getByRole("button", { name: "Valider" }).click();
+  await expect(panel.getByText("Merci ! Ticket validé.")).toBeVisible();
+
+  const second = panel.locator(".ticket", { hasText: "Les dates de Louis" });
+  await second.getByRole("button", { name: "Toujours KO" }).click();
+  await second.getByRole("textbox").fill("Toujours inversées pour Louis");
+  await second.getByRole("button", { name: "Envoyer" }).click();
+  await expect(panel.getByText("Ticket renvoyé en correction.")).toBeVisible();
+
+  const [validated, reopened] = await tickets(request);
+  expect(validated!.status).toBe("done");
+  expect(reopened!.status).toBe("open");
+  expect(reopened!.comments.at(-1)).toContain("Toujours inversées pour Louis");
+});
+
+test("hors ligne : le retour part dès que le réseau revient, une seule fois", async ({ page, request, context }) => {
+  await pick(page, kpi(page, "Congés en attente"));
+  await feedback(page).getByPlaceholder(TITLE).fill("Le compteur de congés ne bouge pas");
+  await context.setOffline(true);
+  await send(page);
+  await expect(page.getByText("Envoyé dès que possible")).toBeVisible();
+  expect(await tickets(request)).toHaveLength(0);
+
+  await context.setOffline(false); // l'évènement « online » relance la file
+  await expect.poll(async () => (await tickets(request)).length).toBe(1);
+
+  // Rechargement : la file est relue au démarrage, rien ne doit repartir.
+  await page.reload();
+  await expect(launcher(page)).toBeVisible();
+  await page.waitForTimeout(1_500);
+  const list = await tickets(request);
+  expect(list).toHaveLength(1);
+  expect(list[0]!.title).toContain("Le compteur de congés ne bouge pas");
+});

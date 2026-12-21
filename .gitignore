@@ -14,3 +14,7 @@ coverage
 *.key
 
 apps/demo/reports
+
+# Tests de bout en bout
+apps/e2e/test-results
+apps/e2e/playwright-report
