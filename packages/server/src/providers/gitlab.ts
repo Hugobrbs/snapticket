@@ -9,6 +9,7 @@ import type {
   TicketResult,
   TicketStatusInfo,
 } from "../types";
+import { trimTrailingSlashes } from "../http";
 
 // =============================================================================
 // Fournisseur GitLab Issues (REST v4, https://docs.gitlab.com/api/)
@@ -75,7 +76,7 @@ export interface GitLabIssue {
 export function gitlab(options: GitLabOptions): Provider<GitLabTarget> {
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 15_000;
-  const base = (options.apiUrl ?? "https://gitlab.com/api/v4").replace(/\/+$/, "");
+  const base = trimTrailingSlashes(options.apiUrl ?? "https://gitlab.com/api/v4");
 
   async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
     const headers: Record<string, string> = {

@@ -10,6 +10,7 @@ import type {
   TicketResult,
   TicketStatusInfo,
 } from "../types";
+import { trimTrailingSlashes } from "../http";
 
 // =============================================================================
 // Fournisseur GitHub Issues (REST, https://docs.github.com/en/rest)
@@ -98,7 +99,7 @@ export interface GitHubIssue {
 export function github(options: GitHubOptions): Provider<GitHubTarget> {
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 15_000;
-  const base = (options.apiUrl ?? "https://api.github.com").replace(/\/+$/, "");
+  const base = trimTrailingSlashes(options.apiUrl ?? "https://api.github.com");
   const repos = new Map<string, RepoInfo>();
 
   async function call<T>(method: string, path: string, body?: unknown): Promise<T> {

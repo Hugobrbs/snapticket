@@ -12,6 +12,7 @@ import type {
   TicketStatusInfo,
 } from "../types";
 import { ATTACHMENT_PREFIX, markdownToAdf, markdownToWiki } from "./jira-format";
+import { trimTrailingSlashes } from "../http";
 
 // =============================================================================
 // Fournisseur Jira (Cloud : REST v3 + ADF ; Data Center / Server : REST v2 + wiki markup)
@@ -97,7 +98,7 @@ export interface JiraTransition {
 export function jira(options: JiraOptions): Provider<JiraTarget> {
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 15_000;
-  const site = options.baseUrl.replace(/\/+$/, "");
+  const site = trimTrailingSlashes(options.baseUrl);
   const deployment = options.deployment ?? (options.email || isCloudHost(site) ? "cloud" : "datacenter");
   const cloud = deployment === "cloud";
   const api = `${site}/rest/api/${cloud ? 3 : 2}`;
@@ -220,7 +221,7 @@ export function jira(options: JiraOptions): Provider<JiraTarget> {
         }
       }
 
-      const web = (options.webUrl ?? site).replace(/\/+$/, "");
+      const web = trimTrailingSlashes(options.webUrl ?? site);
       return { id: issue.id, key: issue.key, url: `${web}/browse/${encodeURIComponent(issue.key)}` };
     },
 

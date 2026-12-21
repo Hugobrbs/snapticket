@@ -72,3 +72,10 @@ export function json(body: unknown, status: number, headers?: Record<string, str
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers },
   });
 }
+
+/** Retire les « / » finaux d'une URL de configuration, sans expression régulière (temps linéaire garanti). */
+export function trimTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) end--;
+  return url.slice(0, end);
+}
