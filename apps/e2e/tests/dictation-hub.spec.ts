@@ -73,8 +73,8 @@ async function fakeMicrophone(page: Page) {
 
 const pill = (page: Page) => page.getByRole("region", { name: "Dictée en cours" });
 
-// Les serveurs Windows de la CI n'ont aucune sortie son : Firefox n'y démarre pas le contexte audio (son
-// horloge reste à 0), alors que Chromium simule une carte son. Firefox est testé ici sous Linux.
+// Sans carte son, Firefox ne démarre aucun contexte audio (son horloge reste à 0), alors que Chromium en
+// simule une. La CI Linux lui donne une sortie PulseAudio virtuelle ; les serveurs Windows n'en ont pas.
 test.skip(
   ({ browserName }) => browserName === "firefox" && process.platform === "win32" && !!process.env.CI,
   "Firefox sans carte son (CI Windows) : aucun contexte audio ne démarre",
