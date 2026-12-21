@@ -12,8 +12,9 @@ import {
   type ActionContext,
   type ActionName,
 } from "./actions";
+import { FIND_WINDOW_MS } from "./find";
 import { attachedClientIp, ipKey, json, readLimited } from "./http";
-import { ReportSchema, type Report } from "./schema";
+import { createReportSchema, DEFAULT_MAX_CAPTURES, MAX_CAPTURES_LIMIT, type Report } from "./schema";
 import { memoryStore, type TicketStore } from "./store";
 import type { Identity, Locale, ProjectConfig, Provider, Screenshot, TicketResult } from "./types";
 
@@ -41,10 +42,21 @@ export interface HandlerOptions<TTarget> {
   requireIdentity?: boolean;
   /** Langue des tickets. Défaut : "en". */
   locale?: Locale;
-  /** Taille maximale de la requête. Défaut : 6 Mo. */
+  /**
+   * Taille maximale de la requête, images comprises. Défaut : 10 Mo, soit 5 captures JPEG ou WebP
+   * d'environ 1,5 Mo (le widget les compresse) plus le rapport, avec de la marge. Le corps est gardé en
+   * mémoire le temps du traitement (jusqu'à deux copies pendant la lecture du multipart) : avec
+   * maxConcurrent à 16, compter jusqu'à 16 × 2 × maxBodyBytes au pire. Sur une petite machine (512 Mo),
+   * baissez maxConcurrent plutôt que cette limite.
+   */
   maxBodyBytes?: number;
-  /** Taille maximale de la capture. Défaut : 5 Mo. */
+  /** Taille maximale de chaque image. Défaut : 5 Mo (une capture PNG d'un ancien widget y tient). */
   maxScreenshotBytes?: number;
+  /**
+   * Captures par rapport : entrées de report.captures et parts multipart "screenshot". Défaut : 5,
+   * entre 1 et 20.
+   */
+  maxScreenshots?: number;
   /** Rapports traités en même temps (lecture du corps comprise) ; au-delà : 503. Défaut : 16. */
   maxConcurrent?: number;
   /**
@@ -59,10 +71,33 @@ export interface HandlerOptions<TTarget> {
    * Ne jamais lire X-Forwarded-For tel quel : le client l'écrit.
    */
   clientIp?: (request: Request) => string | null | undefined;
-  /** Durée pendant laquelle un renvoi du même rapport renvoie le même ticket. Défaut : 24 h. */
+  /** Durée pendant laquelle un renvoi du même rapport renvoie le même ticket (mémoire de l'instance). Défaut : 24 h. */
   idempotencyTtlMs?: number;
-  /** Erreurs du fournisseur ou du store (journalisation). Défaut : console.error. */
-  onError?: (error: unknown, context: { project?: string; reportId?: string; ticketId?: string; action?: string }) => void;
+  /**
+   * Anti-doublon d'un renvoi du même rapport (même report.id : file hors ligne du widget, délai dépassé,
+   * 504 d'un proxy alors que le ticket a été créé). Chaque niveau ajoute une étape avant la création :
+   *   "memory"   : requêtes en cours et récentes de cette instance seulement ;
+   *   "store"    : + store des tickets (byReport) : couvre un redémarrage (fileStore), et plusieurs
+   *                instances si le store est partagé (Redis, SQL…) ;
+   *   "provider" : + recherche dans l'outil (provider.findByReport), pour un rapport qui ressemble à un
+   *                renvoi (créé dans le navigateur il y a 10 s ou plus) : plusieurs instances sans store
+   *                partagé. Un envoi normal n'attend rien de plus.
+   * Défaut : "provider". Le ticket retrouvé est renvoyé avec le statut 200 (201 pour une création).
+   * Un ticket retrouvé dans l'outil n'entre pas dans « Mes retours » de celui qui renvoie : l'identifiant
+   * du rapport est lisible dans le ticket, ce n'est pas une preuve d'auteur.
+   */
+  dedupe?: "memory" | "store" | "provider";
+  /** Délai de la recherche dans l'outil (dedupe "provider") ; au-delà, le ticket est créé. Défaut : 5 s. */
+  findTimeoutMs?: number;
+  /**
+   * Erreurs du fournisseur ou du store (journalisation). Défaut : console.error. Une image refusée par
+   * l'outil arrive ici avec action "screenshot" et le numéro de la capture : le ticket est créé quand même,
+   * l'image manquante y est signalée.
+   */
+  onError?: (
+    error: unknown,
+    context: { project?: string; reportId?: string; ticketId?: string; action?: string; capture?: number },
+  ) => void;
   /**
    * Tickets créés par ce serveur : « Mes retours », doublons, commentaires, validation.
    * Défaut : memoryStore() (perdu au redémarrage, propre à chaque instance).
@@ -80,14 +115,37 @@ export interface HandlerOptions<TTarget> {
 const MB = 1024 * 1024;
 /** Corps des actions JSON : quelques champs courts, jamais de capture. */
 const ACTION_BODY_BYTES = 16 * 1024;
+const DEDUPE_LEVELS: ReadonlyArray<NonNullable<HandlerOptions<unknown>["dedupe"]>> = ["memory", "store", "provider"];
+/**
+ * Âge (report.createdAt, horloge du navigateur) à partir duquel un rapport est peut-être un renvoi.
+ * Le widget date le rapport au clic sur « Envoyer » et la file hors ligne garde cette date : un premier
+ * envoi arrive en quelques secondes ; un renvoi après un délai dépassé (60 s) ou un 504 de proxy a
+ * forcément plus de 10 s. Reste non couvert : une réponse perdue suivie d'un rechargement de la page en
+ * moins de 10 s. Une horloge en retard ne coûte qu'une recherche de trop ; en avance, on retombe sur la création.
+ */
+const RESEND_AGE_MS = 10_000;
+/** Consigne de l'équipe (dictationBrief) : bornée, elle passe en tête de chaque ticket dicté. */
+const MAX_BRIEF_CHARS = 4000;
+const MAX_LABEL_CHARS = 50;
+const DEFAULT_DICTATION_LABEL: Record<Locale, string> = { fr: "dictée", en: "dictation" };
 
 export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget>) {
   const locale = options.locale ?? "en";
-  const maxBody = options.maxBodyBytes ?? 6 * MB;
+  const maxBody = options.maxBodyBytes ?? 10 * MB;
   const maxScreenshot = options.maxScreenshotBytes ?? 5 * MB;
+  const maxScreenshots = options.maxScreenshots ?? DEFAULT_MAX_CAPTURES;
+  if (!Number.isInteger(maxScreenshots) || maxScreenshots < 1 || maxScreenshots > MAX_CAPTURES_LIMIT) {
+    throw new Error(`[snapticket] maxScreenshots : entier entre 1 et ${MAX_CAPTURES_LIMIT}`);
+  }
+  const reportSchema = createReportSchema({ maxCaptures: maxScreenshots });
+  for (const [name, project] of Object.entries(options.projects)) checkDictationOptions(name, project);
   const maxConcurrent = options.maxConcurrent ?? 16;
   const limiter = options.rateLimit === false ? null : createRateLimiter(options.rateLimit ?? { max: 30, windowMs: 10 * 60_000 });
   const idempotency = createIdempotencyStore(options.idempotencyTtlMs ?? 24 * 3600_000);
+  const dedupe = options.dedupe ?? "provider";
+  if (!DEDUPE_LEVELS.includes(dedupe)) throw new Error('[snapticket] dedupe : "memory", "store" ou "provider"');
+  const findTimeoutMs = options.findTimeoutMs ?? 5_000;
+  if (!(findTimeoutMs > 0)) throw new Error("[snapticket] findTimeoutMs doit être positif");
   const onError = options.onError ?? ((error, ctx) => console.error("[snapticket]", ctx, error));
   const getIp = options.clientIp ?? attachedClientIp;
   const lookupLimit = options.lookupRateLimit ?? (options.rateLimit === false ? false : { max: 120, windowMs: 10 * 60_000 });
@@ -168,17 +226,12 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     announcedCors: Record<string, string> | undefined,
   ): Promise<Response> {
     let cors = announcedCors;
-    const body = await readLimited(request, maxBody);
-    if (!body) return json({ error: "Payload too large" }, 413, cors);
+    const parsed = await readBody(request, maxBody);
+    if (parsed === "too-large") return json({ error: "Payload too large" }, 413, cors);
+    if (parsed === "malformed") return json({ error: "Malformed body" }, 400, cors);
+    if (parsed.files.length > maxScreenshots) return json({ error: "Too many screenshots" }, 400, cors);
 
-    let parsed: { report: unknown; screenshot: Blob | null };
-    try {
-      parsed = await parseBody(body, request.headers.get("content-type") ?? "");
-    } catch {
-      return json({ error: "Malformed body" }, 400, cors);
-    }
-
-    const result = ReportSchema.safeParse(parsed.report);
+    const result = reportSchema.safeParse(parsed.report);
     if (!result.success) {
       return json({ error: "Invalid report", details: z.flattenError(result.error).fieldErrors }, 400, cors);
     }
@@ -202,37 +255,150 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
         ? { ...report.reporter, verified: false }
         : undefined;
 
-    let screenshot: Screenshot | undefined;
-    if (parsed.screenshot) {
-      if (parsed.screenshot.size > maxScreenshot) return json({ error: "Screenshot too large" }, 413, cors);
-      const data = new Uint8Array(await parsed.screenshot.arrayBuffer());
+    // Images : une part "screenshot" par capture qui a hasImage, dans l'ordre (ancien format : 0 ou 1).
+    // Le nombre est contrôlé avant de lire le moindre octet d'image, puis chaque taille, puis chaque type.
+    const owners = report.captures ? report.captures.flatMap((capture, i) => (capture.hasImage ? [i + 1] : [])) : [1];
+    const files = parsed.files;
+    if (report.captures ? files.length !== owners.length : files.length > 1) {
+      return json({ error: "Screenshots do not match captures" }, 400, cors);
+    }
+    if (files.some((file) => file.size > maxScreenshot)) return json({ error: "Screenshot too large" }, 413, cors);
+    const screenshots: Screenshot[] = [];
+    for (const [i, file] of files.entries()) {
+      const data = new Uint8Array(await file.arrayBuffer());
       const type = sniffImage(data);
       if (!type) return json({ error: "Screenshot must be PNG, JPEG or WebP" }, 400, cors);
-      screenshot = { data, type, filename: `snapticket-${report.id.slice(0, 8)}.${type.split("/")[1]}` };
+      const capture = owners[i]!;
+      screenshots.push({ data, type, filename: screenshotFilename(report.id, capture, type), capture });
     }
+    files.length = 0; // les Blob du multipart ne sont plus utiles : seules les copies vérifiées restent en mémoire
 
+    // a. Même instance : requête en cours ou récente pour ce rapport. Si elle a échoué, elle s'est retirée
+    // et l'on reprend ; une autre requête a pu reprendre avant nous (la boucle attend alors la sienne).
     const key = `${report.project}:${report.id}`;
-    const existing = idempotency.get(key);
-    if (existing) {
+    for (let existing = idempotency.get(key); existing; existing = idempotency.get(key)) {
       try {
         return json(await existing, 200, cors);
       } catch {
-        // Le premier essai a échoué : on retente ci-dessous.
+        idempotency.delete(key, existing);
       }
     }
 
-    const pending = options.provider.createTicket({ report, screenshot, reporter, target: project.target, locale });
-    idempotency.set(key, pending);
-    let ticket: TicketResult;
+    // b, c, d dans une seule promesse posée tout de suite (sans await avant) : un renvoi simultané sur cette
+    // instance l'attend au lieu de refaire recherche et création.
+    const outcome = resolveTicket(request, report, {
+      screenshots,
+      reporter,
+      verified,
+      project,
+      resent: (sendAttempt(request.headers.get("x-snapticket-attempt")) ?? 1) >= 2,
+    });
+    const ticket = outcome.then((o) => o.ticket);
+    idempotency.set(key, ticket);
+    let resolved: { ticket: TicketResult; created: boolean };
     try {
-      ticket = await pending;
+      resolved = await outcome;
     } catch (error) {
-      idempotency.delete(key);
+      idempotency.delete(key, ticket);
       onError(error, { project: report.project, reportId: report.id });
       return json({ error: "The ticketing service rejected the report" }, 502, cors);
     }
-    await remember(request, report, ticket, verified);
-    return json(ticket, 201, cors);
+    return json(resolved.ticket, resolved.created ? 201 : 200, cors);
+  }
+
+  /**
+   * Ticket du rapport : déjà connu du store (b), retrouvé dans l'outil (c), sinon créé (d).
+   * Ne rejette que si la création échoue : store et recherche sont des aides, leurs pannes passent par onError.
+   */
+  async function resolveTicket(
+    request: Request,
+    report: Report,
+    input: {
+      screenshots: Screenshot[];
+      reporter?: Identity;
+      verified: Identity | null | undefined;
+      project: ProjectConfig<TTarget>;
+      /** Le widget annonce un renvoi (X-Snapticket-Attempt ≥ 2). */
+      resent: boolean;
+    },
+  ): Promise<{ ticket: TicketResult; created: boolean }> {
+    const context = { project: report.project, reportId: report.id };
+    const target = input.project.target;
+
+    // b. Store : redémarrage (fileStore), autre instance si le store est partagé. Lecture locale ou d'un
+    // aller-retour : faite à chaque envoi.
+    if (store && dedupe !== "memory") {
+      try {
+        const record = await store.byReport(report.project, report.id);
+        if (record) return { ticket: record.ticket, created: false };
+      } catch (error) {
+        onError(error, { ...context, action: "store" });
+      }
+    }
+
+    // c. Outil de tickets : seulement pour un renvoi (annoncé par le widget, ou rapport assez ancien), et
+    // borné par findTimeoutMs.
+    const resend = input.resent || maybeResend(report.createdAt, Date.now());
+    if (dedupe === "provider" && options.provider.findByReport && resend) {
+      const found = await findInProvider(report, target);
+      // Pas enregistré dans le store : l'identifiant du rapport est lisible dans le pied du ticket (une
+      // issue publique, par exemple). L'enregistrer au nom de celui qui renvoie permettrait à n'importe quel
+      // lecteur du ticket de se l'approprier (« Mes retours », valider, rouvrir, commenter) et d'associer
+      // son propre titre au ticket dans les suggestions de doublons. Un renvoi de plus refera la recherche.
+      if (found) return { ticket: found, created: false };
+    }
+
+    // d. Création. La consigne de l'équipe et le libellé ne concernent que les rapports dictés.
+    const dictated = report.dictation !== undefined;
+    const label = input.project.dictationLabel ?? DEFAULT_DICTATION_LABEL[locale];
+    const brief = input.project.dictationBrief?.trim();
+    const ticket = await options.provider.createTicket({
+      report,
+      screenshots: input.screenshots,
+      screenshot: input.screenshots[0],
+      reporter: input.reporter,
+      target,
+      locale,
+      labels: dictated && label !== false ? [label.trim()] : [],
+      ...(dictated && brief && { agentBrief: brief }),
+      onWarning: (error, detail) => onError(error, { ...context, ...detail }),
+    });
+    await remember(request, report, ticket, input.verified);
+    return { ticket, created: true };
+  }
+
+  /** provider.findByReport au mieux : délai court, erreur ou réponse inattendue → undefined (et onError). */
+  async function findInProvider(report: Report, target: TTarget): Promise<TicketResult | undefined> {
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new DOMException(`findByReport : délai de ${findTimeoutMs} ms dépassé`, "TimeoutError")),
+      findTimeoutMs,
+    );
+    try {
+      // Un fournisseur tiers peut ignorer le signal : la course garantit le délai quoi qu'il arrive.
+      const timeout = new Promise<never>((_, reject) =>
+        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true }),
+      );
+      const search = Promise.resolve().then(() =>
+        options.provider.findByReport!({
+          reportId: report.id,
+          project: report.project,
+          target,
+          since: new Date(Date.now() - FIND_WINDOW_MS),
+          signal: controller.signal,
+        }),
+      );
+      const found = await Promise.race([search, timeout]);
+      if (found === undefined || found === null) return undefined;
+      const ticket = cleanTicket(found);
+      if (!ticket) throw new Error(`findByReport (${options.provider.name}) : ticket sans identifiant`);
+      return ticket;
+    } catch (error) {
+      onError(error, { project: report.project, reportId: report.id, action: "find" });
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -334,18 +500,58 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
 
 // -----------------------------------------------------------------------------
 
-async function parseBody(body: Uint8Array, contentType: string): Promise<{ report: unknown; screenshot: Blob | null }> {
-  if (contentType.includes("application/json")) {
-    return { report: JSON.parse(new TextDecoder().decode(body)), screenshot: null };
+/**
+ * Lit et décode le corps : JSON, ou multipart avec une part "report" et des parts "screenshot" (fichiers,
+ * dans l'ordre d'envoi ; une part texte de ce nom est ignorée, comme avant). Le corps brut n'est référencé
+ * que dans cette fonction : il peut être libéré dès que le multipart est décodé.
+ */
+async function readBody(request: Request, maxBody: number): Promise<{ report: unknown; files: Blob[] } | "too-large" | "malformed"> {
+  const body = await readLimited(request, maxBody);
+  if (!body) return "too-large";
+  const contentType = request.headers.get("content-type") ?? "";
+  try {
+    if (contentType.includes("application/json")) {
+      return { report: JSON.parse(new TextDecoder().decode(body)), files: [] };
+    }
+    if (contentType.includes("multipart/form-data")) {
+      const form = await new Response(body as BodyInit, { headers: { "content-type": contentType } }).formData();
+      const raw = form.get("report");
+      const text = typeof raw === "string" ? raw : raw ? await raw.text() : "";
+      const files = form.getAll("screenshot").filter((part): part is File => typeof part !== "string");
+      return { report: JSON.parse(text), files };
+    }
+  } catch {
+    return "malformed";
   }
-  if (contentType.includes("multipart/form-data")) {
-    const form = await new Response(body as BodyInit, { headers: { "content-type": contentType } }).formData();
-    const raw = form.get("report");
-    const text = typeof raw === "string" ? raw : raw ? await raw.text() : "";
-    const screenshot = form.get("screenshot");
-    return { report: JSON.parse(text), screenshot: screenshot && typeof screenshot !== "string" ? screenshot : null };
+  return "malformed";
+}
+
+/** Nom du fichier de l'image : celui d'avant pour la capture 1, suffixé du numéro de capture ensuite. */
+function screenshotFilename(reportId: string, capture: number, type: Screenshot["type"]): string {
+  return `snapticket-${reportId.slice(0, 8)}${capture > 1 ? `-${capture}` : ""}.${type.split("/")[1]}`;
+}
+
+/**
+ * En-tête X-Snapticket-Attempt : numéro d'essai posé par le widget (1 = premier envoi, 2 et plus = renvoi).
+ * Seul un entier de 1 à 50 compte ; toute autre valeur est ignorée (le rapport est traité comme avant,
+ * d'après son âge). L'en-tête ne fait que déclencher plus tôt la recherche dans l'outil, que la date du
+ * rapport, écrite elle aussi par le client, permet déjà : il n'ouvre rien de plus.
+ */
+export function sendAttempt(value: string | null): number | undefined {
+  if (value === null || !/^\d{1,2}$/.test(value.trim())) return undefined;
+  const attempt = Number(value.trim());
+  return attempt >= 1 && attempt <= 50 ? attempt : undefined;
+}
+
+/** Options de dictée d'un projet, vérifiées au démarrage (elles viennent du code ou de la configuration). */
+function checkDictationOptions(name: string, project: ProjectConfig<unknown>): void {
+  const { dictationBrief: brief, dictationLabel: label } = project;
+  if (brief !== undefined && (typeof brief !== "string" || !brief.trim() || brief.length > MAX_BRIEF_CHARS)) {
+    throw new Error(`[snapticket] projects.${name}.dictationBrief : texte de 1 à ${MAX_BRIEF_CHARS} caractères`);
   }
-  throw new Error("Unsupported content type");
+  if (label !== undefined && label !== false && (typeof label !== "string" || !label.trim() || label.length > MAX_LABEL_CHARS)) {
+    throw new Error(`[snapticket] projects.${name}.dictationLabel : false ou texte de 1 à ${MAX_LABEL_CHARS} caractères`);
+  }
 }
 
 /** Type réel de l'image d'après ses premiers octets (le Content-Type du client ne compte pas). */
@@ -399,6 +605,8 @@ function sameHost(origin: string, request: Request): boolean {
   }
 }
 
+// X-Snapticket-Attempt (indice de renvoi) n'y figure pas : comme tout en-tête non simple, le navigateur
+// l'annonce au préflight (Access-Control-Request-Headers), qui le renvoie autorisé (voir corsHeaders).
 const ALLOWED_HEADERS = ["content-type", "authorization", "x-snapticket-key"];
 const MAX_ALLOWED_HEADERS = 30;
 
@@ -454,6 +662,23 @@ function createRateLimiter({ max, windowMs }: { max: number; windowMs: number })
   };
 }
 
+/** Le rapport a-t-il été créé dans le navigateur il y a RESEND_AGE_MS ou plus (date illisible : oui) ? */
+export function maybeResend(createdAt: string, now: number): boolean {
+  const at = Date.parse(createdAt);
+  return !Number.isFinite(at) || now - at >= RESEND_AGE_MS;
+}
+
+/** Ticket renvoyé par un fournisseur (peut-être tiers) : id obligatoire, key et url seulement si ce sont des chaînes. */
+function cleanTicket(value: unknown): TicketResult | undefined {
+  const t = value as Partial<Record<keyof TicketResult, unknown>> | null;
+  if (!t || typeof t !== "object" || typeof t.id !== "string" || !t.id) return undefined;
+  return {
+    id: t.id,
+    ...(typeof t.key === "string" && t.key && { key: t.key }),
+    ...(typeof t.url === "string" && t.url && { url: t.url }),
+  };
+}
+
 function createIdempotencyStore(ttlMs: number) {
   const entries = new Map<string, { at: number; result: Promise<TicketResult> }>();
   return {
@@ -474,8 +699,9 @@ function createIdempotencyStore(ttlMs: number) {
         if (oldest !== undefined) entries.delete(oldest);
       }
     },
-    delete(key: string) {
-      entries.delete(key);
+    /** Retire l'entrée si elle porte encore cette promesse (une requête plus récente a pu la remplacer). */
+    delete(key: string, result: Promise<TicketResult>) {
+      if (entries.get(key)?.result === result) entries.delete(key);
     },
   };
 }

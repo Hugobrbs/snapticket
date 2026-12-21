@@ -1,6 +1,7 @@
 import { renderMarkdown, ticketTitle } from "../markdown";
 import type {
   CommentInput,
+  FindByReportInput,
   Provider,
   Screenshot,
   StatusChangeInput,
@@ -9,17 +10,22 @@ import type {
   TicketResult,
   TicketStatusInfo,
 } from "../types";
-import { trimTrailingSlashes } from "../http";
+import { imagesOf } from "../types";
+import { findSince, isReportId, mentionsReport } from "../find";
+import { callSignal, trimTrailingSlashes } from "../http";
+import { mergeLabels, rejected } from "./shared";
 
 // =============================================================================
 // Fournisseur GitLab Issues (REST v4, https://docs.gitlab.com/api/)
 // =============================================================================
 //
-// 1. POST /projects/:id/uploads (multipart "file")    → { url: "/uploads/<hash>/<fichier>", markdown }
+// 1. POST /projects/:id/uploads (multipart "file")    → { url: "/uploads/<hash>/<fichier>", markdown },
+//    un appel par image (un seul fichier par appel), en parallèle
 // 2. POST /projects/:id/issues                        → issue (labels séparés par des virgules)
 // Statut : GET /projects/:id/issues/:iid (state opened/closed, labels) ; validation et réouverture :
 // PUT /projects/:id/issues/:iid { state_event: "close" | "reopen", remove_labels } ; commentaires :
 // POST /projects/:id/issues/:iid/notes.
+// Anti-doublon : GET /projects/:id/issues?search=<report.id>&in=description&created_after=<ISO>.
 //
 // Sécurité : GitLab exécute les « quick actions » (/close, /assign @x, /label…) écrites en début de ligne
 // dans une description ou une note. Le Markdown est déjà échappé, mais une ligne de console peut
@@ -73,12 +79,16 @@ export interface GitLabIssue {
   labels?: Array<string | { name?: string }>;
 }
 
+interface GitLabSearchIssue extends GitLabIssue {
+  description?: string | null;
+}
+
 export function gitlab(options: GitLabOptions): Provider<GitLabTarget> {
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 15_000;
   const base = trimTrailingSlashes(options.apiUrl ?? "https://gitlab.com/api/v4");
 
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const headers: Record<string, string> = {
       ...options.headers,
       Accept: "application/json",
@@ -91,7 +101,7 @@ export function gitlab(options: GitLabOptions): Provider<GitLabTarget> {
       headers,
       body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
       redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: callSignal(timeoutMs, signal),
     });
     if (!res.ok) {
       const detail = (await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300);
@@ -121,24 +131,20 @@ export function gitlab(options: GitLabOptions): Provider<GitLabTarget> {
   return {
     name: "gitlab",
 
-    async createTicket({ report, screenshot, reporter, target, locale }: TicketInput<GitLabTarget>): Promise<TicketResult> {
-      let screenshotUrl: string | undefined;
-      let screenshotNote: string | undefined;
-      if (screenshot) {
-        try {
-          screenshotUrl = await upload(screenshot, target);
-        } catch (error) {
-          screenshotNote =
-            locale === "fr"
-              ? `Capture non jointe : GitLab a refusé le fichier (${describe(error)}).`
-              : `Screenshot not attached: GitLab rejected the file (${describe(error)}).`;
-        }
-      }
+    async createTicket(input: TicketInput<GitLabTarget>): Promise<TicketResult> {
+      const { report, reporter, target, locale } = input;
+      // Un dépôt par image (l'API n'en prend qu'une par appel), en parallèle : ils sont indépendants.
+      const images = imagesOf(input);
+      const uploads = await Promise.allSettled(images.map((image) => upload(image, target)));
+      const screenshots = uploads.map((outcome, i) =>
+        outcome.status === "fulfilled" ? { url: outcome.value } : rejected(input, "GitLab", images[i]!, i, outcome.reason, describe(outcome.reason)),
+      );
 
-      const labels = gitlabLabels(report.type, target);
+      // GitLab crée les labels absents (ex. « dictée » ajouté par le serveur) ; la virgule les sépare.
+      const labels = mergeLabels(gitlabLabels(report.type, target), input.labels).filter((label) => !label.includes(","));
       const issue = await call<GitLabIssue>("POST", `${projectPath(target)}/issues`, {
         title: ticketTitle(report, locale),
-        description: noQuickActions(renderMarkdown(report, { locale, reporter, screenshotUrl, screenshotNote })),
+        description: noQuickActions(renderMarkdown(report, { locale, reporter, screenshots, agentBrief: input.agentBrief })),
         ...(labels.length && { labels: labels.join(",") }),
       });
 
@@ -151,6 +157,27 @@ export function gitlab(options: GitLabOptions): Provider<GitLabTarget> {
 
     async addComment({ ref, target, markdown }: CommentInput<GitLabTarget>): Promise<void> {
       await call("POST", `${issuePath(ref, target)}/notes`, { body: noQuickActions(markdown) });
+    },
+
+    /**
+     * Recherche en base (titre/description, pas d'index différé) : une issue est trouvable dès sa création.
+     * Les résultats sont vérifiés (identifiant exact en code en ligne dans la description).
+     */
+    async findByReport({ reportId, target, since, signal }: FindByReportInput<GitLabTarget>): Promise<TicketResult | undefined> {
+      if (!isReportId(reportId)) return undefined;
+      const query = new URLSearchParams({
+        search: reportId,
+        in: "description",
+        created_after: findSince(since).toISOString(),
+        order_by: "created_at",
+        sort: "desc",
+        per_page: "10",
+      });
+      const issues = await call<GitLabSearchIssue[]>("GET", `${projectPath(target)}/issues?${query}`, undefined, signal);
+      const issue = (Array.isArray(issues) ? issues : []).find(
+        (item) => typeof item.iid === "number" && mentionsReport(item.description, reportId),
+      );
+      return issue && { id: String(issue.iid), key: `#${issue.iid}`, ...(issue.web_url && { url: issue.web_url }) };
     },
 
     async setStatus({ ref, target, status }: StatusChangeInput<GitLabTarget>): Promise<void> {

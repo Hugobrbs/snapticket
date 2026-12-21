@@ -362,7 +362,8 @@ export function ticketRecord(
   reporter: { key?: string; identity?: Identity | null },
 ): TicketRecord {
   const email = reporter.identity?.verified ? reporter.identity.email?.trim().toLowerCase() : undefined;
-  const element = report.selection?.element;
+  // Élément de la capture 1 : captures[0] fait foi quand le widget envoie des captures (voir schema.ts).
+  const element = report.captures ? report.captures[0]?.element : report.selection?.element;
   return {
     project: report.project,
     reportId: report.id,

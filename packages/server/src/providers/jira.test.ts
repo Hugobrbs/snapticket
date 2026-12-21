@@ -1,7 +1,20 @@
-import { describe, expect, it, vi } from "vitest";
-import { JPEG, makeReport } from "../fixtures";
-import { jira, jiraStatus, JiraError, pickTransition, type JiraOptions, type JiraTarget, type JiraTransition } from "./jira";
-import type { AdfDoc } from "./jira-format";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { JPEG, makeCapture, makeReport, PNG } from "../fixtures";
+import { ReportSchema } from "../schema";
+import { renderMarkdown } from "../markdown";
+import {
+  jira,
+  jiraFindQuery,
+  jiraMentionsReport,
+  jiraStatus,
+  JiraError,
+  jqlString,
+  pickTransition,
+  type JiraOptions,
+  type JiraTarget,
+  type JiraTransition,
+} from "./jira";
+import { markdownToAdf, markdownToWiki, type AdfDoc } from "./jira-format";
 
 const SCREENSHOT = { data: JPEG, type: "image/jpeg" as const, filename: "s.jpg" };
 const FILENAME = "snapticket-3f8a2c1e-7b4d-4e2a-9c1f-0a1b2c3d4e5f.jpg";
@@ -262,5 +275,188 @@ describe("jira : statuts et transitions", () => {
     await expect(blocked.provider.setStatus!({ ref: { id: "10042" }, target, status: "done", trusted: false })).rejects.toThrow(
       /aucune transition .* depuis « Blocked »/,
     );
+  });
+});
+
+describe("jira : findByReport", () => {
+  const report = makeReport();
+  const markdown = renderMarkdown(report, { locale: "fr" });
+  const pastedReport = makeReport({ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", description: report.id });
+  const NOW = new Date("2026-12-21T10:00:00.000Z");
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function fakeSearch(options: Partial<JiraOptions>, issues: unknown[], status = 200) {
+    const calls: Array<{ url: URL; headers: Headers }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: new URL(String(input)), headers: new Headers(init?.headers) });
+      return status === 200
+        ? Response.json({ issues, isLast: true })
+        : new Response('{"errorMessages":["Error in the JQL Query"],"errors":{}}', { status });
+    });
+    const provider = jira({ baseUrl: "https://acme.atlassian.net", token: "jira-secret", fetch: fetchMock as typeof fetch, ...options });
+    return { provider, calls };
+  }
+
+  it("Cloud : GET /rest/api/3/search/jql, JQL bornée au projet et à la fenêtre, identifiant vérifié dans l'ADF", async () => {
+    const description = markdownToAdf(markdown, { locale: "fr" });
+    const { provider, calls } = fakeSearch(CLOUD, [
+      // Faux positif : l'identifiant en texte libre (paragraphe sans marque code).
+      { id: "10001", key: "APP-1", fields: { description: markdownToAdf(renderMarkdown(pastedReport, { locale: "fr" }), { locale: "fr" }) } },
+      { id: "10042", key: "APP-142", fields: { description } },
+    ]);
+    const found = await provider.findByReport!({ reportId: report.id, project: "demo", target, since: new Date(NOW.getTime() - 7 * 24 * 3600_000) });
+
+    expect(found).toEqual({ id: "10042", key: "APP-142", url: "https://acme.atlassian.net/browse/APP-142" });
+    const { url } = calls[0]!;
+    expect(url.pathname).toBe("/rest/api/3/search/jql");
+    expect(url.searchParams.get("jql")).toBe(jiraFindQuery("APP", report.id, 7 * 24 * 60));
+    expect(url.searchParams.get("fields")).toBe("description");
+    expect(url.searchParams.get("maxResults")).toBe("10");
+  });
+
+  it("Data Center : GET /rest/api/2/search, description wiki (tirets encodés dans {{…}})", async () => {
+    const description = markdownToWiki(markdown, { locale: "fr" });
+    expect(description).toContain(`{{${report.id.replace(/-/g, "&#45;")}}}`);
+    const { provider, calls } = fakeSearch(DC, [
+      { id: "1", key: "APP-1", fields: { description: markdownToWiki(renderMarkdown(pastedReport, { locale: "fr" }), { locale: "fr" }) } },
+      { id: "2", key: "APP-2", fields: { description: null } },
+      { id: "10042", key: "APP-142", fields: { description } },
+    ]);
+    const found = await provider.findByReport!({ reportId: report.id, project: "demo", target, since: new Date(NOW.getTime() - 60 * 60_000) });
+
+    expect(found).toEqual({ id: "10042", key: "APP-142", url: "https://jira.acme.test/jira/browse/APP-142" });
+    expect(calls[0]!.url.pathname).toBe("/jira/rest/api/2/search");
+    expect(calls[0]!.url.searchParams.get("jql")).toContain("AND created >= -60m ORDER BY created DESC");
+    expect(calls[0]!.headers.get("authorization")).toBe("Bearer jira-secret");
+  });
+
+  it("aucun résultat vérifié, ou identifiant invalide : undefined (sans requête pour ce dernier)", async () => {
+    const { provider, calls } = fakeSearch(CLOUD, [{ id: "1", key: "APP-1", fields: { description: { type: "doc", content: [] } } }, { key: "APP-2" }]);
+    expect(await provider.findByReport!({ reportId: report.id, project: "demo", target })).toBeUndefined();
+    expect(await provider.findByReport!({ reportId: 'x" OR project = AUTRE', project: "demo", target })).toBeUndefined();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("erreur typée, sans le jeton", async () => {
+    const error = await fakeSearch(CLOUD, [], 400).provider.findByReport!({ reportId: report.id, project: "demo", target }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(JiraError);
+    expect((error as Error).message).toContain("Error in the JQL Query");
+    expect((error as Error).message).not.toContain("jira-secret");
+  });
+
+  it("JQL : valeurs entre guillemets échappées, phrase exacte et dernier groupe de l'UUID", () => {
+    expect(jqlString('A"B\\C')).toBe('"A\\"B\\\\C"');
+    expect(jiraFindQuery('AP"P', report.id, 60)).toBe(
+      `project = "AP\\"P" AND (description ~ "\\"${report.id}\\"" OR description ~ "0a1b2c3d4e5f") AND created >= -60m ORDER BY created DESC`,
+    );
+  });
+
+  it("jiraMentionsReport : code en ADF ou {{…}} en wiki seulement", () => {
+    const code = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: report.id, marks: [{ type: "code" }] }] }] };
+    const plain = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: report.id }] }] };
+    expect(jiraMentionsReport(code, report.id)).toBe(true);
+    expect(jiraMentionsReport(plain, report.id)).toBe(false);
+    expect(jiraMentionsReport(`voir {{${report.id}}}`, report.id)).toBe(true);
+    expect(jiraMentionsReport(`voir ${report.id}`, report.id)).toBe(false);
+    expect(jiraMentionsReport(undefined, report.id)).toBe(false);
+  });
+});
+
+describe("jira : plusieurs captures", () => {
+  const ID = "3f8a2c1e-7b4d-4e2a-9c1f-0a1b2c3d4e5f";
+  const IMAGES = [
+    { data: JPEG, type: "image/jpeg" as const, filename: "a.jpeg", capture: 1 },
+    { data: PNG, type: "image/png" as const, filename: "b.png", capture: 3 },
+  ];
+  const NAMES = [`snapticket-${ID}.jpg`, `snapticket-${ID}-3.png`];
+  const report = () =>
+    ReportSchema.parse(
+      makeReport({
+        captures: [makeCapture(), makeCapture({ hasImage: false }), makeCapture()],
+        dictation: { transcript: "x", lang: "fr", engine: "local", durationMs: 1000, segments: [{ atMs: 0, text: "là", capture: 2 }] },
+      }),
+    );
+  const files = (body: FormData) => body.getAll("file").map((file) => (file as File).name);
+
+  it("toutes les images en une requête (une part file chacune), mentionnées par capture ; libellé ajouté", async () => {
+    const { provider, calls } = fakeJira(CLOUD);
+    await provider.createTicket({ report: report(), screenshots: IMAGES, target, locale: "fr", labels: ["dictée vocale"] });
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["POST /rest/api/3/issue", "POST /rest/api/3/issue/APP-142/attachments"]);
+    expect(files(calls[1]!.body)).toEqual(NAMES);
+    expect(calls[1]!.headers.get("x-atlassian-token")).toBe("no-check");
+    const fields = calls[0]!.body.fields;
+    expect(fields.labels).toEqual(["dictée-vocale"]);
+    const text = adfTexts(fields.description);
+    expect(text).toContain(`Pièce jointe : ${NAMES[0]}`);
+    expect(text).toContain(`Pièce jointe : ${NAMES[1]}`);
+    expect(text).toContain("là → Capture 3");
+  });
+
+  it("413 : chaque image retentée seule ; celle qui échoue devient une note, onWarning pour elle", async () => {
+    let attempts = 0;
+    const { provider, calls } = fakeJira(DC, {
+      "POST /jira/rest/api/2/issue": () => Response.json({ id: "10042", key: "APP-142" }, { status: 201 }),
+      "PUT /jira/rest/api/2/issue/APP-142": () => new Response(null, { status: 204 }),
+      "POST /jira/rest/api/2/issue/APP-142/attachments": (body) => {
+        attempts++;
+        const names = files(body as FormData);
+        if (names.length > 1) return new Response("Request Entity Too Large", { status: 413 });
+        return names[0] === NAMES[1] ? new Response('{"errorMessages":["trop gros"]}', { status: 413 }) : Response.json([{ id: "1" }]);
+      },
+    });
+    const onWarning = vi.fn();
+    const result = await provider.createTicket({ report: report(), screenshots: IMAGES, target, locale: "fr", onWarning });
+    expect(result.key).toBe("APP-142");
+    expect(attempts).toBe(3);
+    expect(onWarning).toHaveBeenCalledTimes(1);
+    expect(onWarning).toHaveBeenCalledWith(expect.any(JiraError), { action: "screenshot", capture: 3 });
+    const update = calls.find((c) => c.method === "PUT")!.body.fields.description as string;
+    expect(update).toContain(`!${NAMES[0]}|thumbnail!`);
+    expect(update).not.toContain(`!${NAMES[1]}|thumbnail!`);
+    expect(update).toContain("Capture non jointe : Jira a refusé le fichier &#40;HTTP 413&#41;.");
+  });
+
+  it("autre erreur (droits) : pas de nouvel essai par image, une note pour chacune", async () => {
+    const { provider, calls } = fakeJira(CLOUD, {
+      "POST /rest/api/3/issue/APP-142/attachments": () => new Response('{"errorMessages":["Forbidden"]}', { status: 403 }),
+    });
+    const onWarning = vi.fn();
+    await provider.createTicket({ report: report(), screenshots: IMAGES, target, locale: "fr", onWarning });
+    expect(calls.filter((c) => c.path.endsWith("/attachments"))).toHaveLength(1);
+    expect(onWarning.mock.calls.map(([, detail]) => detail.capture)).toEqual([1, 3]);
+    const text = adfTexts(calls.find((c) => c.method === "PUT")!.body.fields.description);
+    expect(text.match(/Capture non jointe : Jira a refusé le fichier \(HTTP 403\)\./g)).toHaveLength(2);
+  });
+
+  it("dictée longue et 5 captures détaillées : la description tient dans la limite de Jira", async () => {
+    const long = "x".repeat(1000);
+    const captures = Array.from({ length: 5 }, (_, i) =>
+      makeCapture({ caption: long, title: long, url: `https://a.test/${"p".repeat(1900)}${i}`, element: { selector: long, tag: "div", text: long, source: long } }),
+    );
+    const big = ReportSchema.parse(
+      makeReport({
+        captures,
+        steps: Array.from({ length: 30 }, () => ({ type: "click" as const, label: long, at: "2026-12-21T10:00:00.000Z", path: long })),
+        dictation: {
+          transcript: long.repeat(10),
+          lang: "fr",
+          engine: "local",
+          durationMs: 1000,
+          segments: Array.from({ length: 200 }, (_, i) => ({ atMs: i, text: "mot ".repeat(12), ...(i % 40 === 0 && { capture: i / 40 }) })),
+        },
+      }),
+    );
+    const { provider, calls } = fakeJira(CLOUD);
+    await provider.createTicket({ report: big, screenshots: captures.map((_, i) => ({ ...IMAGES[0]!, capture: i + 1 })), target, locale: "fr" });
+    const description = calls[0]!.body.fields.description;
+    expect(JSON.stringify(description).length).toBeLessThanOrEqual(32_000);
+    expect(adfTexts(description)).toContain("→ Capture 5");
   });
 });

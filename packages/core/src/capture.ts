@@ -1,3 +1,4 @@
+import { matches } from "./layer";
 import { maskedRects } from "./mask";
 import type { Rect } from "./types";
 
@@ -17,6 +18,8 @@ export interface CaptureOptions {
   /** Sélection à encadrer, en coordonnées de la fenêtre. */
   highlight?: Rect;
   accent: string;
+  /** Éléments de la page dans le top layer, du plus ancien au plus récent. Défaut : ceux trouvés dans le document. */
+  layers?: Element[];
 }
 
 const MAX_SCALE = 2;
@@ -68,6 +71,8 @@ export async function captureViewport(options: CaptureOptions): Promise<Screensh
     // leur position actuelle. Il traite aussi l'élément qui fait défiler la fenêtre ; ce décalage-là, déjà
     // appliqué par la marge, est annulé dans onCloneNode (sinon le contenu serait décalé deux fois).
     const scroller = document.scrollingElement ?? root;
+    // Modales, popovers, plein écran : dans la copie, ils perdraient leur place au-dessus de tout.
+    const stack = markLayers(options.layers ?? topLayer(), options.exclude);
     const source = await domToCanvas(root, {
       width,
       height,
@@ -83,11 +88,12 @@ export async function captureViewport(options: CaptureOptions): Promise<Screensh
       onCloneEachNode: (cloned) => hideIfMasked(cloned, options.mask),
       onCloneNode: (cloned) => {
         if (scrollX || scrollY) undoWindowScroll(cloned, scroller, options.exclude);
+        stackLayers(cloned, stack.layers);
       },
       timeout: 10_000,
       // Polices et images : le cache HTTP du navigateur plutôt qu'un nouveau téléchargement.
       fetch: { requestInit: { cache: "force-cache" } },
-    });
+    }).finally(stack.unmark);
 
     // On peint masques et cadre directement sur le canvas rendu : pas de copie.
     const canvas = source;
@@ -135,6 +141,95 @@ export function undoWindowScroll(clonedRoot: Node, scroller: Element, exclude: E
     const transform = getComputedStyle(original).transform;
     if (!transform || transform === "none") clone.style.removeProperty("transform");
     else clone.style.setProperty("transform", transform);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Top layer dans la copie. Le navigateur peint modales, popovers et plein écran au-dessus de tout, hors de leurs
+// ancêtres ; la copie, elle, les laisse à leur place dans l'arbre : un en-tête à z-index 10 passerait devant la
+// fenêtre, et le fond assombri (::backdrop) disparaîtrait. Les originaux sont marqués d'un numéro d'ordre le temps
+// de la copie, et leurs copies remontées à la racine, dans cet ordre, avec leur fond.
+// -----------------------------------------------------------------------------
+
+const LAYER_ATTRIBUTE = "data-snap-layer";
+/** z-index maximal : à égalité avec un en-tête de la page, l'ordre de l'arbre décide, et nos copies viennent après. */
+const TOP_Z = "2147483647";
+
+export interface LayerStyle {
+  /** Position recalculée par rapport à la fenêtre, pour un élément qui n'était pas en position fixe. */
+  at?: { top: number; left: number };
+  display: string;
+  /** Fond du ::backdrop, s'il se voit. */
+  backdrop?: { color: string; image: string; opacity: string };
+}
+
+/** Top layer à défaut d'ordre connu : modales et popovers ouverts (ordre du document), puis le plein écran. */
+export function topLayer(): Element[] {
+  const found = Array.from(document.querySelectorAll("dialog, [popover]")).filter(
+    (el) => matches(el, ":modal") || matches(el, ":popover-open"),
+  );
+  const full = document.fullscreenElement;
+  if (full && !found.includes(full)) found.push(full);
+  return found;
+}
+
+/** Marque les éléments du top layer (sauf le widget) et relève leur style. unmark retire les marques. */
+export function markLayers(layers: Element[], exclude: Element): { layers: LayerStyle[]; unmark: () => void } {
+  const marked = layers.filter((el) => el !== exclude && el.isConnected && !exclude.contains(el) && !el.contains(exclude));
+  const styles = marked.map((el, i): LayerStyle => {
+    const style = getComputedStyle(el);
+    const layer: LayerStyle = { display: style.display };
+    if (style.position !== "fixed") {
+      // Position absolue dans le top layer : rapportée à la fenêtre, marges déduites.
+      const rect = el.getBoundingClientRect();
+      layer.at = { top: rect.top - parseFloat(style.marginTop || "0"), left: rect.left - parseFloat(style.marginLeft || "0") };
+    }
+    try {
+      const backdrop = getComputedStyle(el, "::backdrop");
+      const color = backdrop.backgroundColor;
+      const image = backdrop.backgroundImage;
+      const visible = (color && !/^(transparent|rgba\(.*,\s*0\))$/.test(color)) || (image && image !== "none");
+      if (visible) layer.backdrop = { color, image: image || "none", opacity: backdrop.opacity || "1" };
+    } catch {
+      // ::backdrop inconnu : pas de fond.
+    }
+    el.setAttribute(LAYER_ATTRIBUTE, String(i));
+    return layer;
+  });
+  return { layers: styles, unmark: () => marked.forEach((el) => el.removeAttribute(LAYER_ATTRIBUTE)) };
+}
+
+/**
+ * Dans la copie : chaque élément marqué remonte à la racine, en position fixe, au-dessus de tout, précédé d'un
+ * calque qui reprend son ::backdrop. Hors de ses ancêtres, ni leur z-index, ni leur transform, ni leur overflow
+ * ne le contraignent plus (comme dans le vrai top layer).
+ */
+export function stackLayers(clonedRoot: Node, layers: LayerStyle[]) {
+  if (!(clonedRoot instanceof Element) || !layers.length) return;
+  for (const clone of Array.from(clonedRoot.querySelectorAll<HTMLElement>(`[${LAYER_ATTRIBUTE}]`))) {
+    const layer = layers[Number(clone.getAttribute(LAYER_ATTRIBUTE))];
+    clone.removeAttribute(LAYER_ATTRIBUTE);
+    if (!layer || !clone.style) continue;
+    if (layer.backdrop) {
+      const veil = clonedRoot.ownerDocument.createElement("div");
+      veil.style.cssText = `position:fixed;inset:0;z-index:${TOP_Z};pointer-events:none`;
+      veil.style.setProperty("background-color", layer.backdrop.color);
+      veil.style.setProperty("background-image", layer.backdrop.image);
+      veil.style.setProperty("opacity", layer.backdrop.opacity);
+      clonedRoot.append(veil);
+    }
+    // Dans la copie, plus rien n'est « ouvert » : un [popover] y serait masqué (display: none du navigateur).
+    clone.removeAttribute("popover");
+    clone.style.setProperty("display", layer.display);
+    clone.style.setProperty("position", "fixed");
+    clone.style.setProperty("z-index", TOP_Z);
+    if (layer.at) {
+      clone.style.setProperty("top", `${layer.at.top}px`);
+      clone.style.setProperty("left", `${layer.at.left}px`);
+      clone.style.setProperty("right", "auto");
+      clone.style.setProperty("bottom", "auto");
+    }
+    clonedRoot.append(clone);
   }
 }
 

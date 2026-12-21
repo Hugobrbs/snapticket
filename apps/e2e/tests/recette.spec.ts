@@ -1,52 +1,8 @@
-import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { feedback, kpi, launcher, pick, report, send, tickets, TITLE } from "./helpers";
 
 // Parcours d'un testeur sur la page de démo, dans un vrai Chromium : sélection, capture, envoi,
 // annotations, doublons, « Mes retours » et file hors ligne.
-
-interface Ticket {
-  id: string;
-  key: string;
-  title: string;
-  status: string;
-  markdown: string;
-  comments: string[];
-  screenshot: { type: string; bytes: number } | null;
-}
-
-const TITLE = "Le problème ou l'idée en une phrase";
-
-const launcher = (page: Page) => page.getByRole("button", { name: /^Signaler/ });
-const feedback = (page: Page) => page.getByRole("dialog", { name: "Nouveau retour" });
-const kpi = (page: Page, text: string) => page.locator(".card", { hasText: text });
-
-async function tickets(request: APIRequestContext): Promise<Ticket[]> {
-  return (await request.get("/__tickets")).json();
-}
-
-/** Ouvre le widget et clique sur l'élément : le calque de sélection reçoit le clic, d'où la souris. */
-async function pick(page: Page, target: Locator) {
-  await target.scrollIntoViewIfNeeded();
-  await launcher(page).click();
-  await expect(page.getByTestId("snapticket-overlay")).toBeVisible();
-  const box = (await target.boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  await expect(feedback(page)).toBeVisible();
-}
-
-async function send(page: Page) {
-  const dialog = feedback(page);
-  const name = dialog.getByLabel("Votre nom");
-  if (await name.isVisible()) await name.fill("Camille Recette");
-  await dialog.getByRole("button", { name: "Envoyer" }).click();
-  await expect(dialog).toBeHidden();
-}
-
-async function report(page: Page, target: Locator, title: string) {
-  await pick(page, target);
-  await feedback(page).getByPlaceholder(TITLE).fill(title);
-  await send(page);
-}
 
 test.beforeEach(async ({ page, request }) => {
   await request.post("/__reset");
@@ -99,6 +55,36 @@ test("les annotations sont fusionnées dans la capture envoyée", async ({ page,
   await send(page);
   await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
   expect((await tickets(request))[0]!.screenshot?.type).toBe("image/jpeg");
+});
+
+test("une annotation se déplace, se réoriente et s'efface avant l'envoi", async ({ page, request }) => {
+  await pick(page, page.getByTestId("leave-table"));
+  await feedback(page).getByRole("button", { name: "Annoter" }).click();
+  const canvas = page.locator("canvas");
+  const box = (await canvas.boundingBox())!;
+  const drag = async (from: [number, number], to: [number, number]) => {
+    await page.mouse.move(box.x + from[0], box.y + from[1]);
+    await page.mouse.down();
+    await page.mouse.move(box.x + to[0], box.y + to[1], { steps: 6 });
+    await page.mouse.up();
+  };
+  const remove = page.getByRole("button", { name: "Supprimer l'annotation sélectionnée" });
+  await expect(remove).toBeDisabled();
+
+  await drag([40, 40], [200, 120]); // flèche, sélectionnée dès qu'elle est tracée
+  await expect(remove).toBeEnabled();
+  await expect(page.locator(".annot-hint")).toHaveClass(/shown/);
+  await drag([120, 80], [160, 140]); // saisie par le milieu de son trait : déplacée de (40, 60)
+  await drag([240, 180], [60, 200]); // pointe tirée : la flèche change d'orientation
+  await page.keyboard.press("Delete");
+  await expect(remove).toBeDisabled();
+  await page.keyboard.press("ControlOrMeta+z"); // la flèche revient
+  await page.getByRole("button", { name: "Terminer" }).click();
+
+  await expect(canvas).toHaveCount(0);
+  await feedback(page).getByPlaceholder(TITLE).fill("Les dates de Louis sont inversées");
+  await send(page);
+  expect((await tickets(request))[0]!.screenshot?.type).toBe("image/jpeg"); // annotée, donc réencodée
 });
 
 test("« Déjà signalé ? » propose le ticket proche et le commente au lieu d'en créer un", async ({ page, request }) => {
@@ -167,4 +153,6 @@ test("hors ligne : le retour part dès que le réseau revient, une seule fois", 
   const list = await tickets(request);
   expect(list).toHaveLength(1);
   expect(list[0]!.title).toContain("Le compteur de congés ne bouge pas");
+  // Premier essai perdu hors ligne : le serveur ne voit que le renvoi de la file, marqué comme tel.
+  expect(list[0]!.attempts).toEqual(["2"]);
 });

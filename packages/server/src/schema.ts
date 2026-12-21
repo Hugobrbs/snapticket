@@ -75,7 +75,80 @@ export const StepSchema = z.object({
 
 const reportType = z.string().max(50).regex(/^[a-z0-9_-]+$/i, "Type invalide");
 
-export const ReportSchema = z.object({
+/** Captures par rapport : défaut de l'option maxScreenshots du handler, et plafond qu'elle ne peut dépasser. */
+export const DEFAULT_MAX_CAPTURES = 5;
+export const MAX_CAPTURES_LIMIT = 20;
+
+const Scroll = z.object({ x: finite(-1e7, 1e7), y: finite(-1e7, 1e7) });
+
+/**
+ * Une capture du retour : une zone, un élément ou une page, éventuellement sur une autre page de l'app
+ * (le testeur a navigué entre deux captures). Contexte propre à chaque capture ; l'image, si hasImage,
+ * arrive dans une part multipart "screenshot", dans l'ordre des captures qui en ont une.
+ */
+export const CaptureSchema = z.object({
+  kind: z.enum(["element", "area", "page"]),
+  element: ElementInfoSchema.optional(),
+  /** Rectangle de la capture dans la fenêtre (pixels CSS) : zone dessinée, boîte de l'élément ou fenêtre. */
+  area: Rect.optional(),
+  /** Défilement de la page au moment de la capture. Avec area, permet de reconstruire selection (capture 1). */
+  scroll: Scroll.optional(),
+  /** Page au moment de la capture, nettoyée comme page.url (le widget masque les jetons, le serveur normalise). */
+  url: pageUrl,
+  title: line(500).optional(),
+  at: isoDate,
+  /** Capture différée de quelques secondes (info-bulle, survol). */
+  delayed: z.boolean().optional(),
+  /** Légende tapée par le testeur : texte non fiable, une ligne. */
+  caption: line(200).optional(),
+  annotated: z.boolean().optional(),
+  /** false : le testeur a retiré l'image mais garde le contexte ; aucune part "screenshot" pour elle. */
+  hasImage: z.boolean(),
+});
+
+/** Dictée : durée maximale acceptée (une heure), qui borne aussi les repères des segments. */
+const MAX_DICTATION_MS = 3_600_000;
+const MAX_TRANSCRIPT = 10_000;
+const MAX_SEGMENTS = 200;
+
+/**
+ * « Parler et montrer » : la reconnaissance vocale tourne dans le navigateur, le serveur ne reçoit que du
+ * texte, traité comme la description (non fiable, échappé, cité).
+ */
+export const DictationSchema = z.object({
+  transcript: multiline(MAX_TRANSCRIPT),
+  /** Langue de la reconnaissance (BCP 47, ex. fr-FR). */
+  lang: z.string().max(50).regex(/^[A-Za-z0-9-]*$/, "Langue invalide"),
+  /** local : reconnaissance sur l'appareil ; cloud : service en ligne du navigateur. */
+  engine: z.enum(["local", "cloud"]),
+  durationMs: finite(0, MAX_DICTATION_MS),
+  /**
+   * Transcription découpée dans l'ordre de la parole. Quand des segments portent du texte, le ticket les
+   * affiche à la place de transcript, avec un repère « → Capture N » après chaque segment dont capture
+   * est défini (index dans report.captures, à partir de 0). Le texte total est borné comme transcript :
+   * au-delà, le texte des segments suivants est vidé, leurs repères de capture restent.
+   */
+  segments: z
+    .array(
+      z.object({
+        atMs: finite(0, MAX_DICTATION_MS),
+        text: line(1000),
+        capture: z.number().int().min(0).max(MAX_CAPTURES_LIMIT - 1).optional(),
+      }),
+    )
+    .max(MAX_SEGMENTS)
+    .transform((segments) => {
+      let budget = MAX_TRANSCRIPT;
+      return segments.map((segment) => {
+        const text = segment.text.slice(0, Math.max(0, budget));
+        budget -= text.length;
+        return { ...segment, text };
+      });
+    })
+    .optional(),
+});
+
+const ReportObject = z.object({
   version: z.literal(1),
   id: z.uuid(),
   project: z.string().min(1).max(100).regex(/^[\w.-]+$/, "Projet invalide"),
@@ -131,11 +204,70 @@ export const ReportSchema = z.object({
     .max(200)
     .transform((steps) => steps.slice(-MAX_STEPS))
     .optional(),
+  dictation: DictationSchema.optional(),
   createdAt: isoDate,
 });
 
+type Capture = z.infer<typeof CaptureSchema>;
+type Selection = NonNullable<z.infer<typeof ReportObject>["selection"]>;
+
+/**
+ * Schéma du rapport, avec au plus maxCaptures captures (option maxScreenshots du handler).
+ *
+ * Règle de la capture 1 (aucune incohérence possible entre les deux formats) :
+ *
+ * - captures absent (ancien widget) : rien ne change. La capture 1 est décrite par selection, la page par
+ *   page, et le multipart porte 0 ou 1 part "screenshot".
+ *
+ * - captures présent, même vide : captures fait foi, pour toutes les captures. captures[0] est la capture 1,
+ *   et selection n'est plus lue : le serveur la recalcule depuis captures[0] ({ kind, rect: area, scroll,
+ *   element }) quand area et scroll y figurent, et la retire sinon. Ce que le widget envoie dans selection
+ *   ne sert donc qu'à un serveur plus ancien, qui ignore captures (le widget y recopie captures[0]).
+ *   page reste la page du rapport (celle de l'envoi, de la console et des requêtes) ; captures[i].url est
+ *   la page de chaque capture, affichée quand elle diffère.
+ *
+ * Les index de capture cités par la dictée (segments[].capture) doivent exister dans captures.
+ */
+export function createReportSchema(options: { maxCaptures?: number } = {}) {
+  const maxCaptures = options.maxCaptures ?? DEFAULT_MAX_CAPTURES;
+  return ReportObject.extend({ captures: z.array(CaptureSchema).max(maxCaptures).optional() })
+    .superRefine((report, ctx) => {
+      const count = report.captures?.length ?? 0;
+      report.dictation?.segments?.forEach((segment, i) => {
+        if (segment.capture !== undefined && segment.capture >= count) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["dictation", "segments", i, "capture"],
+            message: count ? `Capture inexistante (${count} au plus, à partir de 0)` : "Aucune capture à citer",
+          });
+        }
+      });
+    })
+    .transform((report): typeof report => {
+      if (!report.captures) return report;
+      const { selection: _ignored, ...rest } = report;
+      const selection = selectionOf(report.captures[0]);
+      return selection ? { ...rest, selection } : rest;
+    });
+}
+
+/** selection reconstruite depuis la capture 1, ou absente si elle ne porte pas sa géométrie complète. */
+function selectionOf(capture: Capture | undefined): Selection | undefined {
+  if (!capture?.area || !capture.scroll) return undefined;
+  return {
+    kind: capture.kind,
+    rect: capture.area,
+    scroll: capture.scroll,
+    ...(capture.element && { element: capture.element }),
+  };
+}
+
+export const ReportSchema = createReportSchema();
+
 export type Report = z.infer<typeof ReportSchema>;
 export type Step = z.infer<typeof StepSchema>;
+export type { Capture };
+export type Dictation = z.infer<typeof DictationSchema>;
 
 // -----------------------------------------------------------------------------
 // Corps des actions (?action=…) : mêmes règles que le rapport, bornés plus court.

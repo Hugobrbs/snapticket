@@ -1,7 +1,11 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { interpolateEnv } from "./env";
+import { parseJsonc } from "./jsonc";
 
 // Configuration du hub : un fichier JSON (SNAPTICKET_CONFIG=chemin) ou une variable (SNAPTICKET_CONFIG_JSON).
+// Commentaires et virgules finales y sont permis, comme dans un tsconfig.json, ainsi que des variables
+// d'environnement dans les chaînes : "${MULTICA_WORKSPACE}", "${APP_ORIGIN:-http://localhost:5173}".
 // Les secrets restent dans l'environnement (MULTICA_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, JIRA_TOKEN,
 // LINEAR_API_KEY), jamais dans le fichier.
 
@@ -71,6 +75,13 @@ const Project = z.object({
   origins: z.array(z.string()).optional(),
   /** Validée ensuite selon le fournisseur choisi. */
   target: z.record(z.string(), z.unknown()).default({}),
+  /**
+   * Consigne de l'équipe pour l'agent, en tête des tickets dictés, avant la zone non fiable. Texte de
+   * confiance : il vient de ce fichier, jamais d'un testeur. Défaut : aucune.
+   */
+  dictationBrief: z.string().trim().min(1).max(4000).optional(),
+  /** Libellé des tickets dictés. Défaut : « dictée » (fr) ou « dictation » (en). false : aucun. */
+  dictationLabel: z.union([z.literal(false), z.string().trim().min(1).max(50)]).optional(),
 });
 
 const Config = z
@@ -101,6 +112,13 @@ const Config = z
     rateLimit: RateLimit.optional(),
     /** Requêtes de consultation (doublons, « Mes retours ») par IP et par projet. Défaut : 120 / 10 min. */
     lookupRateLimit: RateLimit.optional(),
+    /** Captures par retour (1 à 20). Défaut : 5. */
+    maxScreenshots: z.number().int().min(1).max(20).optional(),
+    /**
+     * Retours traités en même temps (au-delà : 503, le widget réessaie). Défaut : 16. Mémoire au pire :
+     * environ 2 × 10 Mo par retour en cours ; sur un conteneur limité à 256 Mo, mettez 8.
+     */
+    maxConcurrent: z.number().int().min(1).max(64).optional(),
     /**
      * Proxys de confiance devant le hub (Railway, Render, nginx) : true = un, ou leur nombre.
      * false (défaut) : IP de la socket. Ne l'activez que si le hub n'est joignable que par ce proxy.
@@ -170,7 +188,7 @@ export function configWarnings(config: HubConfig): string[] {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
   const raw = env.SNAPTICKET_CONFIG_JSON ?? (env.SNAPTICKET_CONFIG ? readFileSync(env.SNAPTICKET_CONFIG, "utf8") : null);
   if (!raw) throw new Error("SNAPTICKET_CONFIG (chemin) ou SNAPTICKET_CONFIG_JSON est requis");
-  const config = Config.parse(JSON.parse(raw));
+  const config = Config.parse(interpolateEnv(parseJsonc(raw), env));
 
   // Cible de chaque projet, validée selon l'outil choisi.
   const schema = TARGETS[config.provider];

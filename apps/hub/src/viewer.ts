@@ -40,17 +40,22 @@ export function viewer(tickets: StoredTicket[], pathname: string): Response | nu
     );
   }
 
-  const match = pathname.match(/^\/tickets\/(\d+)(\/screenshot)?$/);
+  // /tickets/:id/screenshot : première image ; /tickets/:id/screenshot/N : N-ième (plusieurs captures).
+  const match = pathname.match(/^\/tickets\/(\d+)(\/screenshot(?:\/(\d{1,2}))?)?$/);
   const ticket = match && tickets.find((t) => t.id === match[1]);
   if (!ticket) return null;
 
+  const images = ticket.screenshots ?? (ticket.screenshot ? [ticket.screenshot] : []);
   if (match[2]) {
-    if (!ticket.screenshot) return new Response("Pas de capture", { status: 404 });
-    return new Response(ticket.screenshot.data as BodyInit, {
-      headers: { "Content-Type": ticket.screenshot.type, "Cache-Control": "no-store", "Content-Disposition": "inline" },
+    const image = images[Number(match[3] ?? 1) - 1];
+    if (!image) return new Response("Pas de capture", { status: 404 });
+    return new Response(image.data as BodyInit, {
+      headers: { "Content-Type": image.type, "Cache-Control": "no-store", "Content-Disposition": "inline" },
     });
   }
-  const img = ticket.screenshot ? `<img src="/tickets/${ticket.id}/screenshot" alt="Capture">` : "";
+  const img = images
+    .map((_, i) => `<img src="/tickets/${ticket.id}/screenshot${i ? `/${i + 1}` : ""}" alt="Capture ${i + 1}">`)
+    .join("");
   return page(
     ticket.key,
     `<p><a href="/tickets">← Tickets</a></p><h1>${ticket.key} · ${escape(ticket.title)}</h1>${img}

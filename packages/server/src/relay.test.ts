@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { JPEG, makeCapture, makeReport, multipartFiles, PNG } from "./fixtures";
 import { attachClientIp } from "./http";
 import { createRelay } from "./relay";
 
@@ -95,5 +96,55 @@ describe("createRelay", () => {
     const relay = createRelay({ target: "https://hub.test/v1/reports", fetch: async () => new Response("{}") });
     expect((await relay(new Request("https://app.test/api/snapticket?project=demo"))).status).toBe(405);
     expect((await relay(new Request("https://app.test/api/snapticket?action=similar"))).status).toBe(405);
+  });
+});
+
+describe("createRelay : plusieurs captures et renvoi", () => {
+  it("transmet plusieurs parts screenshot telles quelles, dans l'ordre, et le numéro d'essai", async () => {
+    let seen: { attempt: string | null; type: string | null; files: Array<[string, number]>; report: unknown } | undefined;
+    expect(JPEG.byteLength).not.toBe(PNG.byteLength); // l'ordre se lit aux tailles
+    const relay = createRelay({
+      target: "https://hub.test/v1/reports",
+      fetch: async (input, init) => {
+        // Relu comme le ferait le hub : le corps relayé reste un multipart valide.
+        const form = await new Request(String(input), { method: "POST", body: init!.body, headers: init!.headers, duplex: "half" } as RequestInit).formData();
+        const headers = new Headers(init?.headers);
+        seen = {
+          attempt: headers.get("x-snapticket-attempt"),
+          type: headers.get("content-type")?.split(";")[0] ?? null,
+          files: form.getAll("screenshot").map((file) => [(file as File).name, (file as File).size]),
+          report: JSON.parse(await (form.get("report") as File).text()),
+        };
+        return Response.json({ id: "1" }, { status: 201 });
+      },
+    });
+    const report = makeReport({ captures: [makeCapture(), makeCapture({ hasImage: false }), makeCapture()] });
+    const request = multipartFiles(report, [JPEG, PNG], { headers: { "x-snapticket-attempt": "2" } });
+    expect((await relay(request)).status).toBe(201);
+    expect(seen).toEqual({
+      attempt: "2",
+      type: "multipart/form-data",
+      files: [
+        ["s1.jpg", JPEG.byteLength],
+        ["s2.jpg", PNG.byteLength],
+      ],
+      report,
+    });
+  });
+
+  it("10 Mo par défaut : 5 captures d'environ 1,9 Mo passent, au-delà 413 sans appel au hub", async () => {
+    let calls = 0;
+    const relay = createRelay({
+      target: "https://hub.test/v1/reports",
+      fetch: async () => {
+        calls++;
+        return Response.json({ id: "1" }, { status: 201 });
+      },
+    });
+    const send = (size: number) =>
+      relay(new Request("https://app.test/api/snapticket", { method: "POST", body: chunked(size), duplex: "half" } as RequestInit));
+    expect((await send(9_900_000)).status).toBe(201);
+    expect((await send(10 * 1024 * 1024 + 1)).status).toBe(413);
+    expect(calls).toBe(1);
   });
 });

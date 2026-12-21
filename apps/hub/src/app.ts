@@ -11,6 +11,7 @@ import {
   linear,
   memoryProvider,
   multica,
+  type ProjectConfig,
   type Provider,
   type StoredTicket,
 } from "@snapticket/server";
@@ -60,14 +61,17 @@ export function createHub(config: HubConfig, provider?: Provider<never>) {
     }
   }
 
-  // Les cibles ont été validées par loadConfig selon l'outil : le handler les transmet telles quelles.
+  // Les cibles ont été validées par loadConfig selon l'outil : le handler les transmet telles quelles,
+  // avec les options de dictée du projet (consigne pour l'agent, libellé).
   const reports = createSnapticketHandler<never>({
     provider,
-    projects: config.projects as Record<string, { target: never; origins?: string[] }>,
+    projects: config.projects as Record<string, ProjectConfig<never>>,
     locale: config.locale,
     requireIdentity: config.requireIdentity,
     ...(config.rateLimit !== undefined && { rateLimit: config.rateLimit }),
     ...(config.lookupRateLimit !== undefined && { lookupRateLimit: config.lookupRateLimit }),
+    ...(config.maxScreenshots !== undefined && { maxScreenshots: config.maxScreenshots }),
+    ...(config.maxConcurrent !== undefined && { maxConcurrent: config.maxConcurrent }),
     // Mémoire des tickets (doublons, « Mes retours ») : fichier si un dossier de données est configuré.
     // Pas en mode memory : ses tickets disparaissent au redémarrage, leur mémoire doit disparaître avec eux.
     ...(config.dataDir && config.provider !== "memory" && { store: fileStore(join(config.dataDir, "tickets.jsonl")) }),

@@ -1,7 +1,10 @@
-name: Publication npm
+name: Publication
 
-# Publie les paquets quand un tag vX.Y.Z est poussé (tags protégés : seul le mainteneur peut en créer).
-# Publication de confiance npm (OIDC) : aucun jeton npm stocké dans le dépôt, provenance signée.
+# Quand un tag vX.Y.Z est poussé (tags protégés : seul le mainteneur peut en créer) :
+#   - l'image du hub part sur ghcr.io/<propriétaire>/snapticket-hub, pour amd64 et arm64, avec provenance signée ;
+#   - les paquets npm, seulement si la variable de dépôt NPM_PUBLISH vaut "true" (publication de confiance
+#     npm à configurer d'abord, voir CONTRIBUTING.md).
+
 on:
   push:
     tags: ["v*.*.*"]
@@ -10,7 +13,83 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  image:
+    name: Image Docker du hub
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # pousser sur ghcr.io avec le jeton du workflow : aucun secret stocké
+      id-token: write # signer l'attestation de provenance (Sigstore)
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Un nom d'image est en minuscules ; le nom du propriétaire du dépôt peut contenir des majuscules.
+      - name: Nom de l'image
+        id: name
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: echo "image=ghcr.io/${OWNER,,}/snapticket-hub" >> "$GITHUB_OUTPUT"
+
+      # Tags : 1.2.3, 1.2 et latest (pas de latest pour une préversion).
+      - name: Tags et métadonnées
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          labels: |
+            org.opencontainers.image.title=Snapticket hub
+            org.opencontainers.image.description=Reçoit les retours de recette du widget Snapticket et crée les tickets.
+            org.opencontainers.image.licenses=MIT
+          annotations: |
+            org.opencontainers.image.title=Snapticket hub
+            org.opencontainers.image.description=Reçoit les retours de recette du widget Snapticket et crée les tickets.
+            org.opencontainers.image.licenses=MIT
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Construire et pousser
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/hub/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          # Provenance et inventaire des dépendances (SBOM) joints à l'image.
+          provenance: mode=max
+          sbom: true
+
+      # Vérifiable par : gh attestation verify oci://ghcr.io/<propriétaire>/snapticket-hub:<version> --repo <dépôt>
+      - name: Attester la provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  npm:
+    name: Paquets npm
+    if: vars.NPM_PUBLISH == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # L'environnement "npm" demande l'approbation du mainteneur avant toute publication.

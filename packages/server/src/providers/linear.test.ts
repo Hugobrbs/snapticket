@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { JPEG, makeReport } from "../fixtures";
+import { JPEG, makeCapture, makeReport, PNG } from "../fixtures";
+import { ReportSchema } from "../schema";
+import { renderMarkdown } from "../markdown";
 import { linear, linearStatus, LinearError, pickState, plainDestinations, type LinearTarget } from "./linear";
 
 const SCREENSHOT = { data: JPEG, type: "image/jpeg" as const, filename: "s.jpg" };
@@ -159,5 +161,79 @@ describe("linear", () => {
     );
     const escaped = "\\[x\\]\\(\\<https://evil.test\\>\\)";
     expect(plainDestinations(escaped)).toBe(escaped);
+  });
+});
+
+describe("linear : findByReport", () => {
+  const report = makeReport();
+  const since = new Date("2026-12-14T10:00:00.000Z");
+  // Ce que Linear a reçu à la création (destinations sans chevrons).
+  const description = plainDestinations(renderMarkdown(report, { locale: "fr" }));
+  const found = (nodes: unknown[]) => () => Response.json({ data: { issues: { nodes } } });
+
+  it("filtre en base (équipe, description, date de création) puis vérifie l'identifiant exact", async () => {
+    const { provider, graphql } = fakeLinear({
+      SnapticketFindByReport: found([
+        { id: "uuid-0", identifier: "ENG-1", url: "https://linear.app/acme/issue/ENG-1", description: `Doublon de ${report.id} ?` },
+        { id: "uuid-1", identifier: "ENG-12", url: "https://linear.app/acme/issue/ENG-12", description },
+      ]),
+    });
+    const result = await provider.findByReport!({ reportId: report.id, project: "demo", target, since });
+
+    expect(result).toEqual({ id: "uuid-1", key: "ENG-12", url: "https://linear.app/acme/issue/ENG-12" });
+    expect(graphql).toHaveLength(1);
+    expect(graphql[0]!.variables).toEqual({
+      filter: { team: { id: { eq: "team-1" } }, description: { contains: report.id }, createdAt: { gte: "2026-12-14T10:00:00.000Z" } },
+    });
+    expect(graphql[0]!.headers.get("authorization")).toBe("lin_api_secret");
+  });
+
+  it("aucun ticket vérifié, ou identifiant invalide : undefined ; erreur GraphQL : LinearError sans la clé", async () => {
+    const none = fakeLinear({ SnapticketFindByReport: found([{ id: "uuid-0", description: null }, { identifier: "ENG-2", description }]) });
+    expect(await none.provider.findByReport!({ reportId: report.id, project: "demo", target, since })).toBeUndefined();
+    expect(await none.provider.findByReport!({ reportId: "pas-un-uuid", project: "demo", target })).toBeUndefined();
+    expect(none.graphql).toHaveLength(1);
+
+    const failing = fakeLinear({ SnapticketFindByReport: () => Response.json({ errors: [{ message: "Invalid filter" }] }, { status: 400 }) });
+    const error = await failing.provider.findByReport!({ reportId: report.id, project: "demo", target }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(LinearError);
+    expect((error as Error).message).toContain("Invalid filter");
+    expect((error as Error).message).not.toContain("lin_api_secret");
+  });
+});
+
+describe("linear : plusieurs captures", () => {
+  const IMAGES = [
+    { data: JPEG, type: "image/jpeg" as const, filename: "snapticket-3f8a2c1e.jpeg", capture: 1 },
+    { data: PNG, type: "image/png" as const, filename: "snapticket-3f8a2c1e-2.png", capture: 2 },
+  ];
+  const report = () => ReportSchema.parse(makeReport({ captures: [makeCapture(), makeCapture()] }));
+
+  it("un fileUpload et un PUT par image ; libellés par nom ignorés (Linear ne prend que des UUID)", async () => {
+    const assets: Record<string, string> = {};
+    const { provider, graphql, puts, created } = fakeLinear({
+      SnapticketFileUpload: (variables) => {
+        assets[variables.filename] = `https://uploads.linear.app/ws/${variables.filename}`;
+        return Response.json({ data: { fileUpload: { success: true, uploadFile: { uploadUrl: UPLOAD_URL, assetUrl: assets[variables.filename], headers: [] } } } });
+      },
+    });
+    await provider.createTicket({ report: report(), screenshots: IMAGES, target: { ...target, labelIds: { bug: ["lab-bug"] } }, locale: "fr", labels: ["dictée"] });
+    expect(graphql.filter((g) => g.operation === "SnapticketFileUpload").map((g) => [g.variables.filename, g.variables.contentType, g.variables.size])).toEqual([
+      ["snapticket-3f8a2c1e.jpeg", "image/jpeg", JPEG.byteLength],
+      ["snapticket-3f8a2c1e-2.png", "image/png", PNG.byteLength],
+    ]);
+    expect(puts).toHaveLength(2);
+    expect(created().labelIds).toEqual(["lab-bug"]);
+    expect(created().description).toContain("![Capture 1](https://uploads.linear.app/ws/snapticket-3f8a2c1e.jpeg)");
+    expect(created().description.split("#### Capture 2")[1]).toContain("![Capture 2](https://uploads.linear.app/ws/snapticket-3f8a2c1e-2.png)");
+  });
+
+  it("un dépôt refusé : note à sa place, onWarning pour cette capture", async () => {
+    let n = 0;
+    const { provider, created } = fakeLinear({}, () => new Response(null, { status: ++n === 2 ? 403 : 200 }));
+    const onWarning = vi.fn();
+    await provider.createTicket({ report: report(), screenshots: IMAGES, target, locale: "fr", onWarning });
+    expect(created().description.split("#### Capture 2")[1]).toContain("_Capture non jointe : Linear a refusé le fichier \\(HTTP 403\\)._");
+    expect(onWarning).toHaveBeenCalledWith(expect.any(LinearError), { action: "screenshot", capture: 2 });
   });
 });

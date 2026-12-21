@@ -1,7 +1,10 @@
-import { renderMarkdown, ticketTitle } from "../markdown";
+import { renderMarkdown, ticketTitle, type RenderedImage } from "../markdown";
 import type { Report } from "../schema";
+import { imagesOf } from "../types";
+import { captureNumber, mergeLabels, rejected } from "./shared";
 import type {
   CommentInput,
+  FindByReportInput,
   Provider,
   Screenshot,
   StatusChangeInput,
@@ -10,7 +13,8 @@ import type {
   TicketResult,
   TicketStatusInfo,
 } from "../types";
-import { trimTrailingSlashes } from "../http";
+import { findSince, isReportId, mentionsReport } from "../find";
+import { callSignal, trimTrailingSlashes } from "../http";
 
 // =============================================================================
 // Fournisseur GitHub Issues (REST, https://docs.github.com/en/rest)
@@ -19,8 +23,9 @@ import { trimTrailingSlashes } from "../http";
 // 1. GET  /repos/{o}/{r}                               → visibilité et branche par défaut (en cache)
 // 2. GET  /repos/{o}/{r}/git/ref/heads/snapticket-assets → branche des captures ; absente :
 //    GET  /repos/{o}/{r}/git/ref/heads/{défaut} puis POST /repos/{o}/{r}/git/refs
-// 3. PUT  /repos/{o}/{r}/contents/screenshots/AAAA/MM/<id>.<ext> (base64, branche snapticket-assets)
-// 4. POST /repos/{o}/{r}/issues                        → issue avec lien vers la capture (?raw=true)
+// 3. PUT  /repos/{o}/{r}/contents/screenshots/AAAA/MM/<id>[-N].<ext> (base64, branche snapticket-assets),
+//    un fichier par capture, en série (409 : un second essai)
+// 4. POST /repos/{o}/{r}/issues                        → issue avec lien vers chaque capture (?raw=true)
 //
 // GitHub n'a pas d'API de pièce jointe : la capture est commitée sur une branche dédiée. Dans un dépôt
 // public, elle serait lisible par tous : elle n'est déposée que si allowPublicScreenshots vaut true.
@@ -28,6 +33,8 @@ import { trimTrailingSlashes } from "../http";
 //
 // Statut : open, ou to_validate si l'issue porte le label toValidateLabel (ou le statut « In review »
 // des statuts d'issue GitHub, en préversion) ; closed completed → done ; not_planned / duplicate → closed.
+// Anti-doublon : GET /search/issues?q="<report.id>" repo:o/r is:issue in:body created:>=AAAA-MM-JJ
+// (index de recherche différé : au mieux, voir findByReport).
 
 export interface GitHubOptions {
   /** Jeton (fine-grained conseillé). Uniquement côté serveur. */
@@ -96,13 +103,20 @@ export interface GitHubIssue {
   status?: { name?: string } | null;
 }
 
+/** Élément de GET /search/issues (issue ou pull request). */
+interface GitHubSearchItem extends GitHubIssue {
+  body?: string | null;
+  repository_url?: string;
+  pull_request?: unknown;
+}
+
 export function github(options: GitHubOptions): Provider<GitHubTarget> {
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 15_000;
   const base = trimTrailingSlashes(options.apiUrl ?? "https://api.github.com");
   const repos = new Map<string, RepoInfo>();
 
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const headers: Record<string, string> = {
       ...options.headers,
       Accept: "application/vnd.github+json",
@@ -116,7 +130,7 @@ export function github(options: GitHubOptions): Provider<GitHubTarget> {
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: callSignal(timeoutMs, signal),
     });
     if (!res.ok) {
       const detail = (await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300);
@@ -170,25 +184,35 @@ export function github(options: GitHubOptions): Provider<GitHubTarget> {
     info.branchReady = true;
   }
 
-  async function upload(report: Report, screenshot: Screenshot, target: GitHubTarget): Promise<string> {
-    const info = await repoInfo(target);
+  /**
+   * Dépose une image sur la branche des captures. Chemin : screenshots/AAAA/MM/<report.id>.<ext> pour la
+   * capture 1 (comme avant), <report.id>-<N>.<ext> pour la capture N.
+   */
+  async function upload(report: Report, screenshot: Screenshot, capture: number, target: GitHubTarget, info: RepoInfo): Promise<string> {
     await ensureBranch(target, info);
     const date = /^(\d{4})-(\d{2})/.exec(report.createdAt) ?? /^(\d{4})-(\d{2})/.exec(new Date().toISOString())!;
-    const path = `screenshots/${date[1]}/${date[2]}/${report.id}.${extension(screenshot.type)}`;
+    const path = `screenshots/${date[1]}/${date[2]}/${report.id}${capture > 1 ? `-${capture}` : ""}.${extension(screenshot.type)}`;
     const contentPath = `${repoPath(target)}/contents/${path}`;
     let file: { content?: { html_url?: string } } | undefined;
-    try {
-      file = await call("PUT", contentPath, {
-        message: `Snapticket : capture ${report.id}`,
-        content: toBase64(screenshot.data),
-        branch: GITHUB_ASSETS_BRANCH,
-      });
-    } catch (error) {
-      if (error instanceof GitHubError && error.status === 404) info.branchReady = false; // branche supprimée
-      // 422 : fichier déjà présent (rapport renvoyé depuis la file hors ligne) → on réutilise.
-      if (!(error instanceof GitHubError) || error.status !== 422) throw error;
-      const existing = await call<{ html_url?: string }>("GET", `${contentPath}?ref=${GITHUB_ASSETS_BRANCH}`);
-      file = { content: existing };
+    for (let attempt = 0; ; attempt++) {
+      try {
+        file = await call("PUT", contentPath, {
+          message: `Snapticket : capture ${report.id}${capture > 1 ? ` (${capture})` : ""}`,
+          content: toBase64(screenshot.data),
+          branch: GITHUB_ASSETS_BRANCH,
+        });
+        break;
+      } catch (error) {
+        // 409 : la branche a avancé pendant l'appel (image d'un autre rapport déposée au même moment).
+        // Un second essai repart de la nouvelle tête.
+        if (error instanceof GitHubError && error.status === 409 && attempt === 0) continue;
+        if (error instanceof GitHubError && error.status === 404) info.branchReady = false; // branche supprimée
+        // 422 : fichier déjà présent (rapport renvoyé depuis la file hors ligne) → on réutilise.
+        if (!(error instanceof GitHubError) || error.status !== 422) throw error;
+        const existing = await call<{ html_url?: string }>("GET", `${contentPath}?ref=${GITHUB_ASSETS_BRANCH}`);
+        file = { content: existing };
+        break;
+      }
     }
     const html =
       file?.content?.html_url ??
@@ -196,34 +220,49 @@ export function github(options: GitHubOptions): Provider<GitHubTarget> {
     return `${html.split("?")[0]}?raw=true`;
   }
 
+  /**
+   * Toutes les images, une à une : chaque dépôt est un commit sur la même branche, et GitHub demande
+   * d'appeler l'API des contenus en série (des appels parallèles se marchent dessus : 409).
+   * Dépôt public sans allowPublicScreenshots : aucune image déposée, une note pour chacune.
+   */
+  async function uploadAll(input: TicketInput<GitHubTarget>): Promise<RenderedImage[]> {
+    const images = imagesOf(input);
+    if (!images.length) return [];
+    let info: RepoInfo;
+    try {
+      info = await repoInfo(input.target);
+    } catch (error) {
+      return images.map((image, i) => rejected(input, "GitHub", image, i, error, describe(error)));
+    }
+    if (info.isPublic && input.target.allowPublicScreenshots !== true) {
+      const note = input.locale === "fr" ? "Capture non jointe (dépôt public)." : "Screenshot not attached (public repository).";
+      return images.map(() => ({ note }));
+    }
+    const out: RenderedImage[] = [];
+    for (const [i, image] of images.entries()) {
+      try {
+        out.push({ url: await upload(input.report, image, captureNumber(image, i), input.target, info) });
+      } catch (error) {
+        out.push(rejected(input, "GitHub", image, i, error, describe(error)));
+      }
+    }
+    return out;
+  }
+
   return {
     name: "github",
 
-    async createTicket({ report, screenshot, reporter, target, locale }: TicketInput<GitHubTarget>): Promise<TicketResult> {
-      let screenshotUrl: string | undefined;
-      let screenshotNote: string | undefined;
-      if (screenshot) {
-        try {
-          const info = await repoInfo(target);
-          if (info.isPublic && target.allowPublicScreenshots !== true) {
-            screenshotNote = locale === "fr" ? "Capture non jointe (dépôt public)." : "Screenshot not attached (public repository).";
-          } else {
-            screenshotUrl = await upload(report, screenshot, target);
-          }
-        } catch (error) {
-          screenshotNote =
-            locale === "fr"
-              ? `Capture non jointe : GitHub a refusé le fichier (${describe(error)}).`
-              : `Screenshot not attached: GitHub rejected the file (${describe(error)}).`;
-        }
-      }
+    async createTicket(input: TicketInput<GitHubTarget>): Promise<TicketResult> {
+      const { report, reporter, target, locale } = input;
+      const screenshots = await uploadAll(input);
 
       const trusted = reporter?.verified === true;
-      const labels = githubLabels(report.type, target);
+      // GitHub crée les labels absents (ex. « dictée » ajouté par le serveur pour un rapport dicté).
+      const labels = mergeLabels(githubLabels(report.type, target), input.labels);
       const assignees = (target.assignees ?? []).filter((login) => trusted || !AGENT_LOGINS.test(login));
       const issue = await call<GitHubIssue>("POST", `${repoPath(target)}/issues`, {
         title: ticketTitle(report, locale),
-        body: renderMarkdown(report, { locale, reporter, screenshotUrl, screenshotNote }),
+        body: renderMarkdown(report, { locale, reporter, screenshots, agentBrief: input.agentBrief }),
         ...(labels.length && { labels }),
         ...(assignees.length && { assignees }),
       });
@@ -237,6 +276,34 @@ export function github(options: GitHubOptions): Provider<GitHubTarget> {
 
     async addComment({ ref, target, markdown }: CommentInput<GitHubTarget>): Promise<void> {
       await call("POST", `${issuePath(ref, target)}/comments`, { body: markdown });
+    },
+
+    /**
+     * Anti-doublon AU MIEUX : l'API de recherche lit un index alimenté en différé (quelques secondes,
+     * parfois une minute ou plus) ; une issue toute récente peut ne pas encore y figurer. Le handler ne
+     * cherche que pour un rapport qui ressemble à un renvoi (assez vieux : la file hors ligne du widget
+     * attend au moins une minute), ce qui laisse en général le temps à l'index. Limite propre à la
+     * recherche : 30 requêtes par minute et par jeton.
+     */
+    async findByReport({ reportId, target, since, signal }: FindByReportInput<GitHubTarget>): Promise<TicketResult | undefined> {
+      if (!isReportId(reportId)) return undefined;
+      const day = findSince(since).toISOString().slice(0, 10); // created:>= au jour près (UTC)
+      const query = new URLSearchParams({
+        q: `"${reportId}" repo:${target.owner}/${target.repo} is:issue in:body created:>=${day}`,
+        sort: "created",
+        order: "desc",
+        per_page: "10",
+      });
+      const result = await call<{ items?: GitHubSearchItem[] }>("GET", `/search/issues?${query}`, undefined, signal);
+      const repo = `/repos/${target.owner}/${target.repo}`.toLowerCase();
+      const issue = (result?.items ?? []).find(
+        (item) =>
+          typeof item.number === "number" &&
+          !item.pull_request &&
+          (!item.repository_url || item.repository_url.toLowerCase().endsWith(repo)) &&
+          mentionsReport(item.body, reportId),
+      );
+      return issue && { id: String(issue.number), key: `#${issue.number}`, ...(issue.html_url && { url: issue.html_url }) };
     },
 
     async setStatus({ ref, target, status }: StatusChangeInput<GitHubTarget>): Promise<void> {

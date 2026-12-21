@@ -1,6 +1,7 @@
+import { findSince } from "../find";
 import { renderMarkdown, ticketTitle } from "../markdown";
 import type { Report } from "../schema";
-import type { Identity, Provider, Screenshot, TicketStatus, TicketStatusInfo } from "../types";
+import { imagesOf, type Identity, type Provider, type Screenshot, type TicketStatus, type TicketStatusInfo } from "../types";
 
 // Fournisseur en mémoire : démo, développement local et tests. Aucun outil externe.
 
@@ -17,7 +18,12 @@ export interface StoredTicket {
   title: string;
   markdown: string;
   report: Report;
+  /** Première image (screenshots[0]), gardée pour les outils qui ne lisent qu'elle. */
   screenshot?: Screenshot;
+  /** Toutes les images, dans l'ordre des captures qui en ont une. Servies sur /tickets/:id/screenshot[/N]. */
+  screenshots?: Screenshot[];
+  /** Libellés ajoutés par le serveur (ex. « dictée »). */
+  labels?: string[];
   reporter?: Identity;
   /** Statut normalisé ; modifiable à la main pour la démo (ex. "to_validate" pour tester « Valider »). */
   status: TicketStatus;
@@ -45,14 +51,17 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
   let counter = 0;
 
   const find = (id: string) => tickets.find((ticket) => ticket.id === id);
+  const base = options.baseUrl?.replace(/\/$/, "");
+  const result = (ticket: StoredTicket) => ({ id: ticket.id, key: ticket.key, ...(base && { url: `${base}/tickets/${ticket.id}` }) });
 
   return {
     name: "memory",
     tickets,
-    async createTicket({ report, screenshot, reporter, locale }) {
+    async createTicket(input) {
+      const { report, reporter, locale } = input;
+      const images = imagesOf(input);
       const number = ++counter;
       const id = String(number);
-      const base = options.baseUrl?.replace(/\/$/, "");
       const ticket: StoredTicket = {
         id,
         key: `${prefix}-${number}`,
@@ -60,10 +69,13 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
         markdown: renderMarkdown(report, {
           locale,
           reporter,
-          screenshotUrl: screenshot && base ? `${base}/tickets/${id}/screenshot` : undefined,
+          // Image i : /tickets/:id/screenshot pour la première (comme avant), /tickets/:id/screenshot/<i+1> ensuite.
+          screenshots: images.map((_, i) => (base ? { url: `${base}/tickets/${id}/screenshot${i ? `/${i + 1}` : ""}` } : {})),
+          agentBrief: input.agentBrief,
         }),
         report,
-        ...(screenshot && { screenshot }),
+        ...(images[0] && { screenshot: images[0], screenshots: images }),
+        ...(input.labels?.length && { labels: input.labels }),
         ...(reporter && { reporter }),
         status: "open",
         comments: [],
@@ -72,7 +84,17 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
       tickets.push(ticket);
       if (tickets.length > limit) tickets.splice(0, tickets.length - limit);
       options.onTicket?.(ticket);
-      return { id, key: ticket.key, ...(base && { url: `${base}/tickets/${id}` }) };
+      return result(ticket);
+    },
+
+    async findByReport({ reportId, project, since }) {
+      // Le rapport est gardé tel quel : comparaison exacte, du plus récent au plus ancien.
+      const from = findSince(since).toISOString();
+      for (let i = tickets.length - 1; i >= 0; i--) {
+        const ticket = tickets[i]!;
+        if (ticket.report.id === reportId && ticket.report.project === project && ticket.createdAt >= from) return result(ticket);
+      }
+      return undefined;
     },
 
     async getStatus(ref): Promise<TicketStatusInfo> {

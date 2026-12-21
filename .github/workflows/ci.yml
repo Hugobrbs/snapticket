@@ -14,14 +14,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Les trois versions de Node sous Linux, et la version courante sous Windows et macOS : chemins, droits
+  # des fichiers et fins de ligne n'y ont pas les mêmes règles.
   test:
-    name: Build, types et tests (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: Build, types et tests (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        node: [22, 24, 26]
+        include:
+          - { label: Node 22, os: ubuntu-latest, node: 22 }
+          - { label: Node 24, os: ubuntu-latest, node: 24 }
+          - { label: Node 26, os: ubuntu-latest, node: 26 }
+          - { label: Windows, os: windows-latest, node: 24 }
+          - { label: macOS, os: macos-latest, node: 24 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,10 +63,19 @@ jobs:
           docker logs hub
           exit 1
 
+  # Parcours de recette dans de vrais navigateurs, sur les trois systèmes : les moteurs de Chrome, Firefox et
+  # Safari (WebKit) sous Linux, Chrome et Firefox sous Windows, Chrome et Safari sous macOS.
   e2e:
-    name: Tests de bout en bout (Chromium)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: Tests de bout en bout (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: Linux, os: ubuntu-latest, browsers: chromium firefox webkit }
+          - { label: Windows, os: windows-latest, browsers: chromium firefox }
+          - { label: macOS, os: macos-latest, browsers: chromium webkit }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,12 +87,15 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm --filter @snapticket/e2e exec playwright install --with-deps chromium
-      - run: pnpm e2e
+      - name: Navigateurs (${{ matrix.browsers }})
+        run: pnpm --filter @snapticket/e2e exec playwright install --with-deps ${{ matrix.browsers }}
+      - name: Parcours de recette
+        shell: bash
+        run: pnpm --filter @snapticket/e2e exec playwright test $(printf -- '--project=%s ' ${{ matrix.browsers }})
       - name: Traces des tests en échec
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-traces
+          name: playwright-traces-${{ matrix.label }}
           path: apps/e2e/test-results
           retention-days: 7

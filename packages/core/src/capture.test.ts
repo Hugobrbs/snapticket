@@ -35,7 +35,7 @@ vi.mock("modern-screenshot", () => ({
 }));
 
 import { buildMask } from "./mask";
-import { captureScale, captureViewport, hideIfMasked, undoWindowScroll } from "./capture";
+import { captureScale, captureViewport, hideIfMasked, markLayers, stackLayers, undoWindowScroll } from "./capture";
 
 describe("captureViewport", () => {
   it("mesure les masques avant le rendu, puis les peint aux positions mesurées", async () => {
@@ -93,5 +93,61 @@ describe("défilement", () => {
     undoWindowScroll(clone, document.documentElement, host);
     expect(body.style.transform).toBe("");
     host.remove();
+  });
+});
+
+describe("top layer dans la copie", () => {
+  it("marque modales et popovers le temps de la copie, dans l'ordre, sans le widget", async () => {
+    document.body.innerHTML = `<header style="position: sticky; z-index: 10">En-tête</header><dialog open id="d">Fenêtre</dialog><div popover id="p">Menu</div>`;
+    const dialog = document.getElementById("d")!;
+    const popover = document.getElementById("p")!;
+    const widget = document.createElement("snapticket-widget");
+    document.documentElement.append(widget);
+    let marks: Array<string | null> = [];
+    const { domToCanvas } = await import("modern-screenshot");
+    const failing = async () => {
+      marks = [dialog.getAttribute("data-snap-layer"), popover.getAttribute("data-snap-layer")];
+      throw new Error("rendu impossible");
+    };
+    vi.mocked(domToCanvas).mockImplementationOnce(failing as unknown as typeof domToCanvas);
+    await captureViewport({ exclude: widget, mask: "[data-snap-mask]", accent: "#000", layers: [dialog, widget, popover] });
+    expect(marks).toEqual(["0", "1"]);
+    // Retirées même si la copie échoue.
+    expect(dialog.hasAttribute("data-snap-layer")).toBe(false);
+    expect(popover.hasAttribute("data-snap-layer")).toBe(false);
+    widget.remove();
+  });
+
+  it("remonte les copies à la racine, au-dessus de tout, avec le fond de la modale", () => {
+    document.body.innerHTML = `<main style="transform: scale(1)"><dialog open id="d">Fenêtre</dialog><div popover id="p">Menu</div></main>`;
+    const dialog = document.getElementById("d")!;
+    const popover = document.getElementById("p")!;
+    const exclude = document.createElement("div");
+    const { layers, unmark } = markLayers([dialog, popover], exclude);
+    const clone = document.documentElement.cloneNode(true) as HTMLElement;
+    unmark();
+    layers[0]!.backdrop = { color: "rgba(0, 0, 0, 0.5)", image: "none", opacity: "1" };
+    layers[1]!.at = { top: 160, left: 40 };
+    stackLayers(clone, layers);
+
+    const [veil, dialogCopy, popoverCopy] = Array.from(clone.children).slice(-3) as HTMLElement[];
+    expect(dialogCopy!.id).toBe("d");
+    expect(popoverCopy!.id).toBe("p");
+    expect(veil!.style.position).toBe("fixed");
+    expect(veil!.style.backgroundColor).toBe("rgba(0, 0, 0, 0.5)");
+    expect(dialogCopy!.style.position).toBe("fixed");
+    expect(dialogCopy!.style.zIndex).toBe("2147483647");
+    expect(popoverCopy!.hasAttribute("popover")).toBe(false); // sinon masqué par le navigateur dans la copie
+    expect(popoverCopy!.style.top).toBe("160px");
+    expect(popoverCopy!.style.left).toBe("40px");
+    expect(clone.querySelector("[data-snap-layer]")).toBeNull();
+    expect(dialog.hasAttribute("data-snap-layer")).toBe(false);
+  });
+
+  it("sans élément au-dessus : copie inchangée", () => {
+    const clone = document.createElement("html");
+    clone.append(document.createElement("body"));
+    stackLayers(clone, []);
+    expect(clone.children).toHaveLength(1);
   });
 });

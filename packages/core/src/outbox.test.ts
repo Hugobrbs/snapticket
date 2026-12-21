@@ -10,6 +10,7 @@ import {
   enqueue,
   flush,
   idbOutbox,
+  imagesOf,
   isRetryable,
   OUTBOX,
   retryDelay,
@@ -154,17 +155,41 @@ describe("file : pilotage", () => {
     await runner.flush(true);
     expect(storeOf).not.toHaveBeenCalled(); // rien en attente : IndexedDB n'est pas ouvert
 
-    const shot = new Blob(["jpeg"], { type: "image/jpeg" });
-    expect(await runner.add(report("r1"), shot)).toBe(true);
+    const shots = [new Blob(["jpeg"], { type: "image/jpeg" }), new Blob(["png"], { type: "image/png" })];
+    expect(await runner.add(report("r1"), shots)).toBe(true);
     expect(localStorage.getItem("snapticket:outbox")).toBe("1");
-    expect(store.data.get("r1")!.screenshot!.type).toBe("image/jpeg");
+    expect(store.data.get("r1")!.screenshots!.map((image) => image.type)).toEqual(["image/jpeg", "image/png"]);
 
     window.dispatchEvent(new Event("online"));
     await vi.waitFor(() => expect(onSent).toHaveBeenCalledWith({ id: "T-1" }, report("r1")));
-    const [sentReport, sentShot] = send.mock.calls[0]!;
+    const [sentReport, sentShots, attempt] = send.mock.calls[0]!;
     expect(sentReport.id).toBe("r1");
-    expect(await (sentShot as Blob).text()).toBe("jpeg");
+    expect(await Promise.all((sentShots as Blob[]).map((blob) => blob.text()))).toEqual(["jpeg", "png"]);
+    expect(attempt).toBe(2); // premier envoi direct, puis celui-ci
     await vi.waitFor(() => expect(localStorage.getItem("snapticket:outbox")).toBeNull());
+    runner.stop();
+  });
+
+  it("une entrée d'avant les captures multiples (une seule image) repart avec son image", async () => {
+    const data = new Uint8Array([1, 2, 3]).buffer;
+    const store = memoryStore([item("old", { queuedAt: Date.now(), attempts: 3, screenshot: { type: "image/jpeg", data } })]);
+    localStorage.setItem("snapticket:outbox", "1");
+    const send = vi.fn().mockResolvedValue({ id: "T-9" });
+    const runner = startOutbox({ endpoint: "/api", project: "demo", send, store: () => store });
+    await runner.flush(true);
+    const [, shots, attempt] = send.mock.calls[0]!;
+    expect(shots).toHaveLength(1);
+    expect(new Uint8Array(await (shots as Blob[])[0]!.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+    expect(attempt).toBe(4);
+    runner.stop();
+  });
+
+  it("sans image : liste vide, rien de stocké", async () => {
+    const store = memoryStore();
+    const runner = startOutbox({ endpoint: "/api", project: "demo", send: vi.fn(), store: () => store });
+    expect(await runner.add(report("r2"), [])).toBe(true);
+    expect(store.data.get("r2")!.screenshots).toBeUndefined();
+    expect(imagesOf(store.data.get("r2")!)).toEqual([]);
     runner.stop();
   });
 
@@ -187,7 +212,7 @@ describe("file : pilotage", () => {
 
   it("sans IndexedDB, add renvoie false (le widget affiche l'erreur)", async () => {
     const runner = startOutbox({ endpoint: "/api", project: "demo", send: vi.fn(), store: () => null });
-    expect(await runner.add(report("r1"), null)).toBe(false);
+    expect(await runner.add(report("r1"), [])).toBe(false);
     runner.stop();
   });
 });
@@ -219,7 +244,7 @@ describe("widget : envoi hors ligne", () => {
     expect(onError).not.toHaveBeenCalled();
     const [queued] = idb.items();
     expect(queued).toMatchObject({ endpoint: "/api/snapticket", project: "demo", attempts: 1 });
-    expect(queued!.screenshot).toMatchObject({ type: "image/jpeg" });
+    expect(queued!.screenshots).toMatchObject([{ type: "image/jpeg" }]);
 
     online = true;
     window.dispatchEvent(new Event("online"));
@@ -229,6 +254,8 @@ describe("widget : envoi hors ligne", () => {
     // En-têtes réévalués au renvoi, clé du testeur comprise.
     expect(header(second![1], "authorization")).toBe("Bearer t");
     expect(header(second![1], "x-snapticket-key")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    // Premier envoi, puis renvoi depuis la file : le serveur sait qu'il s'agit d'un nouvel essai.
+    expect([header(first![1], "x-snapticket-attempt"), header(second![1], "x-snapticket-attempt")]).toEqual(["1", "2"]);
     await wait(250); // animation de sortie de l'ancien toast
     expect($(".toast").textContent).toContain("Ticket APP-7 créé");
     await vi.waitFor(() => expect(idb.items()).toHaveLength(0));

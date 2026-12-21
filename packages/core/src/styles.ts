@@ -84,8 +84,11 @@ button { cursor: pointer; }
 }
 
 /* Bouton flottant ------------------------------------------------------------ */
+/* « Dicter » et « Signaler » côte à côte, dans le coin choisi. */
+.dock { position: fixed; display: flex; align-items: center; gap: 8px; }
+.dock.pos-bottom-left, .dock.pos-top-left { flex-direction: row-reverse; }
 .launcher {
-  position: fixed;
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -103,6 +106,39 @@ button { cursor: pointer; }
 .launcher:hover { background: var(--st-accent-hover); transform: translateY(-2px); }
 .launcher:active { transform: translateY(0) scale(0.97); }
 .launcher svg { width: 18px; height: 18px; }
+/* Retour mis de côté : nombre de captures, en pastille claire sur le lanceur. */
+.launcher-count {
+  min-width: 20px;
+  height: 20px;
+  margin-right: -6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--st-on-accent);
+  color: var(--st-accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+}
+.dictate {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 14px 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-fg);
+  font-weight: 500;
+  box-shadow: var(--st-shadow-float), 0 0 0 1px var(--st-border) inset;
+  transition: transform 0.2s var(--st-ease), background-color 0.2s ease;
+  animation: st-pop 0.35s var(--st-ease) 0.05s both;
+}
+.dictate:hover { background: var(--st-weak); transform: translateY(-2px); }
+.dictate:active { transform: translateY(0) scale(0.97); }
+.dictate svg { width: 18px; height: 18px; color: var(--st-accent-text); }
+@media (max-width: 480px) { .dictate span { display: none; } .dictate { padding: 0 11px; } }
 /* Ticket à valider : point rouge cerclé de blanc, visible quelle que soit la couleur du lanceur. */
 .launcher-dot {
   position: absolute;
@@ -208,7 +244,9 @@ button { cursor: pointer; }
 
 /* Capture en cours : un calque bloque les clics vers la page. */
 .shield { position: fixed; inset: 0; cursor: progress; }
+/* Transparente au pointeur : en capture différée, elle ne vole pas le survol de la page. */
 .pill {
+  pointer-events: none;
   position: fixed;
   bottom: 24px;
   left: 50%;
@@ -223,6 +261,42 @@ button { cursor: pointer; }
   box-shadow: var(--st-shadow-float);
   transform: translateX(-50%);
   animation: st-rise-centered 0.3s var(--st-ease) both;
+}
+/* Capture différée : décompte discret dans un coin, hors capture et transparent au pointeur. */
+.countdown {
+  position: fixed;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 999px;
+  background: #171717;
+  color: #ffffff;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  /* Liseré clair : lisible aussi sur un bandeau ou un pied de page sombre. */
+  box-shadow: var(--st-shadow-float), 0 0 0 1px rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+  animation: st-rise 0.3s var(--st-ease) both;
+}
+/* Le pointeur s'approche : le décompte passe au bord opposé. */
+.countdown.flip.pos-bottom-right, .countdown.flip.pos-bottom-left { bottom: auto; top: var(--st-y); }
+.countdown.flip.pos-top-right, .countdown.flip.pos-top-left { top: auto; bottom: var(--st-y); }
+.countdown-ring {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--st-accent);
+  box-shadow: 0 0 0 4px var(--st-accent-ring);
+  animation: st-pulse 1s ease-in-out infinite;
+}
+.countdown kbd {
+  padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.72);
 }
 .spinner {
   width: 14px;
@@ -370,6 +444,53 @@ button { cursor: pointer; }
 .preview-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .btn.annotate { color: var(--st-accent-text); box-shadow: 0 0 0 1px var(--st-accent-ring) inset; }
 .btn.annotate:hover { background: var(--st-accent-soft); color: var(--st-accent-text); }
+.btn.danger:hover { background: color-mix(in srgb, var(--st-danger) 9%, transparent); color: var(--st-danger); }
+
+/* Captures multiples ---------------------------------------------------------- */
+.captures { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.shots { display: flex; gap: 8px; overflow-x: auto; padding: 3px; margin: -3px; }
+.shot {
+  position: relative;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 76px;
+  height: 54px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--st-weak);
+  color: var(--st-soft);
+  box-shadow: 0 0 0 1px var(--st-border) inset;
+  transition: box-shadow 0.2s ease, transform 0.15s var(--st-ease);
+}
+.shot:active { transform: scale(0.96); }
+.shot img { width: 100%; height: 100%; object-fit: cover; }
+.shot svg { width: 20px; height: 20px; }
+.shot[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--st-accent-text); }
+.shot-num {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(23, 23, 23, 0.8);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+.preview.empty, .preview-note { margin: 0; padding: 20px 12px; font-size: 13px; color: var(--st-muted); text-align: center; }
+.preview-note { border-radius: 8px; background: var(--st-bg); box-shadow: 0 0 0 1px var(--st-border) inset; }
+.input.caption { min-height: 36px; padding: 7px 10px; font-size: 13px; }
+.captures-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 12px; color: var(--st-muted); }
+.btn.add { color: var(--st-accent-text); }
+.btn.add[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; transform: none; }
+.field-note { display: block; margin-top: 6px; font-size: 12px; color: var(--st-muted); }
 
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 fieldset:not([hidden]) { animation: st-rise 0.35s var(--st-ease) both; }
@@ -424,7 +545,7 @@ textarea.input { min-height: 96px; resize: vertical; }
 .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 @media (max-width: 480px) { .row { grid-template-columns: minmax(0, 1fr); } }
 /* Écran tactile sans clavier : le raccourci Échap n'a pas lieu d'être affiché. */
-@media (hover: none) and (pointer: coarse) { .hint kbd { display: none; } }
+@media (hover: none) and (pointer: coarse) { .hint kbd, .countdown kbd { display: none; } }
 
 .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--st-muted); cursor: pointer; }
 .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--st-accent); }

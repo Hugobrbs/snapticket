@@ -31,12 +31,24 @@ export interface OutboxItem {
   endpoint: string;
   project: string;
   report: SnapReport;
-  /** Capture en octets (un Blob dans IndexedDB n'est pas fiable partout). */
-  screenshot?: { type: string; data: ArrayBuffer };
+  /** Images en octets, dans l'ordre des captures (un Blob dans IndexedDB n'est pas fiable partout). */
+  screenshots?: StoredImage[];
+  /** Ancien format (une seule capture) : relu tel quel, et renvoyé comme avant. */
+  screenshot?: StoredImage;
   queuedAt: number;
+  /** Envois déjà tentés : le prochain porte le numéro attempts + 1 (X-Snapticket-Attempt). */
   attempts: number;
   nextAt: number;
 }
+
+export interface StoredImage {
+  type: string;
+  data: ArrayBuffer;
+}
+
+/** Images d'un élément, nouveau format ou ancien (une seule capture). */
+export const imagesOf = (item: OutboxItem): Blob[] =>
+  (item.screenshots ?? (item.screenshot ? [item.screenshot] : [])).map((image) => new Blob([image.data], { type: image.type }));
 
 export interface OutboxStore {
   all(): Promise<OutboxItem[]>;
@@ -220,8 +232,8 @@ const START_DELAY_MS = 2000;
 export interface OutboxRunnerOptions {
   endpoint: string;
   project: string;
-  /** Envoi réel (en-têtes et clé du testeur réévalués à chaque essai). */
-  send: (report: SnapReport, screenshot: Blob | null) => Promise<SubmitResult>;
+  /** Envoi réel (en-têtes et clé du testeur réévalués à chaque essai), avec le numéro de l'essai. */
+  send: (report: SnapReport, screenshots: Blob[], attempt: number) => Promise<SubmitResult>;
   onSent?: (result: SubmitResult, report: SnapReport) => void;
   onFailed?: (error: unknown, report: SnapReport) => void;
   /** File utilisée. Défaut : IndexedDB. */
@@ -229,8 +241,11 @@ export interface OutboxRunnerOptions {
 }
 
 export interface OutboxRunner {
-  /** Met un rapport en file. false sans IndexedDB (ou quota dépassé) : l'appelant affiche l'erreur. */
-  add(report: SnapReport, screenshot: Blob | null): Promise<boolean>;
+  /**
+   * Met un rapport en file, après attempts envois manqués. false sans IndexedDB (ou quota dépassé) : l'appelant
+   * affiche l'erreur.
+   */
+  add(report: SnapReport, screenshots: Blob[], attempts?: number): Promise<boolean>;
   flush(force?: boolean): Promise<void>;
   stop(): void;
 }
@@ -258,8 +273,7 @@ export function startOutbox(options: OutboxRunnerOptions): OutboxRunner {
           project: options.project,
           now: Date.now(),
           force,
-          send: (item) =>
-            options.send(item.report, item.screenshot ? new Blob([item.screenshot.data], { type: item.screenshot.type }) : null),
+          send: (item) => options.send(item.report, imagesOf(item), item.attempts + 1),
         });
         for (const { item, result } of outcome.sent) options.onSent?.(result, item.report);
         for (const { item, error } of outcome.failed) options.onFailed?.(error, item.report);
@@ -279,11 +293,12 @@ export function startOutbox(options: OutboxRunnerOptions): OutboxRunner {
   const start = setTimeout(() => void run(true), START_DELAY_MS);
 
   return {
-    async add(report, screenshot) {
+    async add(report, screenshots, attempts = 1) {
       const store = storeOf();
       if (!store || stopped) return false;
       try {
         const now = Date.now();
+        const images = await Promise.all(screenshots.map(async (image) => ({ type: image.type, data: await image.arrayBuffer() })));
         await enqueue(
           store,
           {
@@ -291,10 +306,10 @@ export function startOutbox(options: OutboxRunnerOptions): OutboxRunner {
             endpoint: options.endpoint,
             project: options.project,
             report,
-            ...(screenshot && { screenshot: { type: screenshot.type, data: await screenshot.arrayBuffer() } }),
+            ...(images.length && { screenshots: images }),
             queuedAt: now,
-            attempts: 1,
-            nextAt: now + retryDelay(1),
+            attempts,
+            nextAt: now + retryDelay(attempts),
           },
           now,
         );

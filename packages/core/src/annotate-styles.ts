@@ -31,6 +31,9 @@ export const styles = /* css */ `
 }
 .annot-group { display: flex; align-items: center; gap: 2px; }
 .annot-sep { width: 1px; height: 20px; margin: 0 2px; background: var(--st-border); }
+/* A− / A+ : séparés des couleurs par un filet, seulement quand ils sont là (outil ou texte sélectionné). */
+.annot-size { padding-left: 6px; margin-left: 2px; border-left: 1px solid var(--st-border); }
+.annot-size:not([hidden]) { animation: st-fade 0.2s ease both; }
 .annot-spacer { flex: 1; }
 .annot-tool {
   display: inline-flex;
@@ -61,7 +64,9 @@ export const styles = /* css */ `
 }
 .annot-swatch:hover::before { transform: scale(1.12); }
 .annot-swatch[aria-pressed="true"]::before { box-shadow: 0 0 0 2px var(--st-bg), 0 0 0 4px var(--st-fg); }
-.annot-bar .icon-btn:disabled { cursor: default; opacity: 0.4; }
+.annot-bar .icon-btn:not(:disabled) { color: var(--st-fg); }
+.annot-bar .icon-btn.danger:not(:disabled):hover { background: color-mix(in oklab, var(--st-danger) 14%, transparent); color: var(--st-danger); }
+.annot-bar .icon-btn:disabled { cursor: default; opacity: 0.35; }
 .annot-stage { display: grid; place-items: center; flex: 1; width: 100%; min-height: 0; }
 .annot-frame { position: relative; animation: st-zoom 0.4s var(--st-ease) both; }
 /* Taille posée en JS (fit) : toute la capture visible, sans déformation. */
@@ -77,6 +82,22 @@ export const styles = /* css */ `
   -webkit-user-select: none;
 }
 .annot-canvas[data-tool="text"] { cursor: text; }
+.annot-canvas:focus { outline: none; }
+.annot-canvas:focus-visible { outline: 2px solid var(--st-accent-text); outline-offset: 3px; }
+/* Place réservée dès l'ouverture : la capture ne bouge pas quand l'aide apparaît. */
+.annot-hint {
+  max-width: min(100%, 880px);
+  min-height: 1.4em;
+  margin: 0;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: center;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.25s ease, transform 0.25s var(--st-ease);
+}
+.annot-hint.shown { opacity: 1; transform: none; }
 .annot-text {
   position: absolute;
   min-width: 140px;

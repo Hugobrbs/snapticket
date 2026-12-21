@@ -73,6 +73,15 @@ export function json(body: unknown, status: number, headers?: Record<string, str
   });
 }
 
+/**
+ * Signal d'un appel à l'outil de tickets : délai propre au fournisseur (timeoutMs), et abandon demandé par
+ * l'appelant (délai plus court du handler pour findByReport), le premier des deux l'emporte.
+ */
+export function callSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
+}
+
 /** Retire les « / » finaux d'une URL de configuration, sans expression régulière (temps linéaire garanti). */
 export function trimTrailingSlashes(url: string): string {
   let end = url.length;

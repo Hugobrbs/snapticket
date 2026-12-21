@@ -26,6 +26,11 @@ export const LIMITS = {
   stepLabel: 200,
   stepPath: 500,
   message: 5000,
+  caption: 200,
+  transcript: 10_000,
+  segment: 1000,
+  segments: 200,
+  dictationMs: 3_600_000,
 } as const;
 
 /** Tronque à `max` unités UTF-16 (limite du serveur), sans couper une paire de substitution. */

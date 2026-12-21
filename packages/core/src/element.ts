@@ -1,3 +1,4 @@
+import { closestDeep } from "./dom";
 import { clip, LIMITS } from "./limits";
 import { isMasked } from "./mask";
 import type { ElementInfo } from "./types";
@@ -22,7 +23,7 @@ export function describeElement(el: Element, mask?: string): ElementInfo {
   const masked = mask ? isMasked(el, mask) : false;
   const text = masked ? undefined : visibleText(el, mask);
   if (text) info.text = text;
-  const source = el.closest(`[${SOURCE_ATTRIBUTE}]`)?.getAttribute(SOURCE_ATTRIBUTE);
+  const source = closestDeep(el, `[${SOURCE_ATTRIBUTE}]`)?.getAttribute(SOURCE_ATTRIBUTE);
   if (source) info.source = clip(source, LIMITS.source);
   const testId = firstAttribute(el, TEST_ID_ATTRIBUTES);
   if (testId) info.testId = clip(testId, LIMITS.testId);
@@ -33,36 +34,57 @@ export function describeElement(el: Element, mask?: string): ElementInfo {
   return info;
 }
 
+/** Frontière de shadow root dans un sélecteur : "app-card >>> button.save" (lisible, et compris par Playwright). */
+const SHADOW = " >>> ";
+/** Frontières traversées au plus. */
+const MAX_ROOTS = 6;
+
+type Root = Document | ShadowRoot;
+
 /**
- * Sélecteur CSS court et unique dans le document.
- * On remonte l'arbre segment par segment et on s'arrête dès que le sélecteur ne désigne que l'élément.
+ * Sélecteur CSS court et unique dans le document. Dans un composant à shadow root ouvert, le sélecteur de
+ * l'hôte, puis celui de l'élément dans le composant, séparés par " >>> ".
  */
 export function cssSelector(el: Element): string {
-  const doc = el.ownerDocument;
+  const parts: string[] = [];
+  for (let node: Element | null = el; node && parts.length < MAX_ROOTS; ) {
+    const root = node.getRootNode() as Root;
+    parts.unshift(localSelector(node, root));
+    node = root.nodeType === 11 ? ((root as ShadowRoot).host ?? null) : null;
+  }
+  return parts.join(SHADOW);
+}
+
+/**
+ * Sélecteur unique dans l'arbre de l'élément (document ou shadow root).
+ * On remonte l'arbre segment par segment et on s'arrête dès que le sélecteur ne désigne que l'élément.
+ */
+function localSelector(el: Element, root: Root): string {
   const parts: string[] = [];
   let node: Element | null = el;
 
   while (node && parts.length < MAX_DEPTH) {
-    parts.unshift(anchorSegment(node, doc) ?? segment(node));
+    parts.unshift(anchorSegment(node, root) ?? segment(node));
     const selector = parts.join(" > ");
-    if (matchesOnly(selector, el, doc)) return selector;
-    if (!node.parentElement || node.parentElement === doc.documentElement) break;
-    node = node.parentElement;
+    if (matchesOnly(selector, el, root)) return selector;
+    const parent: Element | null = node.parentElement;
+    if (!parent || parent === el.ownerDocument.documentElement) break;
+    node = parent;
   }
   return parts.join(" > ");
 }
 
 /** Segment qui identifie un élément à lui seul : id unique ou attribut de test unique. */
-function anchorSegment(el: Element, doc: Document): string | null {
+function anchorSegment(el: Element, root: Root): string | null {
   if (el.id && !looksGenerated(el.id)) {
     const sel = `#${escapeIdent(el.id)}`;
-    if (count(sel, doc) === 1) return sel;
+    if (count(sel, root) === 1) return sel;
   }
   for (const attr of TEST_ID_ATTRIBUTES) {
     const value = el.getAttribute(attr);
     if (value) {
       const sel = `[${attr}="${escapeString(value)}"]`;
-      if (count(sel, doc) === 1) return sel;
+      if (count(sel, root) === 1) return sel;
     }
   }
   return null;
@@ -75,8 +97,9 @@ function segment(el: Element): string {
     .slice(0, 2)
     .map((c) => `.${escapeIdent(c)}`)
     .join("");
-  const parent = el.parentElement;
-  if (!parent) return tag + classes;
+  // parentNode : un élément au premier niveau d'un shadow root a ce shadow root pour parent.
+  const parent = el.parentNode as ParentNode | null;
+  if (!parent?.children) return tag + classes;
   const sameTag = Array.from(parent.children).filter((c) => c.tagName === el.tagName);
   if (sameTag.length === 1) return tag + classes;
   return `${tag}${classes}:nth-of-type(${sameTag.indexOf(el) + 1})`;
@@ -93,18 +116,18 @@ function looksGenerated(value: string): boolean {
   );
 }
 
-function matchesOnly(selector: string, el: Element, doc: Document): boolean {
+function matchesOnly(selector: string, el: Element, root: Root): boolean {
   try {
-    const found = doc.querySelectorAll(selector);
+    const found = root.querySelectorAll(selector);
     return found.length === 1 && found[0] === el;
   } catch {
     return false;
   }
 }
 
-function count(selector: string, doc: Document): number {
+function count(selector: string, root: Root): number {
   try {
-    return doc.querySelectorAll(selector).length;
+    return root.querySelectorAll(selector).length;
   } catch {
     return 0;
   }
@@ -113,8 +136,10 @@ function count(selector: string, doc: Document): number {
 /** Texte de l'élément (le placeholder pour un champ : jamais sa valeur), lu nœud par nœud. */
 function visibleText(el: Element, mask?: string): string | undefined {
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+    // Jamais la valeur saisie : le texte indicatif, sinon le libellé du champ (« Nom du client »).
     const placeholder = "placeholder" in el ? el.placeholder.replace(/\s+/g, " ").trim() : "";
-    return placeholder ? clip(placeholder, MAX_TEXT) : undefined;
+    const text = placeholder || labelledBy(el, mask) || labelText(el, mask);
+    return text ? clip(text, MAX_TEXT) : undefined;
   }
   return leadingText(el, MAX_TEXT, mask) || undefined;
 }
@@ -144,7 +169,7 @@ const HOVER_TEXT = 48;
  * la longueur utile, même sur un conteneur qui englobe toute la page.
  */
 export function hoverLabel(el: Element): string {
-  const source = el.closest(`[${SOURCE_ATTRIBUTE}]`)?.getAttribute(SOURCE_ATTRIBUTE);
+  const source = closestDeep(el, `[${SOURCE_ATTRIBUTE}]`)?.getAttribute(SOURCE_ATTRIBUTE);
   if (source) return source;
   const tag = el.tagName.toLowerCase();
   const text = el.getAttribute("aria-label") ?? leadingText(el, HOVER_TEXT);
@@ -152,6 +177,27 @@ export function hoverLabel(el: Element): string {
   if (el.id) return `${tag}#${el.id}`;
   const firstClass = el.classList[0];
   return firstClass ? `${tag}.${firstClass}` : tag;
+}
+
+/**
+ * Élément de la page sous un point, en descendant dans les shadow roots ouverts (composants web).
+ * `skip` écarte nos propres hôtes, qui recouvrent la page pendant la sélection.
+ */
+export function deepElementAt(x: number, y: number, skip: (el: Element) => boolean): Element | null {
+  let root: Root = document;
+  let found: Element | null = null;
+  for (let depth = 0; depth <= MAX_ROOTS && typeof root.elementsFromPoint === "function"; depth++) {
+    // Dans un shadow root, la liste commence par ses propres éléments, puis remonte vers l'hôte et la page.
+    const hit: Element | undefined = root
+      .elementsFromPoint(x, y)
+      .find((el) => !skip(el) && el !== document.documentElement);
+    if (!hit || hit === found) break;
+    found = hit;
+    const shadow: ShadowRoot | null = hit.shadowRoot;
+    if (!shadow) break;
+    root = shadow;
+  }
+  return found;
 }
 
 // Contenus jamais lus comme texte : code, styles, modèles, et la valeur initiale d'un textarea.

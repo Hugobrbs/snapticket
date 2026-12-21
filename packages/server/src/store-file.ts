@@ -86,6 +86,10 @@ export function fileStore(path: string, options: FileStoreOptions = {}): TicketS
       await ready;
       return index.get(project, ticketId);
     },
+    async byReport(project, reportId) {
+      await ready;
+      return index.byReport(project, reportId);
+    },
     async byReporter(project, match, limit) {
       await ready;
       return index.byReporter(project, match, limit);

@@ -14,7 +14,7 @@ vi.mock("./capture", () => ({
 
 import { captureViewport, preloadCapture } from "./capture";
 import { init } from "./index";
-import { elementName, parseHotkey } from "./widget";
+import { captureDelay, elementName, parseHotkey } from "./widget";
 import type { SnapticketInstance } from "./types";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -490,6 +490,66 @@ describe("elementName", () => {
 
   it("tronque les textes longs", () => {
     expect(elementName({ selector: "p", tag: "p", text: "x".repeat(80) })).toBe(`p « ${"x".repeat(47)}… »`);
+  });
+
+  it("dernier maillon, y compris derrière une frontière de shadow root", () => {
+    expect(elementName({ selector: "main > order-card >>> button.save", tag: "button" })).toBe("button.save");
+  });
+});
+
+describe("capture différée", () => {
+  afterEach(() => vi.useRealTimers());
+
+  const countdown = () => shadow().querySelector<HTMLElement>(".countdown");
+
+  it("décompte discret, puis capture de la page telle quelle et formulaire « capture différée »", async () => {
+    vi.useFakeTimers();
+    instance = init({ endpoint: "/api/snapticket", project: "demo", locale: "fr" });
+    instance.open();
+    const later = Array.from(shadow().querySelectorAll<HTMLButtonElement>(".hint button")).find((b) => b.textContent === "Dans 3 s")!;
+    expect(later).toBeDefined();
+    later.click();
+
+    // Barre et calque de sélection partis ; le décompte ne prend ni le pointeur ni le focus.
+    expect(shadow().querySelector(".hint")).toBeNull();
+    expect(shadow().querySelector(".overlay")).toBeNull();
+    expect(countdown()!.getAttribute("role")).toBe("status");
+    expect(countdown()!.getAttribute("aria-live")).toBe("polite");
+    expect(countdown()!.textContent).toContain("Capture dans 3 s");
+    vi.advanceTimersByTime(1000);
+    expect(countdown()!.textContent).toContain("Capture dans 2 s");
+    expect(captureViewport).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(2000);
+    expect(countdown()).toBeNull();
+    await vi.runAllTimersAsync();
+    vi.useRealTimers();
+
+    await vi.waitFor(() => expect($(".dialog")).toBeTruthy());
+    // Toute la fenêtre, sans zone surlignée.
+    expect(vi.mocked(captureViewport).mock.calls.at(-1)![0].highlight).toBeUndefined();
+    // Pas de calque bloquant pendant la capture différée : il ferait perdre le survol.
+    expect(shadow().querySelector(".shield")).toBeNull();
+    expect($(".preview-meta").textContent).toContain("Page entière · capture différée");
+  });
+
+  it("Échap annule le décompte ; open(\"delayed\") le lance directement, avec le délai choisi", async () => {
+    vi.useFakeTimers();
+    instance = init({ endpoint: "/api/snapticket", project: "demo", locale: "en", captureDelay: 5 });
+    instance.open("delayed");
+    expect(countdown()!.textContent).toContain("Capturing in 5 s");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(countdown()).toBeNull();
+    vi.advanceTimersByTime(10_000);
+    expect(captureViewport).not.toHaveBeenCalled();
+    expect($<HTMLButtonElement>("button.launcher").hidden).toBe(false);
+  });
+
+  it("délai borné entre 1 et 10 s, 3 par défaut", () => {
+    expect(captureDelay(undefined)).toBe(3);
+    expect(captureDelay(0)).toBe(1);
+    expect(captureDelay(42)).toBe(10);
+    expect(captureDelay("4")).toBe(4);
+    expect(captureDelay("abc")).toBe(3);
   });
 });
 

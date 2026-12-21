@@ -2,6 +2,7 @@ import { renderMarkdown, ticketTitle } from "../markdown";
 import type { Report } from "../schema";
 import type {
   CommentInput,
+  FindByReportInput,
   Provider,
   Screenshot,
   StatusChangeInput,
@@ -10,16 +11,21 @@ import type {
   TicketResult,
   TicketStatusInfo,
 } from "../types";
+import { imagesOf } from "../types";
+import { findSince, isReportId, mentionsReport } from "../find";
+import { callSignal } from "../http";
+import { rejected } from "./shared";
 
 // =============================================================================
 // Fournisseur Linear (GraphQL, https://linear.app/developers/graphql)
 // =============================================================================
 //
 // 1. mutation fileUpload(contentType, filename, size)  → uploadUrl signée, assetUrl, en-têtes à recopier
-//    PUT uploadUrl (octets bruts, Content-Type + en-têtes renvoyés), dans la minute
+//    PUT uploadUrl (octets bruts, Content-Type + en-têtes renvoyés), dans la minute ; une fois par image
 // 2. mutation issueCreate(input)                       → issue (id, identifier, url), assetUrl dans la description
 // Statut : issue(id) { state { name type } } ; validation et réouverture : états de l'équipe de l'issue
 // (type completed / unstarted) puis issueUpdate(stateId) ; commentaires : commentCreate.
+// Anti-doublon : issues(filter: { team.id eq, description contains <report.id>, createdAt gte }).
 //
 // Toutes les valeurs passent en variables GraphQL (jamais concaténées dans la requête).
 // Clé : clé d'API personnelle (en-tête Authorization brut) ; un jeton OAuth s'écrit "Bearer …".
@@ -93,18 +99,22 @@ const COMMENT_CREATE = `mutation SnapticketCommentCreate($input: CommentCreateIn
   commentCreate(input: $input) { success }
 }`;
 
+const FIND_ISSUES = `query SnapticketFindByReport($filter: IssueFilter!) {
+  issues(filter: $filter, first: 10) { nodes { id identifier url description } }
+}`;
+
 export function linear(options: LinearOptions): Provider<LinearTarget> {
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 15_000;
   const apiUrl = options.apiUrl ?? "https://api.linear.app/graphql";
 
-  async function graphql<T>(operation: string, query: string, variables: Record<string, unknown>): Promise<T> {
+  async function graphql<T>(operation: string, query: string, variables: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     const res = await doFetch(apiUrl, {
       method: "POST",
       headers: { ...options.headers, "Content-Type": "application/json", Authorization: options.apiKey },
       body: JSON.stringify({ query, variables }),
       redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: callSignal(timeoutMs, signal),
     });
     const raw = await res.text().catch(() => "");
     let body: { data?: T; errors?: Array<{ message?: string }> } | undefined;
@@ -146,21 +156,18 @@ export function linear(options: LinearOptions): Provider<LinearTarget> {
   return {
     name: "linear",
 
-    async createTicket({ report, screenshot, reporter, target, locale }: TicketInput<LinearTarget>): Promise<TicketResult> {
-      let screenshotUrl: string | undefined;
-      let screenshotNote: string | undefined;
-      if (screenshot) {
-        try {
-          screenshotUrl = await upload(screenshot);
-        } catch (error) {
-          screenshotNote =
-            locale === "fr"
-              ? `Capture non jointe : Linear a refusé le fichier (${describe(error)}).`
-              : `Screenshot not attached: Linear rejected the file (${describe(error)}).`;
-        }
-      }
+    async createTicket(input: TicketInput<LinearTarget>): Promise<TicketResult> {
+      const { report, reporter, target, locale } = input;
+      // Un fileUpload et un PUT par image, en parallèle : chaque URL signée est indépendante.
+      const images = imagesOf(input);
+      const uploads = await Promise.allSettled(images.map((image) => upload(image)));
+      const screenshots = uploads.map((outcome, i) =>
+        outcome.status === "fulfilled" ? { url: outcome.value } : rejected(input, "Linear", images[i]!, i, outcome.reason, describe(outcome.reason)),
+      );
 
-      const markdown = renderMarkdown(report, { locale, reporter, screenshotUrl, screenshotNote });
+      const markdown = renderMarkdown(report, { locale, reporter, screenshots, agentBrief: input.agentBrief });
+      // Linear ne prend que des UUID de labels : les libellés ajoutés par le serveur (input.labels, par nom)
+      // ne s'appliquent pas ici. Seul target.labelIds, par type de retour, est utilisé.
       const labelIds = target.labelIds && Object.hasOwn(target.labelIds, report.type) ? target.labelIds[report.type]! : [];
       const priority = report.type === "bug" && report.severity ? SEVERITY_PRIORITY[report.severity] : undefined;
       const { issueCreate } = await graphql<{
@@ -190,6 +197,28 @@ export function linear(options: LinearOptions): Provider<LinearTarget> {
         input: { issueId: ref.id, body: plainDestinations(markdown) },
       });
       if (!commentCreate?.success) throw new LinearError("Linear commentCreate → refusé", 502);
+    },
+
+    /**
+     * Filtre en base (équipe, description contenant l'identifiant, date de création) plutôt que la recherche
+     * plein texte : pas d'index différé, pas d'approximation. Le résultat est quand même vérifié.
+     */
+    async findByReport({ reportId, target, since, signal }: FindByReportInput<LinearTarget>): Promise<TicketResult | undefined> {
+      if (!isReportId(reportId)) return undefined;
+      const { issues } = await graphql<{ issues?: { nodes?: Array<{ id?: unknown; identifier?: string; url?: string; description?: unknown }> } }>(
+        "issues",
+        FIND_ISSUES,
+        {
+          filter: {
+            team: { id: { eq: target.teamId } },
+            description: { contains: reportId },
+            createdAt: { gte: findSince(since).toISOString() },
+          },
+        },
+        signal,
+      );
+      const issue = (issues?.nodes ?? []).find((node) => typeof node.id === "string" && mentionsReport(node.description, reportId));
+      return issue && { id: issue.id as string, ...(issue.identifier && { key: issue.identifier }), ...(issue.url && { url: issue.url }) };
     },
 
     async setStatus({ ref, status }: StatusChangeInput<LinearTarget>): Promise<void> {

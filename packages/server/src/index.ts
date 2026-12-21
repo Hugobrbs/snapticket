@@ -10,11 +10,22 @@
 //     locale: "fr",
 //   });
 
-export { createSnapticketHandler, matchOrigin, sniffImage, type HandlerOptions } from "./handler";
+export { createSnapticketHandler, matchOrigin, sendAttempt, sniffImage, type HandlerOptions } from "./handler";
 export { createRelay, type RelayOptions } from "./relay";
 export { ipFromHeader, readLimited } from "./http";
-export { renderMarkdown, ticketTitle, typeLabel, type RenderOptions } from "./markdown";
+export { renderMarkdown, ticketTitle, typeLabel, type RenderedImage, type RenderOptions } from "./markdown";
 export { ReportSchema, type Report } from "./schema";
+// Plusieurs captures par retour, dictée vocale.
+export {
+  createReportSchema,
+  CaptureSchema,
+  DictationSchema,
+  DEFAULT_MAX_CAPTURES,
+  MAX_CAPTURES_LIMIT,
+  type Capture,
+  type Dictation,
+} from "./schema";
+export { imagesOf } from "./types";
 export { cloudflareAccess, type CloudflareAccessOptions } from "./auth/cloudflare-access";
 export {
   multica,
@@ -36,6 +47,8 @@ export type { MyTicket, SimilarTicket } from "./actions";
 export type { Step } from "./schema";
 export type { StoredComment } from "./providers/memory";
 export type { CommentInput, StatusChangeInput, TicketRef, TicketStatus, TicketStatusInfo } from "./types";
+// Anti-doublon des renvois entre instances (dedupe "provider").
+export type { FindByReportInput } from "./types";
 
 // Autres outils de tickets.
 export {

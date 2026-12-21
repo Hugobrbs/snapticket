@@ -1,3 +1,4 @@
+import { closestDeep } from "./dom";
 import type { Rect } from "./types";
 
 // Zones sensibles : jamais visibles sur la capture, et leur texte n'est jamais envoyé.
@@ -23,10 +24,10 @@ export function buildMask(extra: string[] = []): string {
   return [...BASE_MASK, ...valid].join(",");
 }
 
-/** L'élément ou l'un de ses ancêtres est masqué. */
+/** L'élément ou l'un de ses ancêtres est masqué, y compris l'hôte d'un shadow root qui le contient. */
 export function isMasked(el: Element, mask: string): boolean {
   try {
-    return el.closest(mask) !== null;
+    return closestDeep(el, mask) !== null;
   } catch {
     return false;
   }

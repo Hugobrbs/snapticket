@@ -2,6 +2,7 @@ import { renderMarkdown, ticketTitle } from "../markdown";
 import type { Report } from "../schema";
 import type {
   CommentInput,
+  FindByReportInput,
   Provider,
   Screenshot,
   StatusChangeInput,
@@ -11,19 +12,24 @@ import type {
   TicketStatus,
   TicketStatusInfo,
 } from "../types";
+import { imagesOf } from "../types";
+import { findSince, isReportId, mentionsReport } from "../find";
+import { callSignal } from "../http";
+import { mergeLabels, rejected } from "./shared";
 
 // =============================================================================
 // Fournisseur Multica (https://github.com/multica-ai/multica)
 // =============================================================================
 //
-// 1. POST /api/upload-file (multipart "file")  → pièce jointe (id, markdown_url)
+// 1. POST /api/upload-file (multipart "file")  → pièce jointe (id, markdown_url), une par image, en parallèle
 // 2. GET  /api/labels?resource_type=issue      → ids des labels, par nom (mis en cache)
-// 3. POST /api/issues                          → issue, avec attachment_ids et label_ids
+// 3. POST /api/issues                          → issue, avec attachment_ids (toutes les images) et label_ids
 //
 // Tickets existants (« Mes retours », doublons) :
 //   GET  /api/issues/{id}           → statut
 //   POST /api/issues/{id}/comments  → commentaire (suppress_agent_ids si l'auteur n'est pas vérifié)
 //   PUT  /api/issues/{id}           → statut (suppress_run si l'auteur n'est pas vérifié)
+//   GET  /api/issues/search?q=<report.id>&include_closed=true → anti-doublon d'un renvoi
 //
 // Une issue assignée à un agent en statut "todo" lance l'agent. suppress_run l'en empêche
 // (versions récentes de Multica ; les anciennes ignorent le champ et lancent l'agent).
@@ -149,7 +155,7 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
   const timeoutMs = options.timeoutMs ?? 15_000;
   let labelCache: { at: number; labels: Label[] } | null = null;
 
-  async function call<T>(method: string, path: string, body?: BodyInit, json = true): Promise<T> {
+  async function call<T>(method: string, path: string, body?: BodyInit, json = true, signal?: AbortSignal): Promise<T> {
     const headers: Record<string, string> = {
       ...options.headers,
       Authorization: `Bearer ${options.token}`,
@@ -161,7 +167,7 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
       headers,
       body,
       redirect: "manual", // une redirection = un proxy d'authentification a refusé l'appel
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: callSignal(timeoutMs, signal),
     });
     if (!res.ok) {
       const detail = (await res.text().catch(() => "")).slice(0, 300);
@@ -173,6 +179,14 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
   }
 
   const issuePath = (ref: TicketRef) => `/api/issues/${encodeURIComponent(ref.id)}`;
+
+  const result = (issue: { id: string; identifier?: string }): TicketResult => ({
+    id: issue.id,
+    ...(issue.identifier && { key: issue.identifier }),
+    ...(options.webUrl && {
+      url: new URL(`/${encodeURIComponent(options.workspace)}/issues/${encodeURIComponent(issue.id)}`, options.webUrl).toString(),
+    }),
+  });
 
   async function getIssue(ref: TicketRef): Promise<Issue> {
     const res = await call<Issue | { issue?: Issue } | undefined>("GET", issuePath(ref));
@@ -201,25 +215,24 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
   return {
     name: "multica",
 
-    async createTicket({ report, screenshot, reporter, target, locale }: TicketInput<MulticaTarget>): Promise<TicketResult> {
+    async createTicket(input: TicketInput<MulticaTarget>): Promise<TicketResult> {
+      const { report, reporter, target, locale } = input;
       const route = resolveRoute(report, target);
 
-      // La capture d'abord : son URL doit figurer dans la description.
-      let attachment: Attachment | null = null;
-      let screenshotNote: string | undefined;
-      if (screenshot) {
-        try {
-          attachment = await upload(screenshot);
-        } catch (error) {
-          screenshotNote =
-            locale === "fr"
-              ? `Capture non jointe : Multica a refusé le fichier (${describe(error)}).`
-              : `Screenshot not attached: Multica rejected the file (${describe(error)}).`;
-        }
-      }
+      // Les images d'abord, en parallèle (une pièce jointe chacune) : leurs URL doivent figurer dans la
+      // description. Une image refusée devient une note ; les autres sont jointes quand même.
+      const images = imagesOf(input);
+      const uploads = await Promise.allSettled(images.map((image) => upload(image)));
+      const attachments: Attachment[] = [];
+      const rendered = uploads.map((outcome, i) => {
+        if (outcome.status === "rejected") return rejected(input, "Multica", images[i]!, i, outcome.reason, describe(outcome.reason));
+        attachments.push(outcome.value);
+        return { url: outcome.value.markdown_url || outcome.value.url };
+      });
 
-      // Un label manquant ou une API de labels indisponible ne doit pas bloquer le ticket.
-      const labels = await labelIds(route.labels ?? []).catch(() => []);
+      // Un label manquant ou une API de labels indisponible ne doit pas bloquer le ticket. Les labels
+      // ajoutés par le serveur (dictée) doivent exister dans Multica, comme ceux du routage.
+      const labels = await labelIds(mergeLabels(route.labels ?? [], input.labels)).catch(() => []);
 
       const trusted = reporter?.verified === true || target.allowUnverifiedAgent === true;
       const assign = route.assignAgent === true && !!target.agentId && trusted;
@@ -228,30 +241,46 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
         "/api/issues",
         JSON.stringify({
           title: ticketTitle(report, locale),
-          description: renderMarkdown(report, {
-            locale,
-            reporter,
-            screenshotUrl: attachment?.markdown_url || attachment?.url,
-            screenshotNote,
-          }),
+          description: renderMarkdown(report, { locale, reporter, screenshots: rendered, agentBrief: input.agentBrief }),
           status: route.status ?? "backlog",
           priority: route.priority ?? "medium",
           assignee_type: assign ? "agent" : null,
           assignee_id: assign ? target.agentId : null,
           project_id: target.projectId ?? null,
-          ...(attachment && { attachment_ids: [attachment.id] }),
+          ...(attachments.length && { attachment_ids: attachments.map((attachment) => attachment.id) }),
           ...(labels.length && { label_ids: labels }),
           ...(assign && route.runAgent === false && { suppress_run: true }),
         }),
       );
 
-      return {
-        id: issue.id,
-        ...(issue.identifier && { key: issue.identifier }),
-        ...(options.webUrl && {
-          url: new URL(`/${encodeURIComponent(options.workspace)}/issues/${encodeURIComponent(issue.id)}`, options.webUrl).toString(),
-        }),
-      };
+      return result(issue);
+    },
+
+    /**
+     * GET /api/issues/search : recherche LIKE (insensible à la casse) dans titres, descriptions et
+     * commentaires de l'espace de travail, sans filtre de date (appliqué ici sur created_at). Elle lit
+     * un réplica : une issue toute récente peut manquer un instant. Résultats vérifiés (description).
+     */
+    async findByReport({ reportId, target, since, signal }: FindByReportInput<MulticaTarget>): Promise<TicketResult | undefined> {
+      if (!isReportId(reportId)) return undefined;
+      const query = new URLSearchParams({ q: reportId, include_closed: "true", limit: "10" });
+      if (target.projectId) query.set("project_id", target.projectId);
+      const res = await call<{ issues?: Array<{ id?: unknown; identifier?: string; description?: unknown; created_at?: unknown }> }>(
+        "GET",
+        `/api/issues/search?${query}`,
+        undefined,
+        true,
+        signal,
+      );
+      const from = findSince(since).getTime();
+      const issue = (res?.issues ?? []).find(
+        (item) =>
+          typeof item.id === "string" &&
+          mentionsReport(item.description, reportId) &&
+          // Date illisible : gardée (la vérification de l'identifiant suffit).
+          !(typeof item.created_at === "string" && Date.parse(item.created_at) < from),
+      );
+      return issue && result({ id: issue.id as string, ...(typeof issue.identifier === "string" && { identifier: issue.identifier }) });
     },
 
     async getStatus(ref: TicketRef): Promise<TicketStatusInfo> {

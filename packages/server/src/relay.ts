@@ -21,7 +21,7 @@ export interface RelayOptions {
   headers?: Record<string, string>;
   /** En-têtes de la requête d'origine à transmettre (ex. JWT SSO de l'utilisateur). */
   forwardHeaders?: string[];
-  /** Taille maximale transmise. Défaut : 6 Mo. */
+  /** Taille maximale transmise. Défaut : 10 Mo, comme le handler (plusieurs captures par rapport). */
   maxBodyBytes?: number;
   /** IP du testeur transmise au hub (voir clientIp du handler). Défaut : celle posée par toNodeListener. */
   clientIp?: (request: Request) => string | null | undefined;
@@ -31,7 +31,7 @@ export interface RelayOptions {
 
 export function createRelay(options: RelayOptions) {
   const doFetch = options.fetch ?? fetch;
-  const maxBody = options.maxBodyBytes ?? 6 * 1024 * 1024;
+  const maxBody = options.maxBodyBytes ?? 10 * 1024 * 1024;
   const getIp = options.clientIp ?? attachedClientIp;
 
   return async function relay(request: Request): Promise<Response> {
@@ -45,7 +45,9 @@ export function createRelay(options: RelayOptions) {
 
     const headers = new Headers(options.headers);
     // x-snapticket-key : clé du testeur (Mes retours, validation) ; le hub ne garde que son empreinte.
-    for (const name of ["content-type", "origin", "x-snapticket-key", ...(options.forwardHeaders ?? [])]) {
+    // x-snapticket-attempt : numéro d'essai du widget (renvoi) ; le hub ignore une valeur invalide.
+    // Le corps part tel quel (multipart compris : toutes les parts "screenshot", avec la frontière du content-type).
+    for (const name of ["content-type", "origin", "x-snapticket-key", "x-snapticket-attempt", ...(options.forwardHeaders ?? [])]) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);
     }

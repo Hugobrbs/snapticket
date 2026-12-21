@@ -7,6 +7,11 @@ export interface Messages {
   launcher: string;
   hint: string;
   wholePage: string;
+  /** Capture différée : bouton de la barre de sélection, son infobulle, le décompte et la légende de l'aperçu. */
+  delayed: (seconds: number) => string;
+  delayedHint: string;
+  countdown: (seconds: number) => string;
+  delayedLabel: string;
   cancel: string;
   capturing: string;
   dialogTitle: string;
@@ -23,7 +28,28 @@ export interface Messages {
   screenshot: string;
   noScreenshot: string;
   removeScreenshot: string;
-  reselect: string;
+  restoreScreenshot: string;
+  imageRemoved: string;
+  // Captures multiples
+  captures: string;
+  captureN: (n: number, total: number) => string;
+  addCapture: string;
+  capturesCount: (count: number, max: number) => string;
+  capturesFull: (max: number) => string;
+  noCaptures: string;
+  deleteCapture: string;
+  captionPlaceholder: string;
+  captionLabel: (n: number) => string;
+  minimize: string;
+  minimizeHint: string;
+  resume: string;
+  resumeLabel: (captures: number) => string;
+  // Dictée
+  dictate: string;
+  dictateHint: string;
+  dictationField: string;
+  dictationMeta: (engine: "local" | "cloud", duration: string) => string;
+  dictationLoadError: string;
   areaLabel: (w: number, h: number) => string;
   elementLabel: string;
   pageLabel: string;
@@ -46,6 +72,10 @@ export interface Messages {
   colors: Record<AnnotationColor, string>;
   color: string;
   undo: string;
+  deleteShape: string;
+  textSmaller: string;
+  textLarger: string;
+  annotateHint: string;
   done: string;
   textPlaceholder: string;
   annotateError: string;
@@ -83,6 +113,10 @@ const fr: Messages = {
   launcher: "Signaler",
   hint: "Dessinez une zone ou cliquez sur un élément",
   wholePage: "Page entière",
+  delayed: (seconds) => `Dans ${seconds} s`,
+  delayedHint: "Capture de la page entière après un décompte : le temps d'ouvrir un menu ou de survoler une info-bulle",
+  countdown: (seconds) => `Capture dans ${seconds} s`,
+  delayedLabel: "Page entière · capture différée",
   cancel: "Annuler",
   capturing: "Capture…",
   dialogTitle: "Nouveau retour",
@@ -98,8 +132,29 @@ const fr: Messages = {
   severities: { blocking: "Bloquant", major: "Majeur", minor: "Mineur" },
   screenshot: "Capture",
   noScreenshot: "Capture indisponible sur cette page",
-  removeScreenshot: "Retirer la capture",
-  reselect: "Refaire la sélection",
+  removeScreenshot: "Retirer l'image",
+  restoreScreenshot: "Remettre l'image",
+  imageRemoved: "Image retirée : seul le contexte de la capture (page, élément) est joint.",
+  captures: "Captures",
+  captureN: (n, total) => `Capture ${n} sur ${total}`,
+  addCapture: "Ajouter une capture",
+  capturesCount: (count, max) => `${count} capture${count > 1 ? "s" : ""} sur ${max}`,
+  capturesFull: (max) => `Maximum atteint : ${max} captures par retour. Supprimez-en une pour en ajouter une autre.`,
+  noCaptures: "Aucune capture jointe. Ajoutez-en une, ou envoyez le retour tel quel.",
+  deleteCapture: "Supprimer",
+  captionPlaceholder: "Légende (facultatif)",
+  captionLabel: (n) => `Légende de la capture ${n}`,
+  minimize: "Réduire",
+  minimizeHint: "Réduire : naviguez dans l'application, puis reprenez ce retour depuis le bouton",
+  resume: "Reprendre",
+  resumeLabel: (captures) =>
+    captures ? `Reprendre le retour en cours (${captures} capture${captures > 1 ? "s" : ""})` : "Reprendre le retour en cours",
+  dictate: "Dicter",
+  dictateHint: "Décrire le problème à voix haute : la transcription remplit le retour",
+  dictationField: "Dictée (transcription, modifiable)",
+  dictationMeta: (engine, duration) =>
+    `${engine === "local" ? "Reconnue sur cet appareil" : "Reconnue par le service en ligne du navigateur"} · ${duration}`,
+  dictationLoadError: "La dictée n'a pas pu se charger. Réessayez.",
   areaLabel: (w, h) => `Zone ${w}×${h}`,
   elementLabel: "Élément",
   pageLabel: "Page entière",
@@ -119,7 +174,11 @@ const fr: Messages = {
   tools: { arrow: "Flèche", rect: "Rectangle", text: "Texte", blur: "Flou" },
   colors: { red: "Rouge", yellow: "Jaune", blue: "Bleu", black: "Noir" },
   color: "Couleur",
-  undo: "Annuler la dernière annotation",
+  undo: "Annuler la dernière modification",
+  deleteShape: "Supprimer l'annotation sélectionnée",
+  textSmaller: "Réduire le texte",
+  textLarger: "Agrandir le texte",
+  annotateHint: "Glissez pour déplacer, tirez les poignées pour orienter ou redimensionner, double-cliquez sur un texte pour le modifier. Suppr efface.",
   done: "Terminer",
   textPlaceholder: "Votre texte",
   annotateError: "L'éditeur d'annotations n'a pas pu s'ouvrir.",
@@ -161,6 +220,10 @@ const en: Messages = {
   launcher: "Feedback",
   hint: "Draw an area or click an element",
   wholePage: "Whole page",
+  delayed: (seconds) => `In ${seconds} s`,
+  delayedHint: "Captures the whole page after a countdown: time to open a menu or hover a tooltip",
+  countdown: (seconds) => `Capturing in ${seconds} s`,
+  delayedLabel: "Whole page · delayed capture",
   cancel: "Cancel",
   capturing: "Capturing…",
   dialogTitle: "New feedback",
@@ -176,8 +239,28 @@ const en: Messages = {
   severities: { blocking: "Blocking", major: "Major", minor: "Minor" },
   screenshot: "Screenshot",
   noScreenshot: "Screenshot unavailable on this page",
-  removeScreenshot: "Remove screenshot",
-  reselect: "Select again",
+  removeScreenshot: "Remove image",
+  restoreScreenshot: "Restore image",
+  imageRemoved: "Image removed: only the screenshot's context (page, element) is attached.",
+  captures: "Screenshots",
+  captureN: (n, total) => `Screenshot ${n} of ${total}`,
+  addCapture: "Add a screenshot",
+  capturesCount: (count, max) => `${count} of ${max} screenshots`,
+  capturesFull: (max) => `Limit reached: ${max} screenshots per report. Delete one to add another.`,
+  noCaptures: "No screenshot attached. Add one, or send the report as is.",
+  deleteCapture: "Delete",
+  captionPlaceholder: "Caption (optional)",
+  captionLabel: (n) => `Caption for screenshot ${n}`,
+  minimize: "Minimize",
+  minimizeHint: "Minimize: browse the app, then resume this report from the button",
+  resume: "Resume",
+  resumeLabel: (captures) =>
+    captures ? `Resume report in progress (${captures} screenshot${captures > 1 ? "s" : ""})` : "Resume report in progress",
+  dictate: "Dictate",
+  dictateHint: "Describe the issue out loud: the transcript fills in the report",
+  dictationField: "Dictation (transcript, editable)",
+  dictationMeta: (engine, duration) => `${engine === "local" ? "Recognized on this device" : "Recognized by the browser's online service"} · ${duration}`,
+  dictationLoadError: "Dictation couldn't load. Try again.",
   areaLabel: (w, h) => `Area ${w}×${h}`,
   elementLabel: "Element",
   pageLabel: "Whole page",
@@ -197,7 +280,11 @@ const en: Messages = {
   tools: { arrow: "Arrow", rect: "Rectangle", text: "Text", blur: "Blur" },
   colors: { red: "Red", yellow: "Yellow", blue: "Blue", black: "Black" },
   color: "Colour",
-  undo: "Undo last annotation",
+  undo: "Undo last change",
+  deleteShape: "Delete selected annotation",
+  textSmaller: "Smaller text",
+  textLarger: "Larger text",
+  annotateHint: "Drag to move, pull the handles to rotate or resize, double-click text to edit it. Delete removes.",
   done: "Done",
   textPlaceholder: "Your text",
   annotateError: "The annotation editor could not be opened.",

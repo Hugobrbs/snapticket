@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { redactText, redactUrl, startRecorder, type Recorder } from "./context";
+import { acquireRecorder, redactText, redactUrl, resetRecorder, startRecorder, type Recorder } from "./context";
 
 describe("redactUrl", () => {
   it("masque les paramètres sensibles et garde les autres", () => {
@@ -342,5 +342,191 @@ describe("startRecorder : étapes de reproduction", () => {
     document.body.innerHTML = `<button>a</button>`;
     click(document.querySelector("button")!);
     expect(recorder.steps()).toEqual([]);
+  });
+});
+
+describe("erreurs dans la console", () => {
+  let recorder: Recorder | undefined;
+  afterEach(() => recorder?.stop());
+
+  /** Erreur dont la pile a le format d'un navigateur donné. */
+  const withStack = (error: Error, stack: string) => {
+    Object.defineProperty(error, "stack", { value: stack, configurable: true });
+    return error;
+  };
+  const messages = () => recorder!.console().map((entry) => entry.message);
+
+  it("garde le message quand la pile ne le contient pas (Safari, Firefox), sans le doubler (Chrome)", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    recorder = startRecorder({ console: true, network: false, ignoreUrl: "/x" });
+    // Safari : « fonction@url:ligne:colonne », sans nom ni message.
+    const safari = "calculer@http://localhost/app.js:12:18\nglobal code@http://localhost/app.js:30:3";
+    console.error(withStack(new TypeError("undefined is not an object (evaluating 'prime.taux')"), safari));
+    // Firefox : même forme, avec le nom de fonction vide pour le code global.
+    const firefox = "calculer@http://localhost/app.js:12:18\n@http://localhost/app.js:30:3\n";
+    console.error(withStack(new TypeError("prime is undefined"), firefox));
+    // Chrome : la pile commence déjà par « Nom: message ».
+    const chrome = "TypeError: Cannot read properties of undefined (reading 'taux')\n    at calculer (http://localhost/app.js:12:18)";
+    console.error(withStack(new TypeError("Cannot read properties of undefined (reading 'taux')"), chrome));
+
+    const [first, second, third] = messages();
+    expect(first).toBe(`TypeError: undefined is not an object (evaluating 'prime.taux')\n${safari}`);
+    expect(second).toBe("TypeError: prime is undefined\ncalculer@http://localhost/app.js:12:18\n@http://localhost/app.js:30:3");
+    expect(third).toBe(chrome);
+    expect(third!.match(/Cannot read/g)).toHaveLength(1);
+  });
+
+  it("erreur sans pile, cause et AggregateError : au mieux", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    recorder = startRecorder({ console: true, network: false, ignoreUrl: "/x" });
+    const cause = withStack(new Error("503 Service Unavailable"), "charger@http://localhost/api.js:4:9");
+    console.error(withStack(new Error("Échec du calcul", { cause }), ""));
+    console.error(withStack(new AggregateError([new RangeError("taux négatif")], "2 erreurs"), ""));
+
+    const [withCause, aggregate] = messages();
+    expect(withCause).toBe("Error: Échec du calcul\nCaused by: Error: 503 Service Unavailable\ncharger@http://localhost/api.js:4:9");
+    expect(aggregate).toContain("AggregateError: 2 erreurs");
+    expect(aggregate).toContain("RangeError: taux négatif");
+  });
+
+  it("erreur non interceptée et promesse rejetée : le message y est aussi", () => {
+    recorder = startRecorder({ console: true, network: false, ignoreUrl: "/x" });
+    const error = withStack(new TypeError("prime is undefined"), "calculer@http://localhost/app.js:12:18");
+    window.dispatchEvent(new ErrorEvent("error", { error, message: "TypeError: prime is undefined" }));
+    const rejection = new Event("unhandledrejection") as Event & { reason: unknown };
+    rejection.reason = withStack(new Error("timeout"), "@http://localhost/app.js:1:1");
+    window.dispatchEvent(rejection);
+    expect(messages()).toEqual([
+      "TypeError: prime is undefined\ncalculer@http://localhost/app.js:12:18",
+      "Unhandled rejection: Error: timeout\n@http://localhost/app.js:1:1",
+    ]);
+  });
+});
+
+describe("enregistreur partagé par la page", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+    resetRecorder();
+  });
+
+  const base = { console: false, network: false, steps: false, ignoreUrl: "/x" };
+  const click = (el: Element) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+
+  it("un seul jeu de crochets : chaque widget lit ses propres fonctions, l'historique est commun", () => {
+    const original = console.error;
+    const a = acquireRecorder({ ...base, console: true });
+    const wrapped = console.error;
+    expect(wrapped).not.toBe(original);
+    const b = acquireRecorder({ ...base, steps: true, keyLabels: { Enter: "Entrée", Escape: "Échap" } });
+    expect(console.error).toBe(wrapped); // pas d'enveloppe sur l'enveloppe
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    console.warn("attention");
+    document.body.innerHTML = `<button>Valider</button>`;
+    click(document.querySelector("button")!);
+
+    expect(a.console().map((entry) => entry.message)).toEqual(["attention"]);
+    expect(a.steps()).toEqual([]); // a n'a pas demandé les étapes
+    expect(b.console()).toEqual([]); // ni b la console
+    expect(b.steps().map((step) => step.type)).toEqual(["navigate", "click"]);
+    a.stop();
+    b.stop();
+  });
+
+  it("arrêt 10 s après le dernier widget, annulé si un widget revient entre-temps", () => {
+    vi.useFakeTimers();
+    const original = console.warn;
+    const a = acquireRecorder({ ...base, console: true });
+    a.stop();
+    a.stop(); // sans effet : déjà rendu
+    vi.advanceTimersByTime(9_000);
+    expect(console.warn).not.toBe(original);
+    const b = acquireRecorder({ ...base, console: true }); // un widget recréé reprend l'enregistreur
+    vi.advanceTimersByTime(20_000);
+    expect(console.warn).not.toBe(original);
+    b.stop();
+    vi.advanceTimersByTime(10_000);
+    expect(console.warn).toBe(original);
+  });
+
+  it("URL ignorées et masques s'additionnent ; les widgets ne sont jamais des étapes", () => {
+    document.body.innerHTML = `<div data-snapticket><button>Envoyer</button></div><div class="secret"><button>Payer</button></div><button>Voir</button>`;
+    const a = acquireRecorder({ ...base, steps: true, mask: ".secret" });
+    const b = acquireRecorder({ ...base, steps: true, mask: ".autre" });
+    const buttons = document.querySelectorAll("button");
+    click(buttons[0]!);
+    click(buttons[1]!);
+    click(buttons[2]!);
+    const labels = b.steps().map((step) => step.label);
+    expect(labels).not.toContain("button « Envoyer »");
+    expect(labels).not.toContain("button « Payer »");
+    expect(labels).toContain("button « Voir »");
+    a.stop();
+    b.stop();
+  });
+
+  it("l'historique survit à un rechargement (sessionStorage, moins de 15 min) et se relit en d'autres langues", () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `<input aria-label="Recherche" />`;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fr = acquireRecorder({ ...base, console: true, steps: true, keyLabels: { Enter: "Entrée", Escape: "Échap" } });
+    console.warn("token=abc123secret");
+    document.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true }));
+    expect(fr.steps().at(-1)!.label).toMatch(/^Entrée · /);
+    fr.stop();
+    vi.advanceTimersByTime(10_000); // arrêt : l'historique part dans sessionStorage
+    const saved = sessionStorage.getItem("snapticket:history")!;
+    expect(saved).toContain("warn");
+    expect(saved).not.toContain("abc123secret"); // déjà caviardé
+
+    const en = acquireRecorder({ ...base, console: true, steps: true, keyLabels: { Enter: "Enter", Escape: "Escape" } });
+    expect(en.console().map((entry) => entry.level)).toEqual(["warn"]);
+    expect(en.steps().find((step) => step.type === "key")!.label).toMatch(/^Enter · /);
+    // Rechargé après une touche : une étape « Navigation » marque le rechargement…
+    expect(en.steps().map((step) => step.type)).toEqual(["navigate", "key", "navigate"]);
+    en.stop();
+    vi.advanceTimersByTime(10_000);
+    // … mais pas deux de suite pour la même page.
+    const again = acquireRecorder({ ...base, steps: true });
+    expect(again.steps().map((step) => step.type)).toEqual(["navigate", "key", "navigate"]);
+    again.stop();
+  });
+
+  it("ignore un historique trop ancien ou invalide, et se passe de stockage", () => {
+    const old = new Date(Date.now() - 16 * 60_000).toISOString();
+    const now = new Date().toISOString();
+    sessionStorage.setItem(
+      "snapticket:history",
+      JSON.stringify({
+        console: [
+          { level: "error", message: "ancien", at: old },
+          { level: "info", message: "niveau inconnu", at: now },
+          { level: "error", message: "récent", at: now },
+        ],
+        network: [{ method: "GET /", url: "/a", status: 500, durationMs: 1, at: now }],
+        steps: [{ type: "hack", label: "x", at: now }],
+      }),
+    );
+    const a = acquireRecorder({ ...base, console: true, network: true, steps: true });
+    expect(a.console().map((entry) => entry.message)).toEqual(["récent"]);
+    expect(a.network()).toEqual([]);
+    expect(a.steps().every((step) => step.type === "navigate")).toBe(true);
+    a.stop();
+    resetRecorder();
+
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    expect(() => {
+      const b = acquireRecorder({ ...base, console: true });
+      console.warn("sans stockage");
+      expect(b.console()).toHaveLength(1);
+      b.stop();
+      resetRecorder();
+    }).not.toThrow();
   });
 });

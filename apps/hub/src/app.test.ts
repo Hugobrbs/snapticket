@@ -208,3 +208,66 @@ describe("autres outils de tickets", () => {
   });
 });
 
+
+describe("dictée : consigne et libellé par projet", () => {
+  const config = (project: object) =>
+    loadConfig({
+      SNAPTICKET_CONFIG_JSON: JSON.stringify({ provider: "memory", locale: "fr", projects: { "client-a": { origins: ["https://recette.client-a.fr"], ...project } } }),
+    });
+  const dictated = { ...report, dictation: { transcript: "Le login échoue", lang: "fr-FR", engine: "local", durationMs: 2000 } };
+  const post = (hub: ReturnType<typeof createHub>, body: object) =>
+    hub(
+      new Request("http://localhost:4747/v1/reports", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://recette.client-a.fr" },
+        body: JSON.stringify(body),
+      }),
+    );
+
+  it("validées au chargement : texte non vide et borné, libellé ou false", () => {
+    expect(config({ dictationBrief: "  Rédige le ticket.  ", dictationLabel: " vocal " }).projects["client-a"]).toMatchObject({
+      dictationBrief: "Rédige le ticket.",
+      dictationLabel: "vocal",
+    });
+    expect(config({ dictationLabel: false }).projects["client-a"]!.dictationLabel).toBe(false);
+    for (const bad of [{ dictationBrief: "" }, { dictationBrief: "x".repeat(4001) }, { dictationBrief: 3 }, { dictationLabel: "" }, { dictationLabel: true }, { dictationLabel: "x".repeat(51) }]) {
+      expect(() => config(bad)).toThrow(/dictation(Brief|Label)/);
+    }
+  });
+
+  it("transmises au handler : consigne en tête et libellé sur un retour dicté", async () => {
+    const provider = memoryProvider();
+    const hub = createHub(config({ dictationBrief: "Rédige le ticket." }), provider as never);
+    expect((await post(hub, dictated)).status).toBe(201);
+    expect(provider.tickets[0]!.markdown.startsWith("### Consigne pour l'agent\n\nRédige le ticket.")).toBe(true);
+    expect(provider.tickets[0]!.labels).toEqual(["dictée"]);
+  });
+});
+
+describe("visionneuse : plusieurs captures", () => {
+  it("sert chaque image à /tickets/:id/screenshot[/N] et les affiche toutes", async () => {
+    const config = loadConfig({
+      SNAPTICKET_CONFIG_JSON: JSON.stringify({ provider: "memory", projects: { "client-a": { origins: ["https://recette.client-a.fr"] } } }),
+    });
+    const hub = createHub(config);
+    const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0]);
+    const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
+    const capture = { kind: "page", url: report.page.url, at: report.createdAt, hasImage: true };
+    const form = new FormData();
+    form.append("report", JSON.stringify({ ...report, captures: [capture, { ...capture, hasImage: false }, capture] }));
+    form.append("screenshot", new Blob([JPEG]), "1.jpg");
+    form.append("screenshot", new Blob([PNG]), "3.png");
+    const res = await hub(new Request("http://localhost:4747/v1/reports", { method: "POST", headers: { origin: "https://recette.client-a.fr" }, body: form }));
+    expect(res.status).toBe(201);
+
+    const first = await hub(new Request("http://localhost:4747/tickets/1/screenshot"));
+    expect(first.headers.get("content-type")).toBe("image/jpeg");
+    const second = await hub(new Request("http://localhost:4747/tickets/1/screenshot/2"));
+    expect(second.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await second.arrayBuffer())).toEqual(PNG);
+    expect((await hub(new Request("http://localhost:4747/tickets/1/screenshot/3"))).status).toBe(404);
+    const page = await (await hub(new Request("http://localhost:4747/tickets/1"))).text();
+    expect(page).toContain('src="/tickets/1/screenshot"');
+    expect(page).toContain('src="/tickets/1/screenshot/2"');
+  });
+});

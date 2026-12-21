@@ -49,6 +49,28 @@ function contract(name: string, create: () => Promise<TicketStore>) {
       expect(await store.byReporter("demo", { key: "clé-z" }, 20)).toEqual([]);
     });
 
+    it("retrouve un ticket par report.id, jamais dans un autre projet", async () => {
+      const store = await create();
+      const r = record();
+      const other = record({ project: "autre", reportId: r.reportId });
+      await store.add(r);
+      await store.add(other);
+      expect(await store.byReport("demo", r.reportId)).toEqual(r);
+      expect(await store.byReport("autre", r.reportId)).toEqual(other);
+      expect(await store.byReport("demo", "inconnu")).toBeUndefined();
+      expect(await store.byReport("ailleurs", r.reportId)).toBeUndefined();
+    });
+
+    it("byReport suit un ticket ré-enregistré avec un autre report.id", async () => {
+      const store = await create();
+      const r = record();
+      await store.add(r);
+      const moved = { ...r, reportId: "report-renvoye" };
+      await store.add(moved);
+      expect(await store.byReport("demo", "report-renvoye")).toEqual(moved);
+      expect(await store.byReport("demo", r.reportId)).toBeUndefined();
+    });
+
     it("derniers tickets du projet, du plus récent", async () => {
       const store = await create();
       const rs = [record(), record(), record({ project: "autre" }), record()];
@@ -68,6 +90,9 @@ describe("memoryStore : mémoire bornée", () => {
     for (const r of rs) await store.add(r);
     expect(await store.get("demo", rs[0]!.ticket.id)).toBeUndefined();
     expect(await store.recent("demo", 10)).toEqual([rs[2], rs[1]]);
+    // L'index par report.id oublie avec eux.
+    expect(await store.byReport("demo", rs[0]!.reportId)).toBeUndefined();
+    expect(await store.byReport("demo", rs[2]!.reportId)).toEqual(rs[2]);
   });
 
   it("refuse un max absurde", () => {
@@ -99,6 +124,8 @@ describe("fileStore", () => {
     const reloaded = fileStore(path);
     expect(await reloaded.recent("demo", 10)).toEqual([rs[1], rs[0]]);
     expect(await reloaded.byReporter("demo", { key: "k" }, 10)).toEqual([rs[0]]);
+    // Après un redémarrage, un renvoi retrouve son ticket.
+    expect(await reloaded.byReport("demo", rs[1]!.reportId)).toEqual(rs[1]);
   });
 
   it("ignore les lignes abîmées ou mal formées au chargement", async () => {
