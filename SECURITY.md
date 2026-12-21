@@ -1,0 +1,45 @@
+# Sécurité
+
+## Signaler une faille
+
+En privé, jamais dans une issue publique : **[Security → Report a vulnerability](https://github.com/Hugobrbs/snapticket/security/advisories/new)**. Précisez :
+- le paquet et sa version ;
+- l'impact ;
+- un moyen de reproduire.
+
+Réponse sous 7 jours. Le correctif est publié avec un avis de sécurité, qui vous crédite si vous le souhaitez.
+
+Seule la dernière version publiée reçoit des correctifs.
+
+## Modèle de menace
+
+Le endpoint des rapports est public : il est joignable depuis le navigateur de n'importe qui. Snapticket considère donc tout rapport comme écrit par un attaquant.
+
+| Risque | Protection |
+|---|---|
+| Vol du jeton de l'outil de tickets | Le jeton reste côté serveur (hub ou route de l'app). Il n'est jamais envoyé au navigateur ni écrit dans les tickets. |
+| Consignes injectées dans un agent (prompt injection) | L'agent n'est assigné que si l'auteur est vérifié (SSO, Cloudflare Access, session de l'app). En tête de chaque ticket, un avertissement rappelle à l'agent que le contenu est une donnée à analyser. |
+| Markdown malveillant (pixel espion, lien caché, faux titre, mention, HTML) | Le texte libre est échappé, les valeurs techniques passent en code, et le seul lien est l'URL de la page, normalisée. |
+| Caractères invisibles ou bidirectionnels, séquences ANSI | Retirés de toutes les chaînes à la validation. |
+| Rapports envoyés depuis un autre site | Origines autorisées par projet. Une origine `"*"` est servie sans cookies et refusée avec une identité vérifiée. |
+| Saturation (débit, mémoire, connexions lentes) | Le projet, l'origine et la limite par IP (préfixe /64 en IPv6) sont vérifiés avant la lecture du corps. S'y ajoutent des tailles maximales, une limite de requêtes simultanées, une mémoire bornée et des délais d'expiration. |
+| IP usurpée par `X-Forwarded-For` | Par défaut, seule l'IP de la socket compte. Derrière un proxy, l'IP retenue est celle que ce proxy ajoute, jamais celle écrite par le client. |
+| Faux fichier image | Le type est lu dans les octets du fichier (PNG, JPEG, WebP), jamais dans le `Content-Type` déclaré. |
+| Données personnelles dans la capture ou le contexte | Les mots de passe, cartes bancaires, codes à usage unique et `[data-snap-mask]` sont masqués sur la capture, et leur texte n'est jamais envoyé. Les jetons sont retirés des URL et des messages console. Le testeur voit tout ce qui part, et peut retirer la capture. |
+| Chemins des fichiers sources en production | Le plugin de build est désactivé par défaut sur un build de production. |
+
+## Bonnes pratiques de déploiement
+
+- Lister des origines précises (`https://recette.app.fr`), pas `"*"`.
+- Placer la recette derrière un SSO, et brancher `cloudflareAccess` ou `identify`, pour avoir des auteurs vérifiés.
+- Garder `allowUnverifiedAgent` désactivé, sauf sur un hub fermé (VPN, réseau privé).
+- Régler `trustProxy` sur le nombre exact de proxys devant le hub, ou `ipHeader` sur l'en-tête de votre plateforme.
+- Ne jamais utiliser `"provider": "memory"` en production : le hub le refuse quand `NODE_ENV=production`.
+- Donner au compte Multica du hub le minimum de droits : un membre dédié, limité aux projets concernés.
+
+## Dépôt
+
+- Toute modification de `main` passe par une pull request relue par le mainteneur.
+- La CI tourne avec un jeton en lecture seule et des actions épinglées par SHA.
+- Les dépendances sont analysées par Dependabot, CodeQL et la revue des dépendances.
+- Les paquets npm sont publiés avec une attestation de provenance.

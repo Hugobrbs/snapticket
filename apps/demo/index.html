@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Acme RH · Recette</title>
+    <style>
+      :root { --brand: #0f766e; }
+      * { box-sizing: border-box; }
+      body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: #1f2937; background: #f3f4f6; }
+      header { position: fixed; inset: 0 0 auto 0; height: 60px; display: flex; align-items: center; gap: 24px; padding: 0 24px; background: var(--brand); color: #fff; z-index: 10; }
+      header strong { font-size: 18px; }
+      header nav a { color: #ccfbf1; margin-right: 16px; text-decoration: none; }
+      .env { margin-left: auto; padding: 2px 10px; border-radius: 999px; background: #fbbf24; color: #78350f; font-size: 12px; font-weight: 700; }
+      main { max-width: 1040px; margin: 0 auto; padding: 84px 24px 120px; display: grid; gap: 24px; }
+      .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+      .card { background: #fff; border-radius: 12px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+      .kpi { font-size: 28px; font-weight: 700; color: var(--brand); }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #e5e7eb; }
+      form { display: grid; gap: 12px; max-width: 420px; }
+      input { padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
+      button.app { padding: 9px 14px; border: 0; border-radius: 8px; background: var(--brand); color: #fff; font: inherit; cursor: pointer; }
+      .cta { width: 460px; } /* bug volontaire : déborde de sa carte */
+      .tall { height: 900px; background: repeating-linear-gradient(#fff, #fff 40px, #f9fafb 40px, #f9fafb 80px); }
+    </style>
+  </head>
+  <body>
+    <header data-snap-src="src/layout/Header.tsx:12">
+      <strong data-snap-src="src/layout/Header.tsx:13">Acme RH</strong>
+      <nav data-snap-src="src/layout/Header.tsx:14"><a href="#">Tableau de bord</a><a href="#">Salariés</a><a href="#">Congés</a></nav>
+      <span class="env">RECETTE</span>
+    </header>
+
+    <main>
+      <section class="grid" data-snap-src="src/pages/Dashboard.tsx:31">
+        <div class="card" data-snap-src="src/components/Kpi.tsx:8"><div>Salariés</div><div class="kpi">248</div></div>
+        <div class="card" data-snap-src="src/components/Kpi.tsx:8"><div>Congés en attente</div><div class="kpi">17</div></div>
+        <div class="card" data-snap-src="src/components/Kpi.tsx:8">
+          <div>Masse salariale</div><div class="kpi">NaN €</div>
+        </div>
+      </section>
+
+      <section class="card" data-snap-src="src/pages/Dashboard.tsx:40">
+        <h2>Demandes de congés</h2>
+        <table data-testid="leave-table">
+          <thead><tr><th>Salarié</th><th>Du</th><th>Au</th><th>Statut</th></tr></thead>
+          <tbody>
+            <tr><td>Camille Martin</td><td>02/01</td><td>05/01</td><td>Validé</td></tr>
+            <tr><td>Louis Bernard</td><td>12/01</td><td>10/01</td><td>En attente</td></tr>
+            <tr><td>Inès Petit</td><td>20/01</td><td>24/01</td><td>Refusé</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="grid">
+        <div class="card" data-snap-src="src/pages/Profile.tsx:22">
+          <h2>Mon compte</h2>
+          <form onsubmit="event.preventDefault()">
+            <label>E-mail <input value="camille.martin@acme.test" /></label>
+            <label>Mot de passe <input type="password" value="tres-secret-123" /></label>
+            <label>IBAN <input value="FR76 3000 6000 0112 3456 7890 189" data-snap-mask /></label>
+            <button class="app" data-testid="save-profile">Enregistrer</button>
+          </form>
+        </div>
+        <div class="card" data-snap-src="src/pages/Profile.tsx:48">
+          <h2>Actions</h2>
+          <p><button class="app cta" id="export">Exporter toutes les fiches de paie en PDF</button></p>
+          <p><button class="app" id="orders">Charger les commandes</button></p>
+          <p><button class="app" id="crash">Calculer les primes</button></p>
+        </div>
+        <div class="card"><h2>Aide</h2><p>Les retours de recette se font avec le bouton « Signaler » en bas à droite, ou Alt + Maj + S.</p></div>
+      </section>
+
+      <section class="card tall"><h2>Historique</h2><p>Faites défiler : la capture suit la partie visible de la page.</p></section>
+    </main>
+
+    <script>
+      document.getElementById("orders").onclick = () => fetch("/api/orders?token=abc123&page=2");
+      document.getElementById("crash").onclick = () => {
+        console.error(new TypeError("Cannot read properties of undefined (reading 'salaire')"));
+      };
+    </script>
+    <script
+      src="/snapticket.global.js"
+      data-endpoint="/api/snapticket"
+      data-project="demo"
+      data-env="recette"
+      data-release="a1b2c3d"
+      defer
+    ></script>
+  </body>
+</html>

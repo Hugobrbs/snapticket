@@ -1,0 +1,24 @@
+name: Bug
+description: Quelque chose ne fonctionne pas comme prévu
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Ce qui se passe
+      description: Ce que vous faisiez, ce que vous attendiez, ce qui s'est passé.
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Environnement
+      description: Paquet et version, framework, navigateur.
+      placeholder: "@snapticket/vue 0.1.0, Nuxt 4, Firefox 140"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: Code minimal ou étapes. Retirez jetons, URL internes et données personnelles.

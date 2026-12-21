@@ -1,0 +1,71 @@
+{
+  "name": "@snapticket/core",
+  "version": "0.1.0",
+  "description": "Widget de recette : sélection d'une zone, capture d'écran et création d'un ticket (Multica…).",
+  "keywords": [
+    "feedback",
+    "bug-report",
+    "uat",
+    "recette",
+    "screenshot",
+    "multica",
+    "qa"
+  ],
+  "license": "MIT",
+  "author": "Hugobrbs",
+  "homepage": "https://github.com/Hugobrbs/snapticket/tree/main/packages/core#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hugobrbs/snapticket.git",
+    "directory": "packages/core"
+  },
+  "bugs": {
+    "url": "https://github.com/Hugobrbs/snapticket/issues"
+  },
+  "type": "module",
+  "sideEffects": [
+    "./dist/snapticket.global.js"
+  ],
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./global": "./dist/snapticket.global.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "unpkg": "./dist/snapticket.global.js",
+  "jsdelivr": "./dist/snapticket.global.js",
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint:package": "publint --strict && attw --pack . --profile node16 --exclude-entrypoints ./global"
+  },
+  "dependencies": {
+    "modern-screenshot": "^4.7.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
+    "tsup": "^9.0.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

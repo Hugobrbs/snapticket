@@ -1,0 +1,116 @@
+import { z } from "zod";
+
+// Schéma du rapport envoyé par @snapticket/core. Tout ce qui vient du navigateur est borné et nettoyé :
+// le rapport est écrit par n'importe qui (le endpoint est public) et finit dans un outil de tickets,
+// parfois lu par un agent.
+
+// Caractères de contrôle C0/C1 (sauf saut de ligne et tabulation, gérés à part), DEL, contrôles
+// bidirectionnels (U+202A-202E, U+2066-2069) et caractères invisibles (U+200B-200F, U+2028-2029, U+FEFF) :
+// ils servent à masquer ou retourner du texte dans un ticket, ou à piéger un terminal (séquences ANSI).
+const INVISIBLE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202E\u2066-\u2069\uFEFF]/g;
+
+const clean = (value: string) => value.replace(INVISIBLE, "");
+
+// Les champs de diagnostic sont tronqués plutôt que rejetés : une URL GraphQL trop longue ne doit pas
+// faire perdre tout le retour. La taille totale reste bornée par maxBodyBytes.
+const cut = (value: string, max: number) => (value.length > max ? `${value.slice(0, max - 1)}…` : value);
+
+/** Une ligne : contrôles retirés, blancs (dont sauts de ligne) réduits à une espace, tronquée. */
+const line = (max: number) => z.string().transform((value) => cut(clean(value).replace(/\s+/g, " ").trim(), max));
+
+/** Texte libre sur plusieurs lignes : contrôles retirés, tronqué. */
+const multiline = (max: number) => z.string().transform((value) => cut(clean(value).replace(/\r\n?/g, "\n"), max));
+
+/**
+ * URL absolue de la page, normalisée (espaces et chevrons encodés). Tout schéma est accepté
+ * (capacitor://, app://, file:// pour les apps hybrides) : seul le http(s) devient un lien dans le ticket.
+ */
+const pageUrl = z
+  .string()
+  .max(8000)
+  .transform((value, ctx) => {
+    try {
+      return cut(new URL(clean(value)).href, 2000);
+    } catch {
+      ctx.addIssue({ code: "custom", message: "URL attendue" });
+      return z.NEVER;
+    }
+  });
+
+const isoDate = z.string().max(40).regex(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z?$/, "Date ISO attendue");
+const finite = (min: number, max: number) => z.number().min(min).max(max);
+
+const Rect = z.object({
+  x: finite(-1e6, 1e6),
+  y: finite(-1e6, 1e6),
+  width: finite(0, 1e6),
+  height: finite(0, 1e6),
+});
+
+export const ElementInfoSchema = z.object({
+  selector: line(1000),
+  tag: z.string().max(60).regex(/^[a-z][a-z0-9-]*$/i, "Balise invalide"),
+  text: line(500).optional(),
+  source: line(500).optional(),
+  testId: line(200).optional(),
+  role: line(100).optional(),
+  ariaLabel: line(300).optional(),
+});
+
+const MAX_METADATA_KEYS = 50;
+
+export const ReportSchema = z.object({
+  version: z.literal(1),
+  id: z.uuid(),
+  project: z.string().min(1).max(100).regex(/^[\w.-]+$/, "Projet invalide"),
+  type: z.string().max(50).regex(/^[a-z0-9_-]+$/i, "Type invalide"),
+  title: line(200).pipe(z.string().min(1, "Titre requis")),
+  description: multiline(5000).optional(),
+  severity: z.enum(["blocking", "major", "minor"]).optional(),
+  page: z.object({ url: pageUrl, title: line(500) }),
+  selection: z
+    .object({
+      kind: z.enum(["area", "element", "page"]),
+      rect: Rect,
+      scroll: z.object({ x: finite(-1e7, 1e7), y: finite(-1e7, 1e7) }),
+      element: ElementInfoSchema.optional(),
+    })
+    .optional(),
+  environment: z.object({
+    viewport: z.object({ width: finite(0, 1e5), height: finite(0, 1e5) }),
+    screen: z.object({ width: finite(0, 1e5), height: finite(0, 1e5) }),
+    devicePixelRatio: finite(0, 16),
+    userAgent: line(1000),
+    language: z.string().max(50).regex(/^[A-Za-z0-9-]*$/, "Langue invalide"),
+    timezone: z.string().max(100).regex(/^[A-Za-z0-9_+\-/]*$/, "Fuseau invalide"),
+    colorScheme: z.enum(["light", "dark"]),
+    env: line(50).optional(),
+    release: line(100).optional(),
+  }),
+  reporter: z.object({ name: line(120).optional(), email: line(200).optional() }).optional(),
+  console: z
+    .array(z.object({ level: z.enum(["error", "warn"]), message: multiline(2000), at: isoDate }))
+    .max(200)
+    .transform((entries) => entries.slice(-50))
+    .optional(),
+  network: z
+    .array(
+      z.object({
+        method: z.string().max(16).regex(/^[A-Za-z]+$/, "Méthode invalide"),
+        url: line(2000),
+        status: z.number().int().min(0).max(999),
+        durationMs: finite(0, 1e7),
+        at: isoDate,
+      }),
+    )
+    .max(200)
+    .transform((entries) => entries.slice(-50))
+    .optional(),
+  metadata: z
+    .record(line(100), z.union([line(1000), z.number(), z.boolean(), z.null()]))
+    .transform((value) => Object.fromEntries(Object.entries(value).slice(0, MAX_METADATA_KEYS)))
+    .optional(),
+  createdAt: isoDate,
+});
+
+export type Report = z.infer<typeof ReportSchema>;

@@ -1,0 +1,71 @@
+{
+  "name": "@snapticket/angular",
+  "version": "0.1.0",
+  "description": "provideSnapticket() pour Angular 19+ (standalone, zoneless, SSR).",
+  "keywords": [
+    "angular",
+    "signals",
+    "feedback",
+    "bug-report",
+    "uat"
+  ],
+  "license": "MIT",
+  "author": "Hugobrbs",
+  "homepage": "https://github.com/Hugobrbs/snapticket/tree/main/packages/angular#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hugobrbs/snapticket.git",
+    "directory": "packages/angular"
+  },
+  "bugs": {
+    "url": "https://github.com/Hugobrbs/snapticket/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint:package": "publint --strict && attw --pack . --profile node16"
+  },
+  "dependencies": {
+    "@snapticket/core": "workspace:^"
+  },
+  "peerDependencies": {
+    "@angular/core": ">=19.0.0"
+  },
+  "devDependencies": {
+    "@angular/common": "^22.3.4",
+    "@angular/compiler": "^22.3.4",
+    "@angular/core": "^22.3.4",
+    "@angular/platform-browser": "^22.3.4",
+    "happy-dom": "^21.0.4",
+    "rxjs": "^7.8.2",
+    "tsup": "^9.0.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

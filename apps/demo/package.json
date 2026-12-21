@@ -1,0 +1,18 @@
+{
+  "name": "@snapticket/demo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@snapticket/core": "workspace:*",
+    "@snapticket/server": "workspace:*"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hugobrbs/snapticket.git",
+    "directory": "apps/demo"
+  }
+}

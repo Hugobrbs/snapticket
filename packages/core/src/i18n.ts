@@ -1,0 +1,118 @@
+import type { Locale, Severity } from "./types";
+
+export interface Messages {
+  launcher: string;
+  hint: string;
+  wholePage: string;
+  cancel: string;
+  capturing: string;
+  dialogTitle: string;
+  dialogSubtitle: (page: string) => string;
+  close: string;
+  type: string;
+  types: Record<string, string>;
+  title: string;
+  titlePlaceholder: string;
+  description: string;
+  descriptionPlaceholder: string;
+  severity: string;
+  severities: Record<Severity, string>;
+  screenshot: string;
+  noScreenshot: string;
+  removeScreenshot: string;
+  reselect: string;
+  areaLabel: (w: number, h: number) => string;
+  elementLabel: string;
+  pageLabel: string;
+  technical: string;
+  reporterName: string;
+  reporterEmail: string;
+  send: string;
+  sending: string;
+  sent: (key?: string) => string;
+  viewTicket: string;
+  error: string;
+  titleRequired: string;
+}
+
+const fr: Messages = {
+  launcher: "Signaler",
+  hint: "Dessinez une zone ou cliquez sur un élément",
+  wholePage: "Page entière",
+  cancel: "Annuler",
+  capturing: "Capture…",
+  dialogTitle: "Nouveau retour",
+  dialogSubtitle: (page) => `Sur la page ${page}`,
+  close: "Fermer",
+  type: "Type",
+  types: { bug: "Bug", improvement: "Amélioration", idea: "Idée", question: "Question" },
+  title: "Titre",
+  titlePlaceholder: "Le problème ou l'idée en une phrase",
+  description: "Description",
+  descriptionPlaceholder: "Ce que vous avez fait, ce que vous attendiez, ce qui s'est passé",
+  severity: "Gravité",
+  severities: { blocking: "Bloquant", major: "Majeur", minor: "Mineur" },
+  screenshot: "Capture",
+  noScreenshot: "Capture indisponible sur cette page",
+  removeScreenshot: "Retirer la capture",
+  reselect: "Refaire la sélection",
+  areaLabel: (w, h) => `Zone ${w}×${h}`,
+  elementLabel: "Élément",
+  pageLabel: "Page entière",
+  technical: "Joindre les erreurs console et les requêtes en échec",
+  reporterName: "Votre nom",
+  reporterEmail: "Votre e-mail",
+  send: "Envoyer",
+  sending: "Envoi…",
+  sent: (key) => (key ? `Ticket ${key} créé` : "Ticket créé"),
+  viewTicket: "Voir",
+  error: "L'envoi a échoué. Vos saisies sont conservées, réessayez.",
+  titleRequired: "Le titre est obligatoire.",
+};
+
+const en: Messages = {
+  launcher: "Feedback",
+  hint: "Draw an area or click an element",
+  wholePage: "Whole page",
+  cancel: "Cancel",
+  capturing: "Capturing…",
+  dialogTitle: "New feedback",
+  dialogSubtitle: (page) => `On ${page}`,
+  close: "Close",
+  type: "Type",
+  types: { bug: "Bug", improvement: "Improvement", idea: "Idea", question: "Question" },
+  title: "Title",
+  titlePlaceholder: "The issue or idea in one sentence",
+  description: "Description",
+  descriptionPlaceholder: "What you did, what you expected, what happened",
+  severity: "Severity",
+  severities: { blocking: "Blocking", major: "Major", minor: "Minor" },
+  screenshot: "Screenshot",
+  noScreenshot: "Screenshot unavailable on this page",
+  removeScreenshot: "Remove screenshot",
+  reselect: "Select again",
+  areaLabel: (w, h) => `Area ${w}×${h}`,
+  elementLabel: "Element",
+  pageLabel: "Whole page",
+  technical: "Attach console errors and failed requests",
+  reporterName: "Your name",
+  reporterEmail: "Your email",
+  send: "Send",
+  sending: "Sending…",
+  sent: (key) => (key ? `Ticket ${key} created` : "Ticket created"),
+  viewTicket: "Open",
+  error: "Sending failed. Your input is kept, please retry.",
+  titleRequired: "Title is required.",
+};
+
+const catalogs: Record<Locale, Messages> = { fr, en };
+
+export function resolveLocale(locale?: Locale): Locale {
+  if (locale) return locale;
+  const lang = typeof navigator === "undefined" ? "en" : navigator.language;
+  return lang.toLowerCase().startsWith("fr") ? "fr" : "en";
+}
+
+export function messages(locale: Locale): Messages {
+  return catalogs[locale];
+}

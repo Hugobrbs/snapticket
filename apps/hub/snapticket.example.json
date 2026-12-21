@@ -1,0 +1,21 @@
+{
+  "locale": "fr",
+  "multica": {
+    "apiUrl": "https://api.multica.example.com",
+    "workspace": "mon-equipe",
+    "webUrl": "https://multica.example.com"
+  },
+  "projects": {
+    "client-a": {
+      "origins": ["https://recette.client-a.fr", "https://*.preview.client-a.fr"],
+      "target": {
+        "projectId": "00000000-0000-0000-0000-000000000000",
+        "agentId": "00000000-0000-0000-0000-000000000000",
+        "routing": {
+          "bug": { "runAgent": false },
+          "idea": { "labels": ["idée"] }
+        }
+      }
+    }
+  }
+}

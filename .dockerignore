@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+!**/.env.example
+**/*.local.json
+**/*.log
+.git
+.github
+apps/demo/reports
