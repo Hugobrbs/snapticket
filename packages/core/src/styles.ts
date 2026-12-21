@@ -712,27 +712,21 @@ textarea.input { min-height: 96px; resize: vertical; }
 .ticket-link:hover { text-decoration: underline; }
 
 /* Déjà signalé ? ---------------------------------------------------------------- */
+/*
+ * Barre dégradée à gauche : une couche du fond lui-même, qui suit l'arrondi sans rien couper. Pas
+ * d'overflow: hidden ici : dans la grille de .body (hauteur fixe, défilante), il ramènerait la hauteur
+ * minimale du bloc à 0 et la ligne l'écraserait. repeat-y : le dégradé défile en boucle, sans saut.
+ */
 .similar {
-  position: relative;
   display: grid;
   gap: 8px;
   padding: 12px;
-  overflow: hidden;
   border-radius: 14px;
-  background: var(--st-weak);
+  background: linear-gradient(180deg, var(--st-ai-a), var(--st-ai-b), var(--st-ai-c), var(--st-ai-a)) 0 0 / 3px 200% repeat-y, var(--st-weak);
   box-shadow: 0 0 0 1px var(--st-border) inset;
 }
-.similar::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 3px;
-  background: linear-gradient(180deg, var(--st-ai-a), var(--st-ai-b), var(--st-ai-c), var(--st-ai-a)) 0 0 / 100% 200%;
-  animation: st-flow-y 4s linear infinite;
-}
-.similar:not([hidden]) { animation: st-rise 0.35s var(--st-ease) both; }
+.similar:not([hidden]) { animation: st-rise 0.35s var(--st-ease) both, st-similar-flow 4s linear infinite; }
+@keyframes st-similar-flow { from { background-position: 0 0, 0 0; } to { background-position: 0 -200%, 0 0; } }
 .similar-title { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; margin: 0; font-size: 13px; color: var(--st-muted); }
 .similar-title strong { font-size: 14px; font-weight: 500; color: var(--st-fg); }
 .similar-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
@@ -763,7 +757,6 @@ textarea.input { min-height: 96px; resize: vertical; }
 @keyframes st-spin { to { transform: rotate(360deg); } }
 @keyframes st-pulse { 50% { opacity: 0.45; } }
 @keyframes st-flow { to { background-position: -200% 0; } }
-@keyframes st-flow-y { to { background-position: 0 -200%; } }
 @keyframes st-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 @keyframes st-sheen { from { background-position: 160% 0, 0 0; } to { background-position: -60% 0, 0 0; } }
 @keyframes st-burst { from { transform: scale(0.6); opacity: 1; } to { transform: scale(2.4); opacity: 0; } }

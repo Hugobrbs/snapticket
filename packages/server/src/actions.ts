@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { mergeTargets } from "./app-target";
-import { renderComment } from "./markdown";
+import { renderComment, reportTitle } from "./markdown";
 import {
   CommentRequestSchema,
   ReopenRequestSchema,
@@ -371,6 +371,7 @@ export function ticketRecord(
   ticket: TicketResult,
   reporter: { key?: string; identity?: Identity | null },
   appTarget?: object,
+  locale: Locale = "en",
 ): TicketRecord {
   const email = reporter.identity?.verified ? reporter.identity.email?.trim().toLowerCase() : undefined;
   // Élément de la capture 1 : captures[0] fait foi quand le widget envoie des captures (voir schema.ts).
@@ -379,7 +380,8 @@ export function ticketRecord(
     project: report.project,
     reportId: report.id,
     ticket: ticketFields(ticket),
-    title: report.title,
+    // Titre du ticket sans son type : un retour dicté sans titre garde un titre lisible dans « Mes retours ».
+    title: reportTitle(report, locale),
     type: report.type,
     page: pageKey(report.page.url),
     ...(element?.selector && { selector: element.selector }),

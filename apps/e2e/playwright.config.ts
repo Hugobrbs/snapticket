@@ -20,7 +20,15 @@ export default defineConfig({
   // Les moteurs des trois grands navigateurs. En local : --project=chromium pour aller vite.
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    { name: "firefox", use: { ...devices["Desktop Firefox"] } },
+    {
+      name: "firefox",
+      use: {
+        ...devices["Desktop Firefox"],
+        // Firefox laisse jouer le son d'une page qui capte le micro. Le micro simulé des tests de dictée
+        // n'est pas une vraie capture : sans ces réglages, Firefox bloquerait son contexte audio.
+        launchOptions: { firefoxUserPrefs: { "media.autoplay.default": 0, "media.autoplay.block-webaudio": false } },
+      },
+    },
     { name: "webkit", use: { ...devices["Desktop Safari"] } },
   ],
   webServer: {

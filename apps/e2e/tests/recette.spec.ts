@@ -91,11 +91,18 @@ test("« Déjà signalé ? » propose le ticket proche et le commente au lieu d'
   await report(page, kpi(page, "Masse salariale"), "La masse salariale affiche NaN");
   await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
 
+  // Écran bas : le formulaire défile, l'encadré ne doit pas être écrasé par la grille.
+  await page.setViewportSize({ width: 1280, height: 640 });
   await pick(page, kpi(page, "Masse salariale"));
   const dialog = feedback(page);
   await dialog.getByPlaceholder(TITLE).fill("Masse salariale à NaN");
   await expect(dialog.getByText("Déjà signalé ?")).toBeVisible();
   await expect(dialog.getByText("La masse salariale affiche NaN")).toBeVisible();
+  const box = page.locator(".similar");
+  // offsetHeight : la hauteur de mise en page, hors animation d'entrée (transform).
+  const sizes = await box.evaluate((el: HTMLElement) => ({ height: el.offsetHeight, content: el.scrollHeight }));
+  expect(sizes.height).toBeGreaterThanOrEqual(sizes.content); // rien de coupé
+  expect(sizes.height).toBeGreaterThan(60);
   await dialog.getByRole("button", { name: "C'est le même" }).click();
   await expect(page.getByText("Ajouté au ticket DEMO-1")).toBeVisible();
 

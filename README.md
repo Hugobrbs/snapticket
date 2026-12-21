@@ -13,7 +13,7 @@ Côté testeur :
 - **« Déjà signalé ? »** : le widget propose les tickets proches, pour commenter au lieu de créer un doublon.
 - **« Mes retours »** : le testeur suit ses tickets, et valide ou rouvre ceux qui sont à revalider.
 - **Plusieurs captures par retour** : jusqu'à 5 zones, sur plusieurs pages, chacune avec sa légende.
-- **Dictée** : le testeur décrit le problème à voix haute en utilisant l'app, ajoute des captures s'il le veut, et l'agent Multica rédige le ticket. La reconnaissance tourne sur l'appareil (Chrome récent, sous Windows, macOS et Linux) ; ailleurs, un message conseille Chrome.
+- **Dictée** : le testeur décrit le problème à voix haute en utilisant l'app, ajoute des captures s'il le veut, et l'agent Multica rédige le ticket. Avec whisper.cpp à côté du hub, c'est le hub qui transcrit : Chrome, Edge, Firefox et Safari, sous Windows, macOS et Linux, sans rien à installer chez le testeur (voir [Dictée transcrite par le hub](#6-dictée-transcrite-par-le-hub)). Sans lui, la reconnaissance tourne sur l'appareil (Chrome récent) ; ailleurs, un message conseille Chrome.
 - **Hors ligne** : un retour envoyé sans réseau part dès que la connexion revient.
 - Le widget reste utilisable dans les modales, menus, popovers et en plein écran de l'app.
 
@@ -273,6 +273,17 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
   // Mode memory seulement : URL publique du hub (liens vers les tickets) et nombre de tickets gardés.
   "publicUrl": "https://snapticket.example.com",
   "memoryLimit": 200,
+
+  // Dictée transcrite par le hub : whisper-server (whisper.cpp) à côté du hub. Le son de la dictée y passe
+  // le temps de la transcription, n'est jamais gardé et ne part nulle part ailleurs. Absente : le navigateur
+  // reconnaît la voix lui-même. Voir « Dictée transcrite par le hub ».
+  "transcription": {
+    "url": "${WHISPER_URL:-http://whisper:8080}", // http://localhost:8080 si whisper-server est dans le même pod
+    "timeoutMs": 30000,   // attente et transcription d'un morceau (30 s de parole au plus). Défaut : 30 s
+    "maxConcurrent": 2,   // morceaux transcrits en même temps. Défaut : 2
+    "maxQueue": 8,        // morceaux en attente ; au-delà, 503 et le widget réessaie. Défaut : 8
+    "rateLimit": { "max": 200, "windowMs": 600000 }, // morceaux par IP et par projet. Défaut : 200 par 10 min
+  },
 }
 ```
 
@@ -324,6 +335,70 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
 | `MULTICA_CF_ACCESS_CLIENT_ID`, `MULTICA_CF_ACCESS_CLIENT_SECRET` | Service token, si l'API Multica est derrière Cloudflare Access. |
 | `PORT`, `HOST` | Écoute du hub. Défaut : `3000`, sur `0.0.0.0` (`127.0.0.1` en mode memory). |
 | `SNAPTICKET_DATA_DIR` | Remplace `dataDir`. Vaut `/data` dans l'image Docker. |
+| `WHISPER_URL` (au choix) | URL de whisper-server, lue par `"transcription": { "url": "${WHISPER_URL}" }`. |
+
+## 6. Dictée transcrite par le hub
+
+Sans réglage, la dictée compte sur le navigateur du testeur : la reconnaissance sur l'appareil de Chrome. Avec **whisper-server** ([whisper.cpp](https://github.com/ggml-org/whisper.cpp)) à côté du hub, c'est le hub qui transcrit. La dictée marche alors dans Chrome, Edge, Firefox et Safari, sous Windows, macOS et Linux, sans modèle à télécharger chez le testeur.
+
+- Le widget découpe la parole sur les silences et envoie chaque passage au hub (WAV 16 kHz mono, 30 s au plus). Le hub le passe à whisper-server et renvoie le texte, qui s'affiche au fil de la dictée.
+- Le son ne part que vers votre whisper-server. Il n'est ni gardé, ni journalisé, ni joint au ticket : seul le texte y entre.
+- Le hub retire les phrases que Whisper invente sur un silence (« Sous-titres réalisés par la communauté d'Amara.org », « Merci d'avoir regardé ») et les bruits notés (`[Musique]`, `(rires)`).
+- Si le hub ne transcrit pas, le widget revient à la reconnaissance du navigateur. `data-dictation-engine="browser"` la choisit toujours ; `"hub"` interdit ce repli.
+
+**Docker Compose** : le hub et whisper-server côte à côte, le modèle sur un volume.
+
+```yaml
+services:
+  hub:
+    image: ghcr.io/hugobrbs/snapticket-hub:0.1
+    ports: ["3000:3000"]
+    environment:
+      MULTICA_TOKEN: ${MULTICA_TOKEN}
+      SNAPTICKET_CONFIG: /config/snapticket.json # avec "transcription": { "url": "${WHISPER_URL}" }
+      WHISPER_URL: http://whisper:8080
+    volumes:
+      - ./snapticket.json:/config/snapticket.json:ro
+      - snapticket-data:/data
+  whisper:
+    image: ghcr.io/ggml-org/whisper.cpp:main
+    # -sns : pas de bruits notés ([Musique]…). Aucun port publié : seul le hub l'appelle.
+    command: ["whisper-server --host 0.0.0.0 --port 8080 -m /models/ggml-small-q5_1.bin -sns"]
+    volumes:
+      - whisper-models:/models
+volumes:
+  snapticket-data:
+  whisper-models:
+```
+
+Téléchargez le modèle une fois, dans le volume, avant le premier démarrage :
+
+```bash
+docker compose run --rm whisper "download-ggml-model.sh small-q5_1 /models"
+docker compose up -d
+```
+
+Au démarrage, le hub écrit `transcription active : whisper-server sur whisper:8080`, et avertit, sans s'arrêter, si whisper-server ne répond pas encore.
+
+**Kubernetes** : whisper-server en sidecar, dans le même pod que le hub, et `"url": "http://localhost:8080"`. Aucun Service à exposer. Le modèle va sur un volume, rempli par un initContainer qui lance `download-ggml-model.sh small-q5_1 /models` s'il manque. Réservez la mémoire du modèle au conteneur whisper.
+
+**Sur sa machine, sans Docker** : sur macOS avec Homebrew (ailleurs, compilez whisper.cpp ou prenez l'image ci-dessus).
+
+```bash
+brew install whisper-cpp
+curl -L -o ggml-small-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+whisper-server --host 127.0.0.1 --port 8178 -m ggml-small-q5_1.bin -sns
+```
+
+Puis `"transcription": { "url": "http://127.0.0.1:8178" }` dans la config du hub. Tout reste sur la machine : le son n'en sort pas.
+
+| Modèle | Disque | Mémoire | Pour qui |
+|---|---|---|---|
+| `base` | 142 Mio | ~388 Mo | Petites machines ; moins juste sur le vocabulaire métier. |
+| `small-q5_1` | 182 Mo (466 Mio non quantifié) | ~852 Mo non quantifié, moins en q5_1 | Le bon compromis, conseillé. |
+| `large-v3-turbo-q5_0` | 547 Mio | | Le plus juste, demande nettement plus de CPU. |
+
+La vitesse dépend du CPU : mesurez-la sur votre propre cluster. Un passage doit être transcrit en moins de `timeoutMs` (30 s), file d'attente comprise ; sinon, baissez le modèle ou montez `maxConcurrent` avec les cœurs.
 
 ## Aller plus loin
 

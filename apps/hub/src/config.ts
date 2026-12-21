@@ -141,6 +141,25 @@ const Config = z
     dataDir: z.string().min(1).optional(),
     /** Nombre maximal de tickets gardés en mode memory (les plus anciens sont oubliés). */
     memoryLimit: z.number().int().positive().max(10_000).default(200),
+    /**
+     * Dictée transcrite par le hub : whisper-server (whisper.cpp) à côté, souvent "${WHISPER_URL}". Le son
+     * des testeurs y part par morceaux, n'est jamais gardé, et seul le texte revient. Absente : le widget
+     * garde la reconnaissance du navigateur.
+     */
+    transcription: z
+      .strictObject({
+        /** URL de whisper-server : http://whisper:8080 (Compose), http://localhost:8080 (même pod). */
+        url: z.url({ protocol: /^https?$/ }),
+        /** Attente et transcription d'un morceau (au-delà : 504). Défaut : 30 s. */
+        timeoutMs: z.number().int().min(1000).max(300_000).optional(),
+        /** Morceaux transcrits en même temps. Défaut : 2. */
+        maxConcurrent: z.number().int().min(1).max(64).optional(),
+        /** Morceaux en attente ; au-delà : 503, le widget réessaie. Défaut : 8. */
+        maxQueue: z.number().int().min(0).max(1000).optional(),
+        /** Morceaux par IP et par projet. Défaut : 200 / 10 min. false : pas de limite. */
+        rateLimit: RateLimit.optional(),
+      })
+      .optional(),
   })
   .refine((c) => c.provider !== "multica" || c.multica, {
     message: "La section multica est requise avec provider: multica",

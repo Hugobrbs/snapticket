@@ -50,7 +50,7 @@ export function generateKey(): string | undefined {
   }
 }
 
-export type Action = "similar" | "comment" | "mine" | "validate" | "reopen";
+export type Action = "similar" | "comment" | "mine" | "validate" | "reopen" | "voice" | "transcribe";
 
 export function actionUrl(endpoint: string, project: string, action: Action): string {
   const base = reportUrl(endpoint, project);
@@ -73,6 +73,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Langue de la dictée transcrite par le serveur (BCP 47). */
+export const LANG_HEADER = "X-Snapticket-Lang";
+
 /** Le serveur ne connaît pas cette action (ancienne version, store désactivé, fournisseur sans support). */
 export function isUnsupported(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 404 || error.status === 405 || error.status === 501);
@@ -89,21 +92,28 @@ export interface ApiContext {
 interface CallOptions {
   method?: "GET" | "POST";
   body?: unknown;
+  /** Corps brut (son WAV), envoyé tel quel avec son type. */
+  audio?: Uint8Array;
+  /** En-têtes propres à l'action. */
+  extra?: Record<string, string>;
   /** Joint la clé du testeur (X-Snapticket-Key). */
   key?: boolean;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 async function call(ctx: ApiContext, action: Action, options: CallOptions): Promise<unknown> {
   const headers = new Headers(await ctx.headers());
   if (options.body !== undefined) headers.set("content-type", "application/json");
+  if (options.audio) headers.set("content-type", "audio/wav");
+  for (const [name, value] of Object.entries(options.extra ?? {})) headers.set(name, value);
   if (options.key) {
     const key = testerKey();
     if (key) headers.set(KEY_HEADER, key);
   }
   // Délai maximal, et annulation par l'appelant (nouvelle frappe, fermeture).
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), ACTION_TIMEOUT_MS);
+  const timer = setTimeout(() => abort.abort(), options.timeoutMs ?? ACTION_TIMEOUT_MS);
   const onAbort = () => abort.abort();
   options.signal?.addEventListener("abort", onAbort, { once: true });
   if (options.signal?.aborted) abort.abort();
@@ -113,6 +123,7 @@ async function call(ctx: ApiContext, action: Action, options: CallOptions): Prom
       headers,
       credentials: ctx.credentials ?? "same-origin",
       ...(options.body !== undefined && { body: JSON.stringify(options.body) }),
+      ...(options.audio && { body: options.audio as BodyInit }),
       signal: abort.signal,
     });
     const payload: unknown = await res.json().catch(() => null);
@@ -168,6 +179,28 @@ export async function validateTicket(ctx: ApiContext, ticketId: string): Promise
 export async function reopenTicket(ctx: ApiContext, ticketId: string, message?: string): Promise<void> {
   const text = message?.trim();
   await call(ctx, "reopen", { body: { ticketId, ...(text && { message: clip(text, LIMITS.message) }) }, key: true });
+}
+
+/** Ce que le serveur propose pour la dictée : transcription par morceaux, et leur durée maximale. */
+export interface VoiceSupport {
+  maxChunkMs: number;
+}
+
+/** null : le serveur ne transcrit pas (option absente, ancienne version qui ne connaît pas l'action). */
+export async function voiceSupport(ctx: ApiContext, signal?: AbortSignal): Promise<VoiceSupport | null> {
+  const payload = (await call(ctx, "voice", { method: "GET", signal, timeoutMs: 5000 })) as Record<string, unknown> | null;
+  if (payload?.transcription !== true || payload.sampleRate !== 16_000) return null;
+  const max = payload.maxChunkMs;
+  return { maxChunkMs: typeof max === "number" && max >= 1000 && max <= 120_000 ? max : 30_000 };
+}
+
+/** Un morceau de son (WAV 16 kHz) transcrit par le serveur. Le son n'est gardé ni ici ni là-bas. */
+export async function transcribeChunk(ctx: ApiContext, wav: Uint8Array, lang: string, signal?: AbortSignal): Promise<string> {
+  // Pas de clé du testeur : rien à relier, le son n'appartient à aucun ticket.
+  const payload = (await call(ctx, "transcribe", { audio: wav, extra: { [LANG_HEADER]: lang }, signal, timeoutMs: 60_000 })) as {
+    text?: unknown;
+  } | null;
+  return text(payload?.text, 2000);
 }
 
 // -----------------------------------------------------------------------------

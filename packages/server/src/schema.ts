@@ -10,7 +10,7 @@ import { isPlainObject, jsonBytes, MAX_APP_TARGET_BYTES } from "./app-target";
 // ils servent à masquer ou retourner du texte dans un ticket, ou à piéger un terminal (séquences ANSI).
 const INVISIBLE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202E\u2066-\u2069\uFEFF]/g;
 
-const clean = (value: string) => value.replace(INVISIBLE, "");
+export const clean = (value: string) => value.replace(INVISIBLE, "");
 
 // Les champs de diagnostic sont tronqués plutôt que rejetés : une URL GraphQL trop longue ne doit pas
 // faire perdre tout le retour. La taille totale reste bornée par maxBodyBytes.
@@ -113,15 +113,18 @@ const MAX_TRANSCRIPT = 10_000;
 const MAX_SEGMENTS = 200;
 
 /**
- * « Parler et montrer » : la reconnaissance vocale tourne dans le navigateur, le serveur ne reçoit que du
- * texte, traité comme la description (non fiable, échappé, cité).
+ * « Parler et montrer » : le rapport ne porte que du texte, traité comme la description (non fiable, échappé,
+ * cité), qu'il ait été reconnu dans le navigateur ou transcrit par le serveur (?action=transcribe).
  */
 export const DictationSchema = z.object({
   transcript: multiline(MAX_TRANSCRIPT),
   /** Langue de la reconnaissance (BCP 47, ex. fr-FR). */
   lang: z.string().max(50).regex(/^[A-Za-z0-9-]*$/, "Langue invalide"),
-  /** local : reconnaissance sur l'appareil ; cloud : service en ligne du navigateur. */
-  engine: z.enum(["local", "cloud"]),
+  /**
+   * local : reconnaissance sur l'appareil ; cloud : service en ligne du navigateur ; hub : transcrite par le
+   * serveur. Déclaré par le widget : un simple libellé dans le ticket, jamais une preuve.
+   */
+  engine: z.enum(["local", "cloud", "hub"]),
   durationMs: finite(0, MAX_DICTATION_MS),
   /**
    * Transcription découpée dans l'ordre de la parole. Quand des segments portent du texte, le ticket les
@@ -164,7 +167,8 @@ const ReportObject = z.object({
   id: z.uuid(),
   project: z.string().min(1).max(100).regex(/^[\w.-]+$/, "Projet invalide"),
   type: reportType,
-  title: line(200).pipe(z.string().min(1, "Titre requis")),
+  /** Requis, sauf avec une dictée : elle dit tout, et l'agent de l'outil de tickets écrira le titre. */
+  title: line(200),
   description: multiline(5000).optional(),
   severity: z.enum(["blocking", "major", "minor"]).optional(),
   page: z.object({ url: pageUrl, title: line(500) }),
@@ -254,6 +258,12 @@ export function createReportSchema(options: { maxCaptures?: number } = {}) {
           });
         }
       });
+    })
+    .refine((report) => report.title !== "" || /\S/.test(report.dictation?.transcript ?? ""), {
+      message: "Titre requis",
+      path: ["title"],
+      // Vérifié même si un autre champ est faux : le testeur voit toutes ses erreurs d'un coup.
+      when: (payload) => typeof (payload.value as { title?: unknown } | null)?.title === "string",
     })
     .transform((report): typeof report => {
       if (!report.captures) return report;

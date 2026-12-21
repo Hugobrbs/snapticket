@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { memoryProvider, multica, type MulticaTarget, type Provider } from "@snapticket/server";
-import { createHub } from "./app";
+import { checkTranscription, createHub } from "./app";
 import { configWarnings, loadConfig } from "./config";
 
 const PROJECT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -361,5 +361,85 @@ describe("visionneuse : plusieurs captures", () => {
     const page = await (await hub(new Request("http://localhost:4747/tickets/1"))).text();
     expect(page).toContain('src="/tickets/1/screenshot"');
     expect(page).toContain('src="/tickets/1/screenshot/2"');
+  });
+});
+
+describe("dictée transcrite par le hub", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const origin = "https://recette.client-a.fr";
+  const config = (transcription: unknown, env: Record<string, string> = {}) =>
+    loadConfig({
+      ...env,
+      SNAPTICKET_CONFIG_JSON: JSON.stringify({ provider: "memory", locale: "fr", projects: { "client-a": { origins: [origin] } }, transcription }),
+    });
+
+  /** WAV PCM 16 bits mono 16 kHz de ms millisecondes. */
+  const wav = (ms: number) => {
+    const bytes = ms * 32;
+    const out = new Uint8Array(44 + bytes);
+    const view = new DataView(out.buffer);
+    const text = (at: number, value: string) => out.set(new TextEncoder().encode(value), at);
+    text(0, "RIFF");
+    view.setUint32(4, out.byteLength - 8, true);
+    text(8, "WAVEfmt ");
+    view.setUint32(16, 16, true); // taille du bloc fmt
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // mono
+    view.setUint32(24, 16000, true);
+    view.setUint32(28, 32000, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    text(36, "data");
+    view.setUint32(40, bytes, true);
+    return out;
+  };
+
+  it("config : URL http(s) avec variables d'environnement, limites bornées, clé inconnue refusée", () => {
+    const loaded = config({ url: "${WHISPER_URL:-http://whisper:8080}", timeoutMs: 20_000, maxConcurrent: 1, maxQueue: 4 }, { WHISPER_URL: "http://localhost:8080" });
+    expect(loaded.transcription).toEqual({ url: "http://localhost:8080", timeoutMs: 20_000, maxConcurrent: 1, maxQueue: 4 });
+    expect(config({ url: "${WHISPER_URL:-http://whisper:8080}" }).transcription!.url).toBe("http://whisper:8080");
+    expect(config(undefined).transcription).toBeUndefined();
+    for (const bad of [{ url: "ftp://whisper" }, { url: "whisper:8080" }, {}, { url: "http://w", maxConcurrent: 0 }, { url: "http://w", modele: "small" }]) {
+      expect(() => config(bad), JSON.stringify(bad)).toThrow();
+    }
+    expect(() => config({ url: "${WHISPER_URL}" })).toThrow(/WHISPER_URL/);
+  });
+
+  it("voice annonce la transcription ; transcribe passe le WAV à whisper-server et rend le texte", async () => {
+    const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => Response.json({ text: " Le login échoue. Merci. " }));
+    vi.stubGlobal("fetch", fetchMock);
+    const hub = createHub(config({ url: "http://whisper:8080/" }));
+
+    const voice = await hub(new Request("http://localhost:4747/v1/reports?project=client-a&action=voice", { headers: { origin } }));
+    expect(await voice.json()).toEqual({ transcription: true, sampleRate: 16000, maxChunkMs: 30_000 });
+    expect(voice.headers.get("x-content-type-options")).toBe("nosniff");
+
+    const res = await hub(
+      new Request("http://localhost:4747/v1/reports?project=client-a&action=transcribe", {
+        method: "POST",
+        headers: { origin, "content-type": "audio/wav", "x-snapticket-lang": "fr-FR" },
+        body: wav(1000),
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ text: "Le login échoue." });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("http://whisper:8080/inference");
+    expect((init!.body as FormData).get("language")).toBe("fr");
+  });
+
+  it("sans transcription : voice répond false, le widget garde le navigateur", async () => {
+    const hub = createHub(config(undefined));
+    const voice = await hub(new Request("http://localhost:4747/v1/reports?project=client-a&action=voice", { headers: { origin } }));
+    expect(await voice.json()).toEqual({ transcription: false });
+  });
+
+  it("contrôle au démarrage : un avertissement si whisper-server ne répond pas, rien sinon", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>", { status: 200 })));
+    expect(await checkTranscription("http://whisper:8080")).toBeNull();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
+    expect(await checkTranscription("http://whisper:8080")).toBeNull(); // il répond : c'est ce qui compte
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("fetch failed"))));
+    expect(await checkTranscription("http://whisper:8080")).toMatch(/injoignable sur whisper:8080/);
   });
 });

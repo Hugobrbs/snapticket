@@ -17,6 +17,12 @@ import { FIND_WINDOW_MS } from "./find";
 import { attachedClientIp, ipKey, json, readLimited } from "./http";
 import { createReportSchema, DEFAULT_MAX_CAPTURES, MAX_CAPTURES_LIMIT, type Report } from "./schema";
 import { memoryStore, type TicketStore } from "./store";
+import {
+  createTranscriptionService,
+  DEFAULT_TRANSCRIBE_RATE,
+  WAV_SAMPLE_RATE,
+  type TranscriptionOptions,
+} from "./transcribe";
 import type { Identity, Locale, ProjectConfig, Provider, Screenshot, TicketResult } from "./types";
 
 // =============================================================================
@@ -28,7 +34,8 @@ import type { Identity, Locale, ProjectConfig, Provider, Screenshot, TicketResul
 //   export { handler as GET, handler as POST, handler as OPTIONS };
 //
 // Un seul endpoint : POST crée un ticket ; ?action=similar|comment|mine|validate|reopen agit sur les
-// tickets déjà créés (voir actions.ts). GET ne sert qu'à ?action=mine.
+// tickets déjà créés (voir actions.ts). GET ne sert qu'à ?action=mine et ?action=voice. La dictée
+// transcrite par le serveur passe par ?action=voice et ?action=transcribe (voir transcribe.ts).
 //
 // Hono : app.all("/v1/reports", (c) => handler(c.req.raw))
 // Node : voir @snapticket/server/node
@@ -115,6 +122,14 @@ export interface HandlerOptions<TTarget> {
    * comment, validate et reopen partagent le compteur de la création (rateLimit).
    */
   lookupRateLimit?: { max: number; windowMs: number } | false;
+  /**
+   * Dictée transcrite par le serveur : le widget envoie le son par morceaux (?action=transcribe) et ne
+   * reçoit que le texte. Elle marche alors dans tous les navigateurs, sans modèle chez le testeur. Absente :
+   * ?action=voice répond { transcription: false } et le widget garde la reconnaissance du navigateur.
+   *   transcription: { transcribe: whisperServer({ url: "http://whisper:8080" }) }
+   * Le son n'est jamais gardé ni journalisé. Voir TranscriptionOptions pour les limites.
+   */
+  transcription?: TranscriptionOptions;
 }
 
 const MB = 1024 * 1024;
@@ -184,6 +199,12 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
   };
   const allOrigins = Object.values(options.projects).flatMap((p) => p.origins ?? []);
   let inFlight = 0;
+  // Transcription : ses propres places et son propre compteur de débit, jamais ceux des rapports.
+  const voice = options.transcription ? createTranscriptionService(options.transcription, onError) : null;
+  const transcribeLimit =
+    options.transcription?.rateLimit ?? (options.rateLimit === false ? false : DEFAULT_TRANSCRIBE_RATE);
+  const transcribeLimiter = transcribeLimit === false ? null : createRateLimiter(transcribeLimit);
+  const jokerTranscribeLimiter = jokerLimit(transcribeLimit);
 
   // Une origine "*" accepte n'importe quel site : jamais avec des cookies ni une identité vérifiée,
   // sinon n'importe quelle page visitée par un testeur pourrait envoyer des tickets en son nom.
@@ -230,6 +251,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
 
     const params = new URL(request.url).searchParams;
     const action = params.get("action");
+    if (action === "voice" || action === "transcribe") return handleVoice(request, action, params.get("project"), origin);
     if (action !== null) return handleAction(request, action, params.get("project"), origin);
 
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { Allow: "GET, POST, OPTIONS" });
@@ -474,7 +496,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       const raw = request.headers.get("x-snapticket-key");
       const key = raw !== null && REPORTER_KEY.test(raw) ? await hashReporterKey(raw) : undefined;
       const reporter = { key, identity: identity ? { ...identity, verified: true } : undefined };
-      await store.add(ticketRecord(report, ticket, reporter, appTarget as object | undefined));
+      await store.add(ticketRecord(report, ticket, reporter, appTarget as object | undefined, locale));
     } catch (error) {
       onError(error, { project: report.project, reportId: report.id, action: "store" });
     }
@@ -522,6 +544,46 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     } finally {
       inFlight--;
     }
+  }
+
+  /**
+   * Dictée transcrite par le serveur. voice (GET) : ce que le serveur sait faire, pour que le widget choisisse
+   * son moteur. transcribe (POST, WAV brut) : un morceau de son, rendu en texte. Mêmes contrôles que les
+   * autres actions (projet annoncé, origine, débit, identité), avant de lire le moindre octet de son ; elles
+   * ne dépendent pas du store des tickets.
+   */
+  async function handleVoice(
+    request: Request,
+    name: "voice" | "transcribe",
+    announced: string | null,
+    origin: string | null,
+  ): Promise<Response> {
+    const method = name === "voice" ? "GET" : "POST";
+    if (request.method !== method) return json({ error: "Method not allowed" }, 405, { Allow: `${method}, OPTIONS` });
+    if (announced === null) return json({ error: "Missing project" }, 400);
+    const project = findProject(announced);
+    if (!project) return json({ error: "Unknown project" }, 404);
+    const check = checkOrigin(project, origin, request);
+    if (!check.allowed) return json({ error: "Origin not allowed" }, 403);
+    const cors = check.cors;
+    const ip = ipKey(getIp(request) ?? undefined);
+
+    if (name === "voice") {
+      // Une lecture, comptée comme « Déjà signalé ? » et « Mes retours ».
+      if (!takeRate(lookupLimiter, jokerLookupLimiter, ip, announced)) {
+        return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
+      }
+      const body = voice ? { transcription: true, sampleRate: WAV_SAMPLE_RATE, maxChunkMs: voice.maxChunkMs } : { transcription: false };
+      return json(body, 200, cors);
+    }
+
+    if (!voice) return json({ error: "Transcription not enabled" }, 404, cors);
+    if (!takeRate(transcribeLimiter, jokerTranscribeLimiter, ip, announced)) {
+      return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
+    }
+    const verified = await options.identify?.(request);
+    if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
+    return voice.handle(request, announced, cors);
   }
 
   async function processAction(

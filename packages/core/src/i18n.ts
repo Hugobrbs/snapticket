@@ -21,6 +21,8 @@ export interface Messages {
   types: Record<string, string>;
   title: string;
   titlePlaceholder: string;
+  /** Retour dicté : le titre devient facultatif. */
+  titleOptional: string;
   description: string;
   descriptionPlaceholder: string;
   severity: string;
@@ -48,7 +50,7 @@ export interface Messages {
   dictate: string;
   dictateHint: string;
   dictationField: string;
-  dictationMeta: (engine: "local" | "cloud", duration: string) => string;
+  dictationMeta: (engine: "local" | "cloud" | "hub", duration: string) => string;
   dictationLoadError: string;
   areaLabel: (w: number, h: number) => string;
   elementLabel: string;
@@ -126,6 +128,7 @@ const fr: Messages = {
   types: { bug: "Bug", improvement: "Amélioration", idea: "Idée", question: "Question" },
   title: "Titre",
   titlePlaceholder: "Le problème ou l'idée en une phrase",
+  titleOptional: "Facultatif : la dictée suffit",
   description: "Description",
   descriptionPlaceholder: "Ce que vous avez fait, ce que vous attendiez, ce qui s'est passé",
   severity: "Gravité",
@@ -153,7 +156,7 @@ const fr: Messages = {
   dictateHint: "Décrire le problème à voix haute : la transcription remplit le retour",
   dictationField: "Dictée (transcription, modifiable)",
   dictationMeta: (engine, duration) =>
-    `${engine === "local" ? "Reconnue sur cet appareil" : "Reconnue par le service en ligne du navigateur"} · ${duration}`,
+    `${engine === "local" ? "Reconnue sur cet appareil" : engine === "hub" ? "Transcrite par le serveur de recette" : "Reconnue par le service en ligne du navigateur"} · ${duration}`,
   dictationLoadError: "La dictée n'a pas pu se charger. Réessayez.",
   areaLabel: (w, h) => `Zone ${w}×${h}`,
   elementLabel: "Élément",
@@ -233,6 +236,7 @@ const en: Messages = {
   types: { bug: "Bug", improvement: "Improvement", idea: "Idea", question: "Question" },
   title: "Title",
   titlePlaceholder: "The issue or idea in one sentence",
+  titleOptional: "Optional: the dictation is enough",
   description: "Description",
   descriptionPlaceholder: "What you did, what you expected, what happened",
   severity: "Severity",
@@ -259,7 +263,8 @@ const en: Messages = {
   dictate: "Dictate",
   dictateHint: "Describe the issue out loud: the transcript fills in the report",
   dictationField: "Dictation (transcript, editable)",
-  dictationMeta: (engine, duration) => `${engine === "local" ? "Recognized on this device" : "Recognized by the browser's online service"} · ${duration}`,
+  dictationMeta: (engine, duration) =>
+    `${engine === "local" ? "Recognized on this device" : engine === "hub" ? "Transcribed by the feedback server" : "Recognized by the browser's online service"} · ${duration}`,
   dictationLoadError: "Dictation couldn't load. Try again.",
   areaLabel: (w, h) => `Area ${w}×${h}`,
   elementLabel: "Element",

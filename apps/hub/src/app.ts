@@ -14,6 +14,7 @@ import {
   type ProjectConfig,
   type Provider,
   type StoredTicket,
+  whisperServer,
 } from "@snapticket/server";
 import { fileStore } from "@snapticket/server/file-store";
 import type { HubConfig } from "./config";
@@ -77,6 +78,8 @@ export function createHub(config: HubConfig, provider?: Provider<unknown>) {
     ...(config.dataDir && config.provider !== "memory" && { store: fileStore(join(config.dataDir, "tickets.jsonl")) }),
     // L'adaptateur Node pose l'IP (socket, saut du proxy de confiance ou ipHeader) : c'est elle qui compte.
     ...(config.cloudflareAccess && { identify: cloudflareAccess(config.cloudflareAccess) }),
+    // Dictée transcrite par whisper-server, à côté du hub : le son n'y passe que le temps de la requête.
+    ...(config.transcription && { transcription: transcriptionOptions(config.transcription) }),
   });
 
   return async (request: Request): Promise<Response> => {
@@ -102,6 +105,34 @@ export function createHub(config: HubConfig, provider?: Provider<unknown>) {
       if (page) return page;
     }
     return Response.json({ error: "Not found" }, { status: 404 });
+  }
+}
+
+type TranscriptionConfig = NonNullable<HubConfig["transcription"]>;
+
+function transcriptionOptions(config: TranscriptionConfig) {
+  return {
+    // Le délai du handler (attente comprise) abandonne aussi l'appel à whisper-server.
+    transcribe: whisperServer({ url: config.url }),
+    ...(config.timeoutMs !== undefined && { timeoutMs: config.timeoutMs }),
+    ...(config.maxConcurrent !== undefined && { maxConcurrent: config.maxConcurrent }),
+    ...(config.maxQueue !== undefined && { maxQueue: config.maxQueue }),
+    ...(config.rateLimit !== undefined && { rateLimit: config.rateLimit }),
+  };
+}
+
+/**
+ * Contrôle d'accès à whisper-server au démarrage, sans le bloquer : le hub sert les retours même si la
+ * transcription est indisponible (le widget se replie alors sur le navigateur). Renvoie un avertissement,
+ * ou null si le serveur répond, quel que soit son statut.
+ */
+export async function checkTranscription(url: string, timeoutMs = 3000): Promise<string | null> {
+  try {
+    await fetch(url, { method: "GET", signal: AbortSignal.timeout(timeoutMs) });
+    return null;
+  } catch (error) {
+    const reason = error instanceof Error && error.name === "TimeoutError" ? `pas de réponse en ${timeoutMs / 1000} s` : "injoignable";
+    return `transcription : whisper-server ${reason} sur ${new URL(url).host}. La dictée se repliera sur le navigateur tant qu'il ne répond pas.`;
   }
 }
 

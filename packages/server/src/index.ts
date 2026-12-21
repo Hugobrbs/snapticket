@@ -50,6 +50,18 @@ export type { CommentInput, StatusChangeInput, TicketRef, TicketStatus, TicketSt
 // Anti-doublon des renvois entre instances (dedupe "provider").
 export type { FindByReportInput } from "./types";
 
+// Dictée transcrite par le serveur (option transcription du handler, whisper-server).
+export {
+  whisperServer,
+  WhisperError,
+  checkWav,
+  cleanTranscript,
+  isHallucination,
+  type Transcriber,
+  type TranscriptionOptions,
+  type WhisperServerOptions,
+} from "./transcribe";
+
 // Autres outils de tickets.
 export {
   github,

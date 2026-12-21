@@ -6,9 +6,9 @@ vi.mock("./capture", async () => {
 });
 
 import { init } from "./index";
-import { $, button, callsTo, reportOf, routed, shadow, submitForm } from "./test-utils";
+import { $, button, callsTo, jsonBody, reportOf, routed, shadow, submitForm } from "./test-utils";
 import type { SnapticketInstance, SnapticketOptions } from "./types";
-import { dictationLang, titleFrom } from "./widget";
+import { dictationLang } from "./widget";
 
 // SpeechRecognition simulée : on pilote ses résultats, ses erreurs et ses arrêts.
 type Availability = "available" | "downloadable" | "downloading" | "unavailable";
@@ -285,9 +285,11 @@ describe("dictée : parcours", () => {
     expect(r.stopped).toBe(true);
     await vi.waitFor(() => expect(shadow().querySelector(".dialog")).not.toBeNull());
     expect(pill()).toBeNull();
-    expect($<HTMLInputElement>("input[name=title]").value).toBe(
-      "Le bouton exporter ne fait rien du tout quand on clique dessus depuis la page…",
-    );
+    // Titre laissé vide et facultatif : la dictée suffit, l'agent l'écrira.
+    const title = $<HTMLInputElement>("input[name=title]");
+    expect(title.value).toBe("");
+    expect(title.placeholder).toBe("Facultatif : la dictée suffit");
+    expect(title.getAttribute("aria-required")).toBe("false");
     expect(shadow().querySelector<HTMLInputElement>('input[name="type"][value="bug"]')!.checked).toBe(true);
     expect($<HTMLTextAreaElement>("textarea[name=description]").value).toBe("");
     const transcript = $<HTMLTextAreaElement>("textarea[name=dictation]");
@@ -338,7 +340,7 @@ describe("dictée : parcours", () => {
     button("Sans capture")!.click();
     await vi.waitFor(() => expect(shadow().querySelector(".dialog")).not.toBeNull());
     expect($(".preview.empty")).not.toBeNull();
-    expect($<HTMLInputElement>("input[name=title]").value).toBe("Le menu ne se ferme pas");
+    expect($<HTMLInputElement>("input[name=title]").value).toBe("");
 
     const transcript = $<HTMLTextAreaElement>("textarea[name=dictation]");
     transcript.value = "Le menu Actions ne se ferme pas.";
@@ -347,8 +349,64 @@ describe("dictée : parcours", () => {
     await vi.waitFor(() => expect(callsTo(fetchMock, null)).toHaveLength(1));
     const report = await reportOf(callsTo(fetchMock, null)[0]![1]);
     expect(report.captures).toEqual([]);
+    expect(report.title).toBe(""); // le serveur donnera un titre neutre, l'agent le réécrira
     expect(report.dictation.transcript).toBe("Le menu Actions ne se ferme pas.");
     expect(report.dictation.segments).toBeUndefined();
+  });
+
+  it("titre facultatif tant que la dictée a du texte ; dictée vidée : le titre redevient obligatoire", async () => {
+    start();
+    await listening();
+    current().say("Le menu ne se ferme pas");
+    button("Terminer")!.click();
+    await vi.waitFor(() => expect(button("Sans capture")).not.toBeNull());
+    button("Sans capture")!.click();
+    await vi.waitFor(() => expect(shadow().querySelector(".dialog")).not.toBeNull());
+    const title = $<HTMLInputElement>("input[name=title]");
+    const transcript = $<HTMLTextAreaElement>("textarea[name=dictation]");
+
+    transcript.value = "  ";
+    transcript.dispatchEvent(new Event("input"));
+    expect(title.placeholder).toBe("Le problème ou l'idée en une phrase");
+    expect(title.getAttribute("aria-required")).toBe("true");
+    submitForm();
+    expect($(".dialog .error").textContent).toBe("Le titre est obligatoire.");
+    expect(callsTo(fetchMock, null)).toHaveLength(0);
+
+    transcript.value = "Le menu Actions ne se ferme pas.";
+    transcript.dispatchEvent(new Event("input"));
+    expect(title.placeholder).toBe("Facultatif : la dictée suffit");
+    expect(title.hasAttribute("aria-invalid")).toBe(false);
+    submitForm();
+    await vi.waitFor(() => expect(callsTo(fetchMock, null)).toHaveLength(1));
+    expect((await reportOf(callsTo(fetchMock, null)[0]![1])).title).toBe("");
+  });
+
+  it("« C'est le même » sur un retour dicté sans titre : la dictée part dans le commentaire", async () => {
+    fetchMock = routed(
+      () => Response.json({ id: "1" }, { status: 201 }),
+      (url) => {
+        const action = url.searchParams.get("action");
+        if (action === "similar") {
+          return Response.json({ matches: [{ id: "t1", title: "Menu bloqué", status: "open", createdAt: "2026-01-01T00:00:00Z" }] });
+        }
+        if (action === "comment") return Response.json({ url: "https://tickets.test/1" });
+        return Response.json({ error: "inconnu" }, { status: 404 });
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    start();
+    await listening();
+    current().say("Le menu ne se ferme pas");
+    button("Terminer")!.click();
+    await vi.waitFor(() => expect(button("Sans capture")).not.toBeNull());
+    button("Sans capture")!.click();
+    await vi.waitFor(() => expect(button("C'est le même")).not.toBeNull(), { timeout: 3000 });
+    // Sans titre, la recherche de doublons se fait sur la page et le type.
+    expect(jsonBody(callsTo(fetchMock, "similar")[0]![1]).title).toBeUndefined();
+    button("C'est le même")!.click();
+    await vi.waitFor(() => expect(callsTo(fetchMock, "comment")).toHaveLength(1));
+    expect(jsonBody(callsTo(fetchMock, "comment")[0]![1]).message).toBe("Le menu ne se ferme pas");
   });
 
   it("« Page entière » après coup : la capture rejoint le formulaire", async () => {
@@ -404,14 +462,6 @@ describe("dictée : vie privée", () => {
 });
 
 describe("dictée : utilitaires", () => {
-  it("titre : première phrase, 80 caractères au plus, coupée entre deux mots", () => {
-    expect(titleFrom("le total est faux. Et le reste aussi.")).toBe("Le total est faux");
-    expect(titleFrom("  quand je clique   sur valider rien ne se passe  ")).toBe("Quand je clique sur valider rien ne se passe");
-    const long = titleFrom("a".repeat(10) + " " + "mot ".repeat(30));
-    expect(long.length).toBeLessThanOrEqual(80);
-    expect(long.endsWith("mot…")).toBe(true);
-  });
-
   it("langue : celle du navigateur si elle précise celle du widget, sinon la variante courante", () => {
     vi.spyOn(navigator, "language", "get").mockReturnValue("fr-CA");
     expect(dictationLang("fr")).toBe("fr-CA");

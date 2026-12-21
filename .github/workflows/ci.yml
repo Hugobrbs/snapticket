@@ -89,6 +89,17 @@ jobs:
       - run: pnpm build
       - name: Navigateurs (${{ matrix.browsers }})
         run: pnpm --filter @snapticket/e2e exec playwright install --with-deps ${{ matrix.browsers }}
+      # Les serveurs de CI n'ont pas de carte son : Firefox n'y démarre aucun contexte audio, et la dictée par
+      # le hub ne reçoit rien. Une sortie PulseAudio virtuelle lui en donne une (sous Windows, ces tests sont
+      # sautés).
+      - name: Carte son virtuelle (Firefox)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends pulseaudio
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=virtuelle
+          pactl set-default-sink virtuelle
+          pactl info | grep -i "default sink"
       - name: Parcours de recette
         shell: bash
         run: pnpm --filter @snapticket/e2e exec playwright test $(printf -- '--project=%s ' ${{ matrix.browsers }})

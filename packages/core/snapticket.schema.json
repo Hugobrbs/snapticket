@@ -72,6 +72,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "engine": {
+              "enum": ["auto", "hub", "browser"],
+              "description": "Qui transcrit. auto (défaut) : le serveur de recette s'il le propose, sinon le navigateur. hub : le serveur seulement. browser : le navigateur seulement."
+            },
             "lang": { "type": "string", "description": "Langue de la reconnaissance (BCP 47), ex. \"fr-FR\"." },
             "cloud": { "type": "boolean", "description": "Permet le service en ligne du navigateur (le son part chez son éditeur). Défaut : false." },
             "maxDurationMs": { "type": "integer", "minimum": 1, "maximum": 3600000, "description": "Durée maximale d'une dictée, en millisecondes. Défaut : 300000 (5 min), une heure au plus." }

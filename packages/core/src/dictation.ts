@@ -1,3 +1,4 @@
+import type { AudioCapture, CaptureHandlers } from "./audio";
 import { styles } from "./dictation-styles";
 import { applyStyles, h, icon, ICONS } from "./dom";
 import type { Messages } from "./i18n";
@@ -7,10 +8,12 @@ import type { Locale } from "./types";
 // Dictée vocale : le testeur décrit le problème à voix haute, capture ce qu'il montre, et l'app reste utilisable
 // pendant qu'il parle (une pastille dans un coin, rien qui bloque la page). Chargée à la demande.
 //
-// Reconnaissance sur l'appareil par défaut (SpeechRecognition, processLocally) : rien ne part vers un service
-// vocal. Le service en ligne du navigateur seulement si le projet l'autorise (cloud: true). Aucun son n'est
-// enregistré ni envoyé : seul le texte reconnu entre dans le retour. Le micro est coupé à « Terminer », à
-// « Annuler », à la fermeture du widget et quand la page s'en va.
+// Transcription par le serveur de recette quand il la propose (?action=voice) : le son part par morceaux vers
+// le serveur de l'équipe, qui renvoie le texte et ne garde rien. Elle marche dans tous les navigateurs, sans
+// rien installer. Sinon, la reconnaissance du navigateur : sur l'appareil par défaut (SpeechRecognition,
+// processLocally), sans service vocal ; le service en ligne du navigateur seulement si le projet l'autorise
+// (cloud: true). Dans tous les cas, seul le texte entre dans le retour, jamais le son. Le micro est coupé à
+// « Terminer », à « Annuler », à la fermeture du widget et quand la page s'en va.
 // =============================================================================
 
 // Textes propres à la dictée : chargés avec elle, pas dans le widget de base.
@@ -37,6 +40,13 @@ const fr = {
   installFailed: "Le modèle vocal n'a pas pu être téléchargé. Vérifiez la connexion et l'espace disque, puis réessayez.",
   network: "Le service de dictée est injoignable. Vérifiez la connexion, puis réessayez.",
   failed: "La dictée s'est arrêtée de façon inattendue. Ce qui a été dicté est gardé.",
+  transcribing: "Transcription…",
+  finishing: "Transcription des derniers mots…",
+  hubNote:
+    "Le son part vers le serveur de recette de votre équipe pour être transcrit, puis il est effacé : il n'est ni gardé ni joint au ticket.",
+  lost: (count: number) => (count > 1 ? `${count} passages n'ont pas pu être transcrits.` : "Un passage n'a pas pu être transcrit."),
+  hubUnavailable: "La transcription par le serveur de recette n'est pas disponible. Écrivez votre retour, ou réessayez plus tard.",
+  noAudio: "Ce navigateur ne donne pas accès au micro sur cette page (une adresse en https est nécessaire). Écrivez votre retour.",
 };
 const en: typeof fr = {
   title: "Dictating",
@@ -60,6 +70,12 @@ const en: typeof fr = {
   installFailed: "The voice model couldn't be downloaded. Check your connection and disk space, then try again.",
   network: "The dictation service can't be reached. Check your connection, then try again.",
   failed: "Dictation stopped unexpectedly. What you dictated is kept.",
+  transcribing: "Transcribing…",
+  finishing: "Transcribing the last words…",
+  hubNote: "The audio goes to your team's feedback server to be transcribed, then it is deleted: it is neither kept nor attached to the ticket.",
+  lost: (count) => (count > 1 ? `${count} passages couldn't be transcribed.` : "One passage couldn't be transcribed."),
+  hubUnavailable: "Transcription by the feedback server isn't available. Type your report, or try again later.",
+  noAudio: "This browser doesn't give access to the microphone on this page (an https address is required). Type your report.",
 };
 const MESSAGES: Record<Locale, typeof fr> = { fr, en };
 
@@ -68,7 +84,7 @@ export type DictationMessages = typeof fr;
 export interface DictationResult {
   transcript: string;
   lang: string;
-  engine: "local" | "cloud";
+  engine: "local" | "cloud" | "hub";
   durationMs: number;
   /** capture : index de la capture prise pendant la phrase. */
   segments: Array<{ atMs: number; text: string; capture?: number }>;
@@ -82,7 +98,16 @@ export interface DictationHost {
   position: string;
   lang: string;
   cloud: boolean;
+  /** Qui transcrit : voir DictationOptions.engine. */
+  engine: "auto" | "hub" | "browser";
   maxDurationMs?: number;
+  /** Le serveur transcrit-il ? null : non (ou injoignable). */
+  voice(): Promise<{ maxChunkMs: number } | null>;
+  /**
+   * Un morceau WAV transcrit par le serveur. Ne rejette pas : retry pour une panne passagère (serveur occupé,
+   * réseau), lost pour un refus qui ne passera pas mieux la fois suivante.
+   */
+  transcribe(wav: Uint8Array, signal: AbortSignal): Promise<{ text: string } | { error: "retry" | "lost" }>;
   /** Captures déjà prises. */
   captures(): number;
   canCapture(): boolean;
@@ -147,10 +172,23 @@ export const DEFAULT_MAX_DURATION_MS = 5 * 60_000;
 const STOP_GRACE_MS = 1500;
 /** Redémarrages automatiques tolérés sur cette fenêtre : au-delà, la reconnaissance est en échec. */
 const RESTARTS = { max: 5, windowMs: 10_000 };
+/** Morceaux envoyés en même temps : deux suffisent à suivre la parole sans charger le serveur. */
+const MAX_SENDS = 2;
+/** Nouvelles tentatives après un refus passager (503, réseau), espacées de 1, 2 puis 4 s. */
+const RETRIES = 3;
+const BACKOFF_MS = 1000;
+/** « Terminer » : attente maximale des derniers textes, après quoi on conclut avec ce qu'on a. */
+const FINISH_WAIT_MS = 30_000;
 
 type Engine = DictationResult["engine"];
 /** Suite au clic sur « Dicter » : démarrer, proposer le modèle vocal, ou expliquer ce qui manque. */
 export type EnginePlan = { start: Engine } | { install: true; quality?: Quality } | { error: string };
+
+/** Le navigateur peut-il capter le micro pour le serveur ? (non : page en http, navigateur très ancien) */
+export function canRecord(): boolean {
+  const scope = window as unknown as { AudioContext?: unknown; webkitAudioContext?: unknown };
+  return typeof navigator.mediaDevices?.getUserMedia === "function" && !!(scope.AudioContext ?? scope.webkitAudioContext);
+}
 
 function classes(): { local?: RecognitionClass; any?: RecognitionClass } {
   const scope = window as unknown as { SpeechRecognition?: RecognitionClass; webkitSpeechRecognition?: RecognitionClass };
@@ -186,6 +224,20 @@ export async function planEngine(lang: string, cloud: boolean, m: DictationMessa
   }
   // Pas de reconnaissance sur l'appareil vérifiable (Safari, Chrome ancien) : en ligne, si le projet l'accepte.
   return cloud ? { start: "cloud" } : { error: m.unsupported };
+}
+
+/**
+ * Un morceau de parole transcrit par le serveur. Le son reste en mémoire le temps de l'envoi, puis il est
+ * oublié : rien dans IndexedDB ni dans la file hors ligne.
+ */
+interface Piece {
+  /** Début du morceau, en ms depuis le début de la dictée. */
+  atMs: number;
+  /** open : la voix continue ; queued : prêt à partir ; sending ; done : texte reçu ; lost : abandonné. */
+  state: "open" | "queued" | "sending" | "done" | "lost";
+  text: string;
+  capture?: number;
+  wav?: Uint8Array;
 }
 
 const clock = (ms: number) => {
@@ -231,6 +283,19 @@ export function dictate(host: DictationHost): DictationSession {
   /** Capture prise pendant la phrase en cours : elle lui sera rattachée. */
   let pending: number | null = null;
   let busy = false;
+  let concluded = false;
+
+  // Transcription par le serveur : morceaux de parole, dans l'ordre, du micro jusqu'au texte.
+  let pieces: Piece[] = [];
+  let capture: AudioCapture | null = null;
+  let sends = new AbortController();
+  let sendCount = 0;
+  let lost = 0;
+  /** Niveau du micro (0 à 1) : cible et valeur affichée, lissée d'une image à l'autre. */
+  let level = 0;
+  let shownLevel = 0;
+  let frame = 0;
+  const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   // Éléments de l'état « écoute ».
   const text = h("p", { class: "dict-text" });
@@ -243,7 +308,18 @@ export function dictate(host: DictationHost): DictationSession {
   );
 
   const elapsed = () => (startedAt ? (endedAt ?? performance.now()) - startedAt : 0);
-  const transcript = () => segments.map((segment) => segment.text).filter(Boolean).join(" ");
+  /** Morceaux transcrits, et captures rattachées à un morceau sans texte (perdu, ou silence pour Whisper). */
+  const hubSegments = (): DictationResult["segments"] =>
+    pieces.flatMap((piece) => {
+      const said = piece.state === "done" ? piece.text : "";
+      if (!said && piece.capture === undefined) return [];
+      return [{ atMs: piece.atMs, text: said, ...(piece.capture !== undefined && { capture: piece.capture }) }];
+    });
+  const spoken = () => (engine === "hub" ? hubSegments() : segments);
+  const transcript = () => spoken().map((segment) => segment.text).filter(Boolean).join(" ");
+  /** Morceaux pas encore revenus du serveur. */
+  const waiting = () => pieces.some((piece) => piece.state === "queued" || piece.state === "sending");
+  const lostNote = h("p", { class: "dict-note dict-lost", role: "status", hidden: true });
 
   /**
    * Remplace le contenu de la pastille. Le focus suit s'il y était, s'il s'est perdu (le bouton « Dicter » a
@@ -267,9 +343,13 @@ export function dictate(host: DictationHost): DictationSession {
 
   const paintText = () => {
     const said = transcript();
-    text.replaceChildren(said, interim && h("span", { class: "interim" }, `${said ? " " : ""}${interim}`));
-    if (!said && !interim) text.append(h("span", { class: "dict-placeholder" }, m.listening));
+    // Hub : le texte arrive par morceaux ; « Transcription… » tant qu'un morceau est en route.
+    const next = engine === "hub" ? (waiting() ? m.transcribing : "") : interim;
+    text.replaceChildren(said, next && h("span", { class: "interim" }, `${said ? " " : ""}${next}`));
+    if (!said && !next) text.append(h("span", { class: "dict-placeholder" }, m.listening));
     text.scrollTop = text.scrollHeight;
+    lostNote.hidden = !lost;
+    lostNote.textContent = lost ? m.lost(lost) : "";
   };
   const paintButtons = () => {
     captureButton.disabled = busy || !host.canCapture();
@@ -331,7 +411,9 @@ export function dictate(host: DictationHost): DictationSession {
         time,
       ),
       text,
+      engine === "hub" && lostNote,
       engine === "cloud" && h("p", { class: "dict-note" }, m.cloudNote),
+      engine === "hub" && h("p", { class: "dict-note" }, m.hubNote),
       actions(captureButton, cancelButton(), button(t.done, finish, true)),
     );
     panel.classList.add("listening");
@@ -339,9 +421,22 @@ export function dictate(host: DictationHost): DictationSession {
     paintButtons();
   };
 
+  /** Hub, après « Terminer » : le micro est coupé, les derniers morceaux reviennent du serveur. */
+  const showFinishing = () => {
+    show(
+      false,
+      h("p", { class: "dict-head", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("strong", {}, m.finishing)),
+      text,
+      lostNote,
+      actions(cancelButton()),
+    );
+    paintText();
+  };
+
   /**
    * Voix détectée : le micro et l'onde s'animent plus fort. Sans nouveau résultat ni fin de parole signalée,
-   * l'animation retombe d'elle-même. Purement visuel : aucun son n'est analysé par le widget.
+   * l'animation retombe d'elle-même. Reconnaissance du navigateur : le widget n'entend rien, il suit les
+   * événements de la reconnaissance. Transcription par le serveur : la détection de la voix du module audio.
    */
   const hear = (ms = 1200) => {
     panel.classList.add("speaking");
@@ -355,11 +450,11 @@ export function dictate(host: DictationHost): DictationSession {
 
   /** Échec : le message dit quoi faire. Ce qui a déjà été dicté peut encore partir dans le formulaire. */
   const showError = (message: string) => {
-    const said = transcript();
+    const said = !!transcript() || waiting();
     show(
       true,
       h("p", { class: "dict-message dict-error", role: "alert" }, message),
-      actions(button(t.close, cancel, !said), !!said && button(t.done, () => conclude(), true)),
+      actions(button(t.close, cancel, !said), said && button(t.done, () => (engine === "hub" ? wrapUp() : conclude()), true)),
     );
   };
 
@@ -467,13 +562,158 @@ export function dictate(host: DictationHost): DictationSession {
     engine = chosen;
     listening = true;
     startedAt = performance.now();
+    panel.classList.toggle("hub", engine === "hub");
     showListening();
     ticker = setInterval(() => {
       time.textContent = clock(elapsed());
       if (elapsed() >= maxMs) finish(); // durée maximale : la dictée se conclut d'elle-même
     }, 500);
-    begin();
+    if (engine !== "hub") begin();
   };
+
+  // ---------------------------------------------------------------------------
+  // Transcription par le serveur
+  // ---------------------------------------------------------------------------
+
+  /** Niveau du micro → --st-level sur la pastille, lissé à chaque image : le micro et l'onde suivent la voix. */
+  const paintLevel = () => {
+    frame = 0;
+    shownLevel += (level - shownLevel) * 0.35;
+    if (Math.abs(level - shownLevel) < 0.005) shownLevel = level;
+    panel.style.setProperty("--st-level", shownLevel.toFixed(3));
+    if (shownLevel !== level) frame = requestAnimationFrame(paintLevel);
+  };
+
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        sends.signal.removeEventListener("abort", done);
+        resolve();
+      }
+      sends.signal.addEventListener("abort", done);
+    });
+
+  /** Un morceau vers le serveur : réessayé sur un refus passager, puis abandonné (signalé discrètement). */
+  const send = async (piece: Piece) => {
+    const signal = sends.signal;
+    for (let attempt = 0; ; attempt++) {
+      const result = await host.transcribe(piece.wav!, signal).catch(() => ({ error: "retry" as const }));
+      if (signal.aborted) return;
+      if ("text" in result) {
+        piece.text = result.text.replace(/\s+/g, " ").trim();
+        piece.state = "done";
+        break;
+      }
+      if (result.error === "lost" || attempt >= RETRIES) {
+        piece.state = "lost";
+        lost++;
+        break;
+      }
+      await pause(BACKOFF_MS * 2 ** attempt);
+      if (signal.aborted) return;
+    }
+    piece.wav = undefined; // le son n'est plus utile : oublié
+  };
+
+  /** Envoie les morceaux prêts, dans l'ordre, deux au plus à la fois. */
+  const pump = () => {
+    while (sendCount < MAX_SENDS) {
+      const piece = pieces.find((p) => p.state === "queued");
+      if (!piece) return;
+      piece.state = "sending";
+      sendCount++;
+      void send(piece).finally(() => {
+        sendCount--;
+        if (closed || concluded) return;
+        paintText();
+        if (finishing && !waiting()) conclude();
+        else pump();
+      });
+    }
+  };
+
+  /** Morceau ouvert : le dernier, ou juste avant un repère de capture posé pendant qu'il parlait. */
+  const openPiece = () => {
+    for (let i = pieces.length - 1; i >= 0; i--) if (pieces[i]!.state === "open") return pieces[i];
+    return undefined;
+  };
+
+  const handlers: CaptureHandlers = {
+    level(value) {
+      if (reducedMotion) return;
+      level = value;
+      if (!frame) frame = requestAnimationFrame(paintLevel);
+    },
+    speaking(on) {
+      if (on) panel.classList.add("speaking");
+      else quiet();
+    },
+    open(startMs) {
+      pieces.push({ atMs: startMs, state: "open", text: "" });
+    },
+    chunk({ wav, startMs }) {
+      const piece = openPiece() ?? pieces[pieces.push({ atMs: startMs, state: "open", text: "" }) - 1]!;
+      piece.wav = wav;
+      piece.state = "queued";
+      pump();
+      paintText();
+    },
+    drop() {
+      // Trop peu de voix (un clic, une toux) : rien à envoyer. Une capture prise entre-temps reste.
+      const piece = openPiece();
+      if (!piece) return;
+      if (piece.capture !== undefined) piece.state = "done";
+      else pieces.splice(pieces.indexOf(piece), 1);
+    },
+    ended() {
+      // Micro débranché ou coupé par le système : ce qui a été dit part quand même.
+      if (!listening) return;
+      capture?.flush();
+      fail(m.noMic);
+    },
+  };
+
+  async function startHub(voice: { maxChunkMs: number }) {
+    engine = "hub";
+    let started: AudioCapture;
+    try {
+      const { startCapture } = await import("./audio");
+      if (closed) return;
+      sends = new AbortController();
+      started = await startCapture(handlers, { maxChunkMs: voice.maxChunkMs });
+    } catch (error) {
+      if (closed) return;
+      const name = (error as { name?: unknown } | null)?.name;
+      if (name === "NotAllowedError" || name === "SecurityError") fail(m.denied);
+      else if (name === "NotFoundError" || name === "OverconstrainedError" || name === "NotReadableError") fail(m.noMic);
+      // Autre panne (contexte audio refusé, module introuvable) : la reconnaissance du navigateur, si permise.
+      else if (host.engine === "auto") void planEngine(lang, host.cloud, m).then(follow);
+      else fail(m.failed);
+      return;
+    }
+    if (closed) {
+      started.stop();
+      return;
+    }
+    capture = started;
+    startListening("hub");
+  }
+
+  /** Hub, « Terminer » : le morceau en cours part, le micro se coupe, on attend les derniers textes (30 s au plus). */
+  function wrapUp() {
+    if (closed || concluded) return;
+    finishing = true;
+    capture?.flush();
+    release();
+    if (!waiting()) {
+      conclude();
+      return;
+    }
+    showFinishing();
+    grace = setTimeout(conclude, FINISH_WAIT_MS);
+  }
 
   async function install() {
     showDownloading();
@@ -490,14 +730,21 @@ export function dictate(host: DictationHost): DictationSession {
     else fail(m.installFailed);
   }
 
-  /** Micro coupé, minuteurs arrêtés. */
-  const release = () => {
+  /** Micro coupé, minuteurs arrêtés. Les morceaux déjà partis continuent leur route (voir close). */
+  function release() {
     listening = false;
     if (startedAt && endedAt === null) endedAt = performance.now();
     clearInterval(ticker);
     clearInterval(downloadTicker);
     clearTimeout(grace);
     quiet();
+    const c = capture;
+    capture = null;
+    c?.stop();
+    cancelAnimationFrame(frame);
+    frame = 0;
+    level = shownLevel = 0;
+    panel.style.removeProperty("--st-level");
     const r = recognition;
     recognition = null;
     if (r) {
@@ -508,7 +755,7 @@ export function dictate(host: DictationHost): DictationSession {
         // Déjà arrêtée.
       }
     }
-  };
+  }
 
   function fail(message: string) {
     if (closed) return;
@@ -528,6 +775,10 @@ export function dictate(host: DictationHost): DictationSession {
     finishing = true;
     listening = false;
     clearInterval(ticker);
+    if (engine === "hub") {
+      wrapUp();
+      return;
+    }
     const r = recognition;
     if (!r) {
       conclude();
@@ -542,12 +793,21 @@ export function dictate(host: DictationHost): DictationSession {
   }
 
   function conclude() {
-    if (closed) return;
+    if (closed || concluded) return;
+    concluded = true;
     commit(interim);
     interim = "";
     if (pending !== null) segments.push({ atMs: elapsed(), text: "", capture: pending });
     pending = null;
-    const result: DictationResult = { transcript: transcript(), lang, engine, durationMs: Math.min(elapsed(), maxMs), segments: segments.slice() };
+    // Hub : un morceau encore en route après l'attente est perdu ; ses envois s'arrêtent.
+    sends.abort();
+    const result: DictationResult = {
+      transcript: transcript(),
+      lang,
+      engine,
+      durationMs: Math.min(elapsed(), maxMs),
+      segments: spoken().slice(),
+    };
     release();
     if (host.captures() > 0) {
       close();
@@ -563,28 +823,55 @@ export function dictate(host: DictationHost): DictationSession {
   function close() {
     if (closed) return;
     release();
+    sends.abort();
+    pieces = [];
     closed = true;
     window.removeEventListener("pagehide", cancel);
     panel.remove();
   }
 
-  // La page s'en va : micro coupé tout de suite, dictée abandonnée.
-  window.addEventListener("pagehide", cancel);
-  showWaiting(m.preparing);
-  void planEngine(lang, host.cloud, m).then((plan) => {
+  /** Suite du plan : écoute, modèle vocal à proposer, ou message. */
+  function follow(plan: EnginePlan) {
     if (closed) return;
     if ("start" in plan) startListening(plan.start);
     else if ("install" in plan) {
       quality = plan.quality;
       showInstall();
+    } else showError(plan.error);
+  }
+
+  /**
+   * Moteur : le serveur s'il transcrit (auto, hub), sinon le navigateur (auto, browser). Le conseil « prenez
+   * Chrome » ne vient que si aucun des deux n'est possible.
+   */
+  async function choose() {
+    if (host.engine !== "browser") {
+      if (canRecord()) {
+        const voice = await host.voice().catch(() => null);
+        if (closed) return;
+        if (voice) return void startHub(voice);
+        if (host.engine === "hub") return showError(m.hubUnavailable);
+      } else if (host.engine === "hub") return showError(m.noAudio);
     }
-    else showError(plan.error);
-  });
+    follow(await planEngine(lang, host.cloud, m));
+  }
+
+  // La page s'en va : micro coupé tout de suite, dictée abandonnée.
+  window.addEventListener("pagehide", cancel);
+  showWaiting(m.preparing);
+  void choose();
 
   return {
     captured(index) {
       if (closed) return;
-      if (interim) {
+      if (engine === "hub") {
+        // Pendant un morceau (ouvert ou en route) : il recevra la capture. Entre deux : le dernier, s'il a
+        // du texte et pas déjà la sienne. Sinon, un repère à part.
+        const last = pieces[pieces.length - 1];
+        const live = last && last.state !== "done" && last.state !== "lost";
+        if (last && last.capture === undefined && (live || (last.state === "done" && last.text))) last.capture = index;
+        else pieces.push({ atMs: elapsed(), state: "done", text: "", capture: index });
+      } else if (interim) {
         // Pendant une phrase : elle recevra la capture. Une capture déjà en attente garde sa place.
         if (pending !== null) segments.push({ atMs: elapsed(), text: "", capture: pending });
         pending = index;

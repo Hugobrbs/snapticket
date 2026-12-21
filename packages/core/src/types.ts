@@ -68,13 +68,13 @@ export interface CaptureEntry {
   hasImage: boolean;
 }
 
-/** Dictée vocale : seulement le texte reconnu dans le navigateur, jamais le son. */
+/** Dictée vocale : seulement le texte reconnu, jamais le son. */
 export interface Dictation {
   transcript: string;
   /** Langue de la reconnaissance (BCP 47). */
   lang: string;
-  /** local : sur l'appareil ; cloud : service en ligne du navigateur. */
-  engine: "local" | "cloud";
+  /** local : sur l'appareil ; cloud : service en ligne du navigateur ; hub : transcrite par le serveur de recette. */
+  engine: "local" | "cloud" | "hub";
   durationMs: number;
   /** Phrases dans l'ordre de la parole ; capture : index dans captures de la capture prise pendant la phrase. */
   segments?: Array<{ atMs: number; text: string; capture?: number }>;
@@ -191,6 +191,11 @@ export type OpenMode = "select" | "page" | "mine" | "delayed" | "dictate";
 
 /** Dictée vocale. La reconnaissance se fait sur l'appareil ; rien n'est envoyé à un service vocal sans cloud: true. */
 export interface DictationOptions {
+  /**
+   * Qui transcrit. auto (défaut) : le serveur de recette s'il le propose (?action=voice), sinon le navigateur.
+   * hub : le serveur seulement (jamais de service vocal du navigateur). browser : le navigateur seulement.
+   */
+  engine?: "auto" | "hub" | "browser";
   /**
    * Sans reconnaissance sur l'appareil, utilise le service en ligne du navigateur (le son part chez son éditeur).
    * Défaut : false.
