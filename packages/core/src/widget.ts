@@ -2077,7 +2077,7 @@ export class Widget {
 
   private accent(): string {
     const value = getComputedStyle(this.host).getPropertyValue("--st-accent").trim();
-    return value || this.options.accentColor || "#4f46e5";
+    return value || this.options.accentColor || "#339be3";
   }
 }
 

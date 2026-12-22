@@ -100,16 +100,18 @@ cssVars: {
 }
 ```
 
-Autres variables : `--st-bg`, `--st-fg`, `--st-muted`, `--st-border`, `--st-danger`, `--st-success`, `--st-shadow`.
+Autres variables : `--st-bg`, `--st-weak` (fonds gris), `--st-fg`, `--st-muted`, `--st-border`, `--st-danger`, `--st-success`, `--st-warning`, `--st-feature` (violet : amélioration, à retester), `--st-shadow`.
 
-`--st-accent-text` est l'accent utilisé comme texte ou contour : liens, choix sélectionné, focus. Il vaut l'accent en thème clair, et un accent éclairci en thème sombre. Fixez-le si votre accent est trop clair pour un fond blanc (un jaune, par exemple).
+Sans réglage, le widget est en bleu `#339be3` sur des gris neutres. Il utilise la police Inter si la page l'a déjà, sinon celle du système : il ne télécharge aucune police.
+
+`--st-accent-text` est l'accent utilisé comme texte ou contour : liens, choix sélectionné, focus. Il reprend l'accent, assombri en thème clair si l'accent est trop clair pour un fond blanc, et éclairci en thème sombre. Fixez-le pour choisir vous-même la teinte. Le texte posé sur l'accent est blanc : avec un accent très clair (un jaune, par exemple), fixez aussi `--st-on-accent` à une couleur foncée.
 
 Animations : le widget anime discrètement ses états à partir de la couleur principale.
 - **Dictée** : micro animé, onde qui suit la voix (son niveau réel quand le hub transcrit), liseré dégradé.
 - **Sélection, capture et envoi** : contour, ligne et bouton dégradés.
 - **Confirmation** : la confirmation s'affiche avec une onde.
 
-Les dégradés mêlent l'accent `--st-ai-a` (l'accent par défaut) à deux teintes voisines, `--st-ai-b` (rose) et `--st-ai-c` (cyan). Remplacez ces trois variables pour d'autres couleurs. Donnez-leur la valeur de l'accent pour un rendu sans dégradé. Si le système demande moins d'animations (`prefers-reduced-motion`), tout reste immobile.
+Les dégradés mêlent l'accent `--st-ai-a` (l'accent par défaut) à deux teintes voisines, `--st-ai-b` (bleu vif) et `--st-ai-c` (bleu ciel). Remplacez ces trois variables pour d'autres couleurs. Donnez-leur la valeur de l'accent pour un rendu sans dégradé. Si le système demande moins d'animations (`prefers-reduced-motion`), tout reste immobile.
 
 ## Frameworks
 

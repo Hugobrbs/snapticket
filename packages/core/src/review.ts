@@ -406,7 +406,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       return;
     }
     const failed = verdicts().filter((value) => value === false).length;
-    const validate = h("button", { class: failed ? "btn" : "btn validate", type: "button" }, icon(ICONS.check), r.validate);
+    const validate = h("button", { class: failed ? "btn" : "btn primary", type: "button" }, icon(ICONS.check), r.validate);
     validate.dataset.act = "validate";
     // Un critère non conforme et « Valider » : sans doute un oubli, on demande une seconde fois.
     if (failed && confirming) validate.replaceChildren(icon(ICONS.check), r.validateAnyway);

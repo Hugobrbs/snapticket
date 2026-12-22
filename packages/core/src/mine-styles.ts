@@ -13,7 +13,8 @@ export const styles = /* css */ `
   box-shadow: 0 0 0 1px var(--st-border) inset;
   animation: st-rise 0.35s var(--st-ease) both;
 }
-.ticket.waiting { background: var(--st-weak); box-shadow: 3px 0 0 var(--st-accent-text) inset, 0 0 0 1px var(--st-border) inset; }
+.ticket.waiting { position: relative; background: var(--st-weak); }
+.ticket.waiting::before { content: ""; position: absolute; top: 14px; bottom: 14px; left: 0; width: 4px; border-radius: 0 4px 4px 0; background: var(--st-accent); }
 .ticket-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ticket-date { color: var(--st-muted); font-size: 12px; }
 .ticket-head .ticket-link { margin-left: auto; }

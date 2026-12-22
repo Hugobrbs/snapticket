@@ -156,20 +156,20 @@ Voici **toutes les options**. Seul `project` est obligatoire : le reste a une va
 
   // Charte de l'app
   "theme": "light",                // light, dark, ou auto pour suivre le système
-  "accentColor": "#4f46e5",
+  "accentColor": "#339be3",
   "cssVars": {
     "--st-font": "var(--font-sans)",  // les variables CSS de l'app sont permises
-    "--st-accent-hover": "#4338ca",
+    "--st-accent-hover": "#2f90d3",
     "--st-radius": "20px",            // fenêtre
     "--st-control-radius": "10px",    // champs et boutons
     "--st-bg": "#ffffff",             // une couleur fixée ici vaut aussi en thème sombre
     "--st-fg": "#171717",
     "--st-muted": "#5c5c5c",
     "--st-border": "#ebebeb",
-    "--st-danger": "#ef4444",
+    "--st-danger": "#fb3748",
     "--st-success": "#1fc16b",
-    "--st-ai-b": "#ec4899",           // teintes des dégradés animés
-    "--st-ai-c": "#22d3ee"
+    "--st-ai-b": "#3d84f1",           // teintes des dégradés animés
+    "--st-ai-c": "#3eb0f2"
   },
 
   // Formulaire

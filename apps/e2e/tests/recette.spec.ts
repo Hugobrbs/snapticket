@@ -61,6 +61,8 @@ test("une annotation se déplace, se réoriente et s'efface avant l'envoi", asyn
   await pick(page, page.getByTestId("leave-table"));
   await feedback(page).getByRole("button", { name: "Annoter" }).click();
   const canvas = page.locator("canvas");
+  // L'image s'ouvre avec un léger zoom : la mesurer avant la fin décalerait tous les gestes.
+  await page.locator(".annot-frame").evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
   const box = (await canvas.boundingBox())!;
   const drag = async (from: [number, number], to: [number, number]) => {
     await page.mouse.move(box.x + from[0], box.y + from[1]);

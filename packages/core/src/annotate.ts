@@ -778,7 +778,7 @@ export function annotate({ root, screenshot, t, nonce, shapes: initial = [] }: A
   };
 
   const accentColor = () => {
-    if (!accent) accent = getComputedStyle(container).getPropertyValue("--st-accent").trim() || "#4f46e5";
+    if (!accent) accent = getComputedStyle(container).getPropertyValue("--st-accent").trim() || "#339be3";
     return accent;
   };
 

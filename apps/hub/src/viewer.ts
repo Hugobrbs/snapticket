@@ -10,7 +10,7 @@ function page(title: string, body: string): Response {
 <title>${escape(title)}</title>
 <style>
   body{font:15px/1.5 system-ui,sans-serif;max-width:960px;margin:40px auto;padding:0 16px;color:#0f172a}
-  a{color:#4f46e5} li{margin:6px 0} pre{white-space:pre-wrap;background:#f6f7f9;padding:16px;border-radius:8px}
+  a{color:#2b6ea1} li{margin:6px 0} pre{white-space:pre-wrap;background:#f6f7f9;padding:16px;border-radius:8px}
   img{max-width:100%;border:1px solid #e2e8f0;border-radius:8px} .muted{color:#64748b}
 </style>${body}</html>`,
     {

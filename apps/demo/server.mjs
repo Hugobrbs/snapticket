@@ -29,7 +29,7 @@ const escape = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const html = (body) =>
   new Response(
     `<!doctype html><meta charset="utf-8"><title>Tickets démo</title>
-     <style>body{font:15px system-ui;max-width:900px;margin:40px auto;padding:0 16px}pre{white-space:pre-wrap;background:#f6f7f9;padding:16px;border-radius:8px}img{max-width:100%;border:1px solid #ddd;border-radius:8px}a{color:#4f46e5}</style>${body}`,
+     <style>body{font:15px system-ui;max-width:900px;margin:40px auto;padding:0 16px}pre{white-space:pre-wrap;background:#f6f7f9;padding:16px;border-radius:8px}img{max-width:100%;border:1px solid #ddd;border-radius:8px}a{color:#2b6ea1}</style>${body}`,
     { headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 
