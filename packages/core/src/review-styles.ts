@@ -229,8 +229,8 @@ export const styles = /* css */ `
 /* Message envoyé : il monte de la zone de saisie jusqu'au fil, puis un éclat passe dessus. */
 @keyframes st-sent { from { opacity: 0; transform: translateY(72px) scale(0.86); } }
 .bubble.from-tester.new { position: relative; overflow: hidden; }
-.bubble.from-tester.new::after { content: ""; position: absolute; inset: 0; background: linear-gradient(105deg, transparent 35%, color-mix(in srgb, var(--st-accent) 28%, transparent) 50%, transparent 65%); transform: translateX(-100%); animation: st-sheen 0.9s ease 0.45s both; pointer-events: none; }
-@keyframes st-sheen { to { transform: translateX(100%); } }
+.bubble.from-tester.new::after { content: ""; position: absolute; inset: 0; background: linear-gradient(105deg, transparent 35%, color-mix(in srgb, var(--st-accent) 28%, transparent) 50%, transparent 65%); transform: translateX(-100%); animation: st-glint 0.9s ease 0.45s both; pointer-events: none; }
+@keyframes st-glint { to { transform: translateX(100%); } }
 .bubble.new + .waiting, .waiting.new { animation: st-rise 0.45s var(--st-ease) 0.35s both; }
 .bubble.from-tester { justify-self: end; border-bottom-right-radius: 5px; background: var(--st-accent-soft); }
 .bubble.from-agent, .bubble.from-team { justify-self: start; border-bottom-left-radius: 5px; }
