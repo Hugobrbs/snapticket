@@ -27,6 +27,7 @@ export {
 } from "./schema";
 export { imagesOf } from "./types";
 export { cloudflareAccess, type CloudflareAccessOptions } from "./auth/cloudflare-access";
+export { jwtIdentity, MIN_JWT_SECRET_BYTES, type JwtIdentityOptions } from "./auth/jwt";
 export {
   multica,
   resolveRoute,

@@ -250,7 +250,7 @@ Deux verrous indépendants :
 
 ### L'agent
 
-Le hub est joignable depuis le navigateur. Pour qu'un inconnu ne puisse pas donner de consignes à un agent, **l'agent n'est assigné que si l'auteur est vérifié**. On vérifie l'auteur avec `cloudflareAccess` dans la config du hub, ou avec `identify` dans une route serveur. Les autres retours arrivent non assignés, pour un tri humain.
+Le hub est joignable depuis le navigateur. Pour qu'un inconnu ne puisse pas donner de consignes à un agent, **l'agent n'est assigné que si l'auteur est vérifié**. On vérifie l'auteur avec `jwt` ou `cloudflareAccess` dans la config du hub ([ci-dessous](#vérifier-les-auteurs)), ou avec `identify` dans une route serveur. Les autres retours arrivent non assignés, pour un tri humain.
 
 Par défaut :
 - un bug part en `todo` et lance l'agent ;
@@ -267,12 +267,57 @@ En revanche, **ce que l'app choisit, un visiteur peut le changer** avant l'envoi
 
 Avant d'exposer un hub :
 
+- **Vérifiez les auteurs** : `"requireIdentity": true`, avec `jwt` ou `cloudflareAccess`. Sans preuve d'identité, plus rien ne passe : ni retour, ni titres de tickets, ni commentaire, ni dictée. Sinon, gardez le hub sur un réseau privé ou un VPN.
 - **Limitez les projets** : `"appTarget": { "projectIds": ["…"] }`. Avec `true`, une app peut viser tout projet accessible au jeton.
-- **Vérifiez les auteurs** : `cloudflareAccess` avec `"requireIdentity": true`. Sinon, gardez le hub sur un réseau privé ou un VPN.
 - **Gardez la limite de débit** (`rateLimit`), active par défaut.
 - **Donnez au jeton le minimum de droits** : un compte dédié, membre des seuls projets concernés.
 
-Le hub avertit au démarrage quand `appTarget` est ouvert sans auteur vérifié. Le reste est dans [SECURITY.md](SECURITY.md).
+Le hub **refuse de démarrer** avec `"appTarget": true` si n'importe qui peut le joindre sans prouver son identité, et avertit des autres réglages risqués. Le reste est dans [SECURITY.md](SECURITY.md).
+
+### Vérifier les auteurs
+
+Le hub ne connaît pas les comptes de votre app. Il lui faut donc une preuve, par ordre de simplicité :
+
+- **Cloudflare Access devant le hub** : `cloudflareAccess`, rien à coder.
+- **Un SSO (OIDC) dans l'app** : `"jwt": { "jwksUrl", "issuer", "audience" }`, et le widget envoie le jeton du SSO. Ce jeton doit porter `email` ou `name`.
+- **Une session classique** (cookie) : le back de l'app signe un jeton de quelques minutes pour l'utilisateur connecté, avec un secret partagé avec le hub.
+
+Pour ce dernier cas, dans le hub, avec la variable `SNAPTICKET_JWT_SECRET` (`openssl rand -hex 32`) :
+
+```json
+"jwt": { "audience": "snapticket" },
+"requireIdentity": true
+```
+
+Dans le back de l'app, une route réservée aux utilisateurs connectés (ici Node et `jose` ; toute bibliothèque JWT convient, en HS256 avec les octets UTF-8 du secret) :
+
+```ts
+const secret = new TextEncoder().encode(process.env.SNAPTICKET_JWT_SECRET);
+
+app.get("/api/snapticket-token", requireLogin, async (req, res) => {
+  const token = await new SignJWT({ email: req.user.email, name: req.user.name })
+    .setProtectedHeader({ alg: "HS256" })
+    .setAudience("snapticket")
+    .setExpirationTime("5m")
+    .sign(secret);
+  res.json({ token });
+});
+```
+
+Dans le front, le widget demande un jeton frais à chaque appel :
+
+```ts
+init({
+  endpoint: "https://snapticket.example.com/v1/reports",
+  project: "mon-app",
+  headers: async () => {
+    const { token } = await (await fetch("/api/snapticket-token")).json();
+    return { Authorization: `Bearer ${token}` };
+  },
+});
+```
+
+Le secret ne va jamais dans le front : il permettrait à n'importe qui de signer des jetons.
 
 ## 5. Configuration complète du hub
 
@@ -349,7 +394,7 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
       "origins": ["https://*.example.com", "http://localhost:5173"],
       // L'app choisit sa cible (projet, colonnes, labels…), fusionnée sur "target" ci-dessous. true, ou
       // { "projectIds": […] } pour limiter les projets qu'elle peut viser. Défaut : false (retour refusé).
-      // À réserver à un hub aux auteurs vérifiés (cloudflareAccess, requireIdentity).
+      // true sans requireIdentity : le hub refuse de démarrer s'il est joignable du réseau.
       "appTarget": { "projectIds": ["2b7c4c1e-8d3f-4a6b-9f10-5e2d7a1c9b40"] },
       "target": { "routing": { "bug": { "labels": ["bug", "recette"] } } }, // défauts de toutes les apps
       // Jamais choisie par l'app : la consigne de confiance reste ici, pour toutes les apps.
@@ -359,7 +404,15 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
 
   // Auteur vérifié par Cloudflare Access. Sans auteur vérifié, l'agent n'est jamais assigné.
   "cloudflareAccess": { "teamDomain": "mon-equipe.cloudflareaccess.com", "audience": "AUD-de-l-application" },
-  "requireIdentity": false, // true : refuse tout retour sans auteur vérifié
+  // Ou par un jeton signé, que le widget envoie dans Authorization (option headers). Avec jwksUrl et issuer :
+  // jeton d'un SSO (OIDC). Sans eux : jeton signé par le back de l'app avec SNAPTICKET_JWT_SECRET.
+  "jwt": {
+    "audience": "snapticket",
+    "issuer": "https://sso.example.com",
+    "jwksUrl": "https://sso.example.com/.well-known/jwks.json",
+  },
+  // true : refuse toute requête sans auteur vérifié. Conseillé dès que le hub est joignable d'Internet. Défaut : false
+  "requireIdentity": true,
 
   // Retours par IP et par projet. false : pas de limite. Défaut : 30 par 10 min.
   "rateLimit": { "max": 30, "windowMs": 600000 },
