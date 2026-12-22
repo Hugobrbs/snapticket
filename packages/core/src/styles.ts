@@ -841,12 +841,39 @@ textarea.input { border-radius: calc(var(--st-control-radius) + 2px); min-height
 }
 @media (min-width: 860px) {
   /* Hauteur fixe : ni le type choisi ni un ticket proche trouvé après coup ne font bouger la fenêtre. */
-  .dialog.report.split { width: min(1040px, 100%); height: min(780px, calc(100dvh - 32px)); }
-  .split .columns { grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); overflow: hidden; }
-  .split .columns > * { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
-  .split .captures { padding: 20px; border-bottom: 0; border-right: 1px solid var(--st-border); }
-  .split .preview img { max-height: min(460px, 52dvh); }
-  .split .preview-note { display: grid; place-content: center; min-height: 220px; }
+  .dialog.report { width: min(1040px, 100%); height: min(780px, calc(100dvh - 32px)); }
+  .report .columns { grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); overflow: hidden; }
+  .report .columns > * { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+  .report .captures { padding: 20px; border-bottom: 0; border-right: 1px solid var(--st-border); }
+  .report .preview img { max-height: min(460px, 52dvh); }
+  .report .preview-note { display: grid; place-content: center; min-height: 220px; }
+  /* Aucune capture : toute la colonne invite à en ajouter une. */
+  .report .captures.none { grid-template-rows: minmax(0, 1fr) auto; align-content: stretch; gap: 14px; text-align: center; }
+  .none .captures-foot { flex-flow: column; }
+  .none .preview.empty { order: 1; }
+  .none .btn.add {
+    flex: 1;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+    min-height: 220px;
+    border-width: 1.5px;
+    border-radius: 16px;
+    font-size: 15px;
+    background: radial-gradient(60% 50% at 50% 42%, var(--st-accent-soft), transparent);
+  }
+  .none .btn.add svg {
+    box-sizing: border-box;
+    width: 56px;
+    height: 56px;
+    padding: 16px;
+    border-radius: 50%;
+    background: var(--st-bg);
+    box-shadow: var(--st-shadow-xs), 0 0 0 1px var(--st-border);
+    animation: st-float 3.2s ease-in-out infinite;
+    transition: transform 0.35s var(--st-spring);
+  }
+  .none .btn.add:hover svg { transform: scale(1.1) rotate(90deg); }
 }
 
 /* Confirmation ---------------------------------------------------------------- */
@@ -996,6 +1023,7 @@ textarea.input { border-radius: calc(var(--st-control-radius) + 2px); min-height
 @keyframes st-draw { from { stroke-dasharray: 1 2; stroke-dashoffset: 1; } to { stroke-dasharray: 1 2; stroke-dashoffset: 0; } }
 @keyframes st-bump { 40% { transform: scale(1.12); } }
 @keyframes st-ping { 0% { transform: scale(1); opacity: 0.6; } 70%, 100% { transform: scale(2.6); opacity: 0; } }
+@keyframes st-float { 50% { translate: 0 -6px; } }
 @keyframes st-scan { from { background-position: 160% 0; } 70%, to { background-position: -60% 0; } }
 @keyframes st-slide-right { from { opacity: 0; transform: translateX(-10px); } }
 @keyframes st-slide-left { from { opacity: 0; transform: translateX(10px); } }

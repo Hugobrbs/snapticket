@@ -117,6 +117,11 @@ test("dictée transcrite par le serveur : passages au fil de la parole, Terminer
 
   const dialog = feedback(page);
   await expect(dialog).toBeVisible();
+  // Même disposition que « Signaler », même sans capture : la zone pour en ajouter une à gauche, le retour à droite.
+  const left = (await dialog.getByRole("button", { name: "Ajouter une capture" }).boundingBox())!;
+  const right = (await dialog.getByRole("textbox", { name: "Titre" }).boundingBox())!;
+  expect(left.height).toBeGreaterThan(200);
+  expect(left.x + left.width).toBeLessThan(right.x);
   const transcript = dialog.getByRole("textbox", { name: "Dictée (transcription, modifiable)" });
   await expect(transcript).toHaveValue(/^passage 1 passage 2/);
   await expect(dialog.getByText(/Transcrite par le serveur de recette/)).toBeVisible();

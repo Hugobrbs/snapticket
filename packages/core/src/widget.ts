@@ -1132,7 +1132,7 @@ export class Widget {
     const dialog = h(
       "div",
       {
-        class: `dialog report${draft.captures.length ? " split" : ""}`,
+        class: "dialog report",
         role: "dialog",
         "aria-modal": "true",
         "aria-labelledby": headingId,
@@ -1208,8 +1208,8 @@ export class Widget {
       draft.current = Math.max(0, Math.min(draft.current, count - 1));
       const capture = draft.captures[draft.current];
       const full = count >= this.maxCaptures;
-      // Deux colonnes seulement s'il y a une capture à montrer.
-      container.closest(".dialog")?.classList.toggle("split", count > 0);
+      // Sans capture (dictée, captures supprimées), la colonne devient une grande zone pour en ajouter une.
+      container.classList.toggle("none", count === 0);
       const strip =
         count > 1 &&
         h(
