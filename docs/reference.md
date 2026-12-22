@@ -170,7 +170,7 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `projects.<clé>.dictationBrief` | | Consigne de l'équipe pour l'agent, placée en tête des tickets dictés, avant l'avertissement (4000 caractères au plus). Texte de confiance : il vient de la config, jamais d'un testeur ni d'une app. Sur `"*"`, elle sert à toutes les apps sans entrée propre. |
 | `projects.<clé>.dictationLabel` | `"dictée"` / `"dictation"` | Libellé des tickets dictés, ou `false`. Multica ne l'applique que s'il existe déjà dans l'espace ; Linear ne l'applique pas (identifiants de libellé seulement). L'app peut le remplacer (`target.dictationLabel`) si `appTarget` l'autorise. |
 | `projects.<clé>.appTarget.reviewStatuses` | | Colonnes dont l'app peut montrer les tickets dans le [cahier de recette](#cahier-de-recette). Sans elle, seule la colonne de `target.review` écrite dans le hub est lisible. |
-| `projects.<clé>.allowUnverifiedReview` | `false` | Ouvre le [cahier de recette](#cahier-de-recette) aux auteurs non vérifiés : le contenu des tickets de la colonne devient lisible par quiconque joint le hub. Sans `allowUnverifiedAgent`, leurs questions et bugs sont postés sans appeler l'agent. |
+| `projects.<clé>.allowUnverifiedReview` | `true` | [Cahier de recette](#cahier-de-recette) ouvert sans vérifier l'auteur, puisque le hub ne répond qu'au réseau interne. `false` exige un auteur vérifié ; c'est le défaut avec `origins: ["*"]`, où n'importe quel site ouvert depuis le réseau interne lirait les tickets. Sans `allowUnverifiedAgent`, leurs questions et bugs sont postés sans appeler l'agent. |
 | `maxScreenshots` | `5` | Captures par retour, de 1 à 20. |
 | `maxConcurrent` | `16` | Retours traités en même temps ; au-delà, `503` et le widget réessaie. Environ 20 Mo de mémoire par retour en cours au pire : `8` pour un conteneur limité à 256 Mo. |
 | `dataDir` | | Dossier où le hub écrit la mémoire des tickets (`tickets.jsonl`). Sans lui, doublons et « Mes retours » repartent de zéro à chaque redémarrage. L'image Docker utilise `/data`. Ignoré en mode memory. |
@@ -180,8 +180,8 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `jwt` | | `{ audience, issuer?, jwksUrl? }` : auteur vérifié par un jeton signé, envoyé dans `Authorization: Bearer …` (option `headers` du widget). Avec `jwksUrl` (et `issuer`, alors obligatoire) : jeton d'un SSO, signature asymétrique. Sans : jeton HS256 signé par le back de l'app avec `SNAPTICKET_JWT_SECRET`. Le jeton doit porter `exp`, l'audience, et `email` ou `name`. Voir [Vérifier les auteurs](../README.md#vérifier-les-auteurs). |
 | `requireIdentity` | `false` | Refuse toute requête sans auteur vérifié : retours, doublons, commentaires, « Mes retours », dictée (`401`). Demande `jwt` ou `cloudflareAccess`. |
 | `rateLimit` | 30 / 10 min | `{ max, windowMs }` par IP et par projet, ou `false`. Derrière `"*"`, chaque nom de projet a son compteur, et toutes ces apps partagent en plus, par IP, un plafond de 10 fois la limite : changer de nom ne la contourne pas. |
-| `trustProxy` | `false` | Nombre de proxys de confiance devant le hub (`true` = 1). L'IP retenue est celle que votre proxy ajoute à `X-Forwarded-For`, jamais celle écrite par le client. |
-| `ipHeader` | | En-tête d'IP posé par la plateforme : `cf-connecting-ip` derrière Cloudflare, `fly-client-ip` sur Fly.io… À utiliser seulement si le hub n'est joignable que par elle. |
+| `trustProxy` | `false` | Nombre de proxys de confiance devant le hub (`true` = 1). L'IP retenue est celle que votre proxy ajoute à `X-Forwarded-For`, jamais celle écrite par le client. À `true` avec un [relais](#relais) : elle vient alors de `X-Snapticket-Client-Ip`. |
+| `ipHeader` | | En-tête d'IP posé par un proxy interne, comme `x-real-ip`. |
 | `publicUrl`, `memoryLimit` | | Mode memory : URL des liens, nombre de tickets gardés (200). |
 | `transcription.url` | | Dictée transcrite par le hub : URL http(s) de whisper-server (`"${WHISPER_URL}"`). Absente : pas de transcription, le widget garde le navigateur. Voir [Dictée](#dictée). |
 | `transcription.timeoutMs` | 30 s | Attente et transcription d'un morceau ; au-delà, `504`. |
@@ -194,13 +194,19 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `SNAPTICKET_JWT_SECRET` | Secret partagé avec le back de l'app, 32 caractères aléatoires au moins (`openssl rand -hex 32`). Obligatoire avec `jwt` sans `jwksUrl`. |
 | `SNAPTICKET_DATA_DIR` | Remplace `dataDir`. |
 | `MULTICA_CF_ACCESS_CLIENT_ID` / `_SECRET` | Service token, si l'API Multica est derrière Cloudflare Access. |
-| `PORT`, `HOST` | `3000`. `HOST` vaut `0.0.0.0`, ou `127.0.0.1` en mode memory. |
+| `PORT`, `HOST` | `3000`. `HOST` vaut `0.0.0.0`, ou `127.0.0.1` en mode memory. Une adresse publique est refusée au démarrage. |
 
 Endpoints :
 - `POST /v1/reports` ; `?action=voice` et `?action=transcribe` pour la dictée transcrite (voir [Route serveur sans hub](#route-serveur-sans-hub)) ;
 - `GET /snapticket.js`, servi avec un ETag et revalidé à chaque chargement ;
 - `GET /snapticket.schema.json` : schéma de `snapticket.config.json`, pour l'autocomplétion (`"$schema"`) ;
 - `GET /health`.
+
+**Réseau interne seulement.** Toutes les routes répondent `403 This hub only answers its internal network`, sans réglage pour l'éviter, si :
+- la connexion vient d'une adresse publique. Sont internes : `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`, `::1`, `fc00::/7`, `fe80::/10` ;
+- un proxy a noté un visiteur public, ou une valeur illisible, dans `X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `Fly-Client-IP`, `X-Client-IP`, `X-Original-Forwarded-For` ou `X-Envoy-External-Address`.
+
+Le premier refus de chaque sorte est expliqué dans les journaux, sans l'adresse du visiteur. Les tests de santé d'un équilibreur doivent donc aussi venir d'une adresse interne.
 
 Au démarrage, le hub avertit d'une configuration risquée : agent sans identité vérifiée, origine `"*"` (plus fort sur l'entrée `"*"`), `allowUnverifiedAgent`, hub joignable du réseau ou `appTarget` sans `requireIdentity`, limite de débit désactivée. Il refuse de démarrer avec un `appTarget` sans liste de projets (`true`) si l'auteur n'est pas exigé (`requireIdentity`), sauf s'il n'écoute que sur la machine (`HOST=127.0.0.1`). Avec `transcription`, il écrit l'hôte de whisper-server et vérifie, sans bloquer, qu'il répond.
 
@@ -269,7 +275,25 @@ Le projet, l'origine et le débit sont contrôlés avant la lecture du corps de 
 
 **Outil de tickets maison** : `createTicket` reçoit `screenshots` (toutes les images, chacune avec son numéro de capture), `labels` (libellés en plus, comme celui de la dictée), `agentBrief` (consigne de confiance à passer à `renderMarkdown`) et `onWarning` pour une image refusée. `imagesOf(input)` lit aussi l'ancien champ `screenshot`, déprécié. `parseAppTarget(raw)` déclare ce qu'une app peut choisir : renvoyer la part validée, lever une erreur (`ZodError` de préférence) pour tout le reste. Sans elle, `appTarget` est refusé au démarrage et toute cible venue d'une app est refusée. `review: { enabled, column?, list, get, record }` (`ReviewProvider`) ajoute le cahier de recette ; `renderReview` écrit ses commentaires et `reviewText` les relit.
 
-**Relais** : quand le hub est sur un réseau privé, une route de l'app transmet avec `createRelay({ target, headers, forwardHeaders })`. Les secrets restent côté serveur.
+### Relais
+
+La route de l'app qui transmet au hub, par exemple sur `/snapticket/`. En Node :
+
+```ts
+const relay = createRelay({
+  target: "http://snapticket-hub:3000/v1/reports",
+  authorize: async (request) => Boolean(await getUser(request)), // obligatoire : qui a le droit de passer
+  forwardHeaders: ["authorization"],                             // ou "cf-access-jwt-assertion"
+});
+export { relay as GET, relay as POST };
+```
+
+Dans un autre langage, la route doit :
+1. **vérifier la session**, et répondre `401` sinon. C'est elle qui protège le hub d'Internet ;
+2. transmettre `POST` et `GET` de `/v1/reports`, avec leur query (`project`, `action`), et `GET /snapticket.js`, qui peut rester sans session ;
+3. passer le corps tel quel (10 Mo au plus), avec `Content-Type`, `Origin`, `X-Snapticket-Key`, `X-Snapticket-Attempt`, `X-Snapticket-Lang`, et l'en-tête d'identité s'il y en a un. Un `GET` sans `Origin` : ajouter celle de l'app ;
+4. mettre l'adresse du testeur dans `X-Snapticket-Client-Ip`, avec `"trustProxy": true` dans le hub, et **ne pas recopier** `X-Forwarded-For` et les autres en-têtes d'adresse ;
+5. rendre le statut, le corps, `Content-Type`, `ETag`, `Cache-Control` et `Retry-After`.
 
 ## Côté testeur
 
@@ -344,7 +368,7 @@ Les commentaires, validations et réouvertures d'un testeur non vérifié ne dé
 
 Chaque ligne se modifie par projet : `target.routing.bug = { status, priority, assignAgent, runAgent, labels }`, dans le hub ou dans le `snapticket.config.json` de l'app (les deux sont fusionnés champ par champ).
 
-**L'agent n'est jamais assigné pour un auteur non vérifié.** Le texte d'un ticket peut contenir des consignes écrites par n'importe qui. `allowUnverifiedAgent: true` lève cette règle : à réserver à un hub fermé (VPN, réseau privé). En tête de chaque ticket, un avertissement rappelle à l'agent que le contenu est une donnée à analyser.
+**L'agent n'est jamais assigné pour un auteur non vérifié.** Le texte d'un ticket peut contenir des consignes écrites par n'importe qui. `allowUnverifiedAgent: true` lève cette règle : à réserver aux apps que seule l'équipe peut ouvrir. En tête de chaque ticket, un avertissement rappelle à l'agent que le contenu est une donnée à analyser.
 
 Les labels `bug`, `improvement`, `idea` et `question` sont retrouvés par leur nom, s'ils existent dans Multica. La capture est jointe à l'issue. Si le dépôt échoue, le ticket part quand même, avec une note.
 

@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { MIN_JWT_SECRET_BYTES } from "@snapticket/server";
 import { z } from "zod";
 import { interpolateEnv } from "./env";
+import { isInternalAddress } from "./internal";
 import { parseJsonc } from "./jsonc";
 
 // Configuration du hub : un fichier JSON (SNAPTICKET_CONFIG=chemin) ou une variable (SNAPTICKET_CONFIG_JSON).
@@ -106,8 +108,9 @@ const Project = z.object({
   /** Libellé des tickets dictés. Défaut : « dictée » (fr) ou « dictation » (en). false : aucun. */
   dictationLabel: z.union([z.literal(false), z.string().trim().min(1).max(50)]).optional(),
   /**
-   * Ouvre le cahier de recette (contenu des tickets de la colonne) aux auteurs non vérifiés. Défaut : false.
-   * À réserver à un hub que seule l'équipe peut joindre.
+   * Cahier de recette (contenu des tickets de la colonne) sans vérifier l'auteur. Défaut : true, car le hub ne
+   * répond qu'au réseau interne. Sauf avec origins ["*"] : n'importe quel site ouvert par quelqu'un du réseau
+   * interne lirait les tickets depuis son navigateur. false : auteur vérifié exigé.
    */
   allowUnverifiedReview: z.boolean().optional(),
 });
@@ -162,11 +165,12 @@ const Config = z
      */
     maxConcurrent: z.number().int().min(1).max(64).optional(),
     /**
-     * Proxys de confiance devant le hub (Railway, Render, nginx) : true = un, ou leur nombre.
-     * false (défaut) : IP de la socket. Ne l'activez que si le hub n'est joignable que par ce proxy.
+     * true quand les retours passent par le back de l'app (relais) : l'IP du testeur est alors celle qu'il
+     * transmet. Derrière un proxy interne (Ingress interne, nginx) : true = un, ou leur nombre.
+     * false (défaut) : IP de la socket.
      */
     trustProxy: z.union([z.boolean(), z.number().int().min(0).max(10)]).default(false),
-    /** En-tête d'IP posé par la plateforme, ex. "cf-connecting-ip" derrière Cloudflare, "fly-client-ip" sur Fly.io. */
+    /** En-tête d'IP posé par un proxy interne, ex. "x-real-ip". */
     ipHeader: z.string().regex(/^[a-z0-9-]+$/i).optional(),
     /**
      * Dossier de données (ou SNAPTICKET_DATA_DIR) : la mémoire des tickets (doublons, « Mes retours »)
@@ -225,7 +229,6 @@ export type HubConfig = z.infer<typeof Config> & {
   providerHeaders: Record<string, string>;
 };
 
-/** Avertissements de configuration affichés au démarrage. */
 /** Adresse d'écoute joignable depuis cette machine seulement. */
 const isLoopback = (host: string) => host === "localhost" || host === "::1" || /^127\./.test(host);
 
@@ -233,13 +236,15 @@ const isLoopback = (host: string) => host === "localhost" || host === "::1" || /
 const targetsAnyProject = (appTarget: HubConfig["projects"][string]["appTarget"]) =>
   appTarget === true || (typeof appTarget === "object" && !appTarget.projectIds);
 
+/** Avertissements de configuration affichés au démarrage. */
 export function configWarnings(config: HubConfig): string[] {
   const warnings: string[] = [];
   const verified = Boolean(config.cloudflareAccess || config.jwt);
-  // Une origine se falsifie hors d'un navigateur : seul un auteur vérifié (ou un réseau fermé) protège le hub.
+  // Internet est toujours refusé (internal.ts). Sur le réseau interne, une origine se falsifie hors d'un
+  // navigateur : seul un auteur vérifié prouve qui écrit.
   if (!config.requireIdentity && !isLoopback(config.host)) {
     warnings.push(
-      "requireIdentity désactivé : quiconque joint le hub peut créer des tickets. À réserver à un réseau fermé (VPN, réseau interne)",
+      "requireIdentity désactivé : quiconque joint le hub depuis le réseau interne peut créer des tickets",
     );
     if (config.rateLimit === false) warnings.push("rateLimit désactivé sur un hub sans auteur vérifié : rien ne limite le nombre de tickets");
   }
@@ -260,8 +265,8 @@ export function configWarnings(config: HubConfig): string[] {
         : "n'importe lequel des projets de appTarget.projectIds";
       warnings.push(`${name} : appTarget sans requireIdentity : quiconque joint le hub peut viser ${reach}`);
     }
-    if (project.allowUnverifiedReview && !config.requireIdentity && !isLoopback(config.host)) {
-      warnings.push(`${name} : allowUnverifiedReview montre les tickets de la colonne à quiconque joint le hub`);
+    if (project.allowUnverifiedReview && !config.requireIdentity && project.origins?.includes("*")) {
+      warnings.push(`${name} : allowUnverifiedReview avec origins ["*"] : tout site ouvert depuis le réseau interne peut lire les tickets de la colonne`);
     }
     if (config.provider !== "multica") continue;
     if (project.target.review && !verified && !project.allowUnverifiedReview) {
@@ -291,6 +296,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
       throw new Error(`projects.${name}.target (${config.provider}) : ${z.prettifyError(result.error)}`);
     }
     project.target = result.data as Record<string, unknown>;
+    project.allowUnverifiedReview ??= !project.origins?.includes("*");
   }
 
   let token: string | undefined;
@@ -307,6 +313,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
   }
 
   const host = env.HOST ?? (config.provider === "memory" ? "127.0.0.1" : "0.0.0.0");
+  if (isIP(host) && host !== "0.0.0.0" && host !== "::" && !isInternalAddress(host)) {
+    throw new Error(`HOST=${host} est une adresse publique : le hub n'écoute que sur un réseau interne`);
+  }
 
   // Exiger un auteur vérifié sans moyen de le vérifier refuserait tous les retours.
   if (config.requireIdentity && !config.jwt && !config.cloudflareAccess) {

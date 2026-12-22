@@ -4,8 +4,8 @@ import type { DictationOptions, Locale, Position, SnapticketInstance, Snapticket
 
 // Initialisation par les attributs de la balise <script> du script autonome (global.ts) :
 //
-//   <script src="https://snapticket.example.com/snapticket.js"
-//           data-endpoint="https://snapticket.example.com/v1/reports"
+//   <script src="/snapticket/snapticket.js"
+//           data-endpoint="/snapticket/v1/reports"
 //           data-project="mon-app" data-env="recette" defer></script>
 //
 //   data-config="/snapticket.config.json" : réglages versionnés dans le code de l'app (voir config.ts),

@@ -1,22 +1,29 @@
 // =============================================================================
-// Relais : une route de l'app qui transmet au hub Snapticket
+// Relais : la route de l'app qui transmet au hub Snapticket
 // =============================================================================
 //
-// Utile quand le hub n'est pas joignable depuis le navigateur (réseau privé, protégé par un
-// service token) : le widget poste en même origine, le relais ajoute les secrets côté serveur.
+// Le hub ne répond qu'au réseau interne : le navigateur parle au back de l'app, en même origine, et le back
+// transmet au hub ceux qu'il laisse passer. Il sert aussi le script du widget.
 //
-//   export const POST = createRelay({
-//     target: process.env.SNAPTICKET_HUB_URL + "/v1/reports",
-//     headers: { "CF-Access-Client-Id": "...", "CF-Access-Client-Secret": "..." },
-//     forwardHeaders: ["cf-access-jwt-assertion"],
+//   // /snapticket/* dans l'app
+//   const relay = createRelay({
+//     target: "http://snapticket-hub:3000/v1/reports",
+//     authorize: async (request) => Boolean(await getUser(request)),
+//     forwardHeaders: ["cf-access-jwt-assertion"], // app derrière Cloudflare Access
 //   });
-//   export const GET = POST; // « Mes retours » (?action=mine) se lit en GET
+//   export { relay as GET, relay as POST };
 
-import { attachedClientIp, json, readLimited } from "./http";
+import { attachedClientIp, CLIENT_IP_HEADER, json, readLimited } from "./http";
 
 export interface RelayOptions {
-  /** URL complète du endpoint du hub. */
+  /** URL complète du endpoint du hub, sur le réseau interne : http://snapticket-hub:3000/v1/reports */
   target: string;
+  /**
+   * Qui a le droit de passer : l'utilisateur connecté à l'app, en général. Obligatoire, car sans ce contrôle
+   * la route rouvrirait à tout Internet un hub gardé sur le réseau interne. App déjà fermée en entier par un
+   * proxy (Cloudflare Access, VPN) : () => true.
+   */
+  authorize: (request: Request) => boolean | Promise<boolean>;
   /** En-têtes secrets ajoutés côté serveur. */
   headers?: Record<string, string>;
   /** En-têtes de la requête d'origine à transmettre (ex. JWT SSO de l'utilisateur). */
@@ -29,61 +36,79 @@ export interface RelayOptions {
   fetch?: typeof fetch;
 }
 
+/** Actions du hub lues en GET : « Mes retours », et ce que le hub sait transcrire. */
+const GET_ACTIONS = new Set(["mine", "voice"]);
+// x-snapticket-key : clé du testeur (Mes retours, validation) ; le hub ne garde que son empreinte.
+// x-snapticket-attempt : numéro d'essai du widget (renvoi) ; le hub ignore une valeur invalide.
+// x-snapticket-lang : langue d'un passage dicté.
+// Le corps part tel quel (multipart compris : toutes les parts "screenshot", avec la frontière du content-type).
+const REQUEST_HEADERS = ["content-type", "origin", "x-snapticket-key", "x-snapticket-attempt", "x-snapticket-lang"];
+const RESPONSE_HEADERS = ["content-type", "cache-control", "etag", "retry-after"];
+
 export function createRelay(options: RelayOptions) {
+  if (typeof options.authorize !== "function") {
+    throw new Error("createRelay : authorize est requis (qui, dans l'app, a le droit d'atteindre le hub)");
+  }
   const doFetch = options.fetch ?? fetch;
   const maxBody = options.maxBodyBytes ?? 10 * 1024 * 1024;
   const getIp = options.clientIp ?? attachedClientIp;
 
+  async function send(target: URL, init: RequestInit): Promise<Response> {
+    try {
+      const res = await doFetch(target, { ...init, redirect: "manual", signal: AbortSignal.timeout(options.timeoutMs ?? 30_000) });
+      if (res.status >= 300 && res.status < 400 && res.status !== 304) {
+        return json({ error: "Hub unreachable (authentication proxy redirect)" }, 502);
+      }
+      const headers = new Headers({ "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" });
+      for (const name of RESPONSE_HEADERS) {
+        const value = res.headers.get(name);
+        if (value) headers.set(name, value);
+      }
+      return new Response(res.body, { status: res.status, headers });
+    } catch {
+      return json({ error: "Hub unreachable" }, 502);
+    }
+  }
+
   return async function relay(request: Request): Promise<Response> {
-    const params = new URL(request.url).searchParams;
+    const { pathname, searchParams: params, origin } = new URL(request.url);
+    // Le script du widget est le même pour tous et ne contient rien de l'app : servi sans authorize, une balise
+    // <script> n'enverrait pas le jeton d'une app sans cookie.
+    if (request.method === "GET" && pathname.endsWith("/snapticket.js")) {
+      const etag = request.headers.get("if-none-match");
+      return send(new URL("../snapticket.js", options.target), { headers: etag ? { "if-none-match": etag } : {} });
+    }
+
     const action = params.get("action");
-    // GET : uniquement « Mes retours » ; le hub refuse lui-même toute autre combinaison.
-    const isGet = request.method === "GET" && action === "mine";
+    const isGet = request.method === "GET" && GET_ACTIONS.has(action ?? "");
     if (request.method !== "POST" && !isGet) {
       return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
     }
+    if ((await options.authorize(request)) !== true) return json({ error: "Authentication required" }, 401);
 
     const headers = new Headers(options.headers);
-    // x-snapticket-key : clé du testeur (Mes retours, validation) ; le hub ne garde que son empreinte.
-    // x-snapticket-attempt : numéro d'essai du widget (renvoi) ; le hub ignore une valeur invalide.
-    // Le corps part tel quel (multipart compris : toutes les parts "screenshot", avec la frontière du content-type).
-    for (const name of ["content-type", "origin", "x-snapticket-key", "x-snapticket-attempt", ...(options.forwardHeaders ?? [])]) {
+    for (const name of [...REQUEST_HEADERS, ...(options.forwardHeaders ?? [])]) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);
     }
-    // Le hub limite le débit par IP : on lui transmet celle du testeur, établie de façon fiable
-    // (jamais un en-tête du client recopié). Côté hub : trustProxy pour lire ce saut.
+    // Le hub limite le débit par IP : on lui transmet celle du testeur, établie de façon fiable (jamais un
+    // en-tête du client recopié). Dans un en-tête à part : X-Forwarded-For avec une adresse publique est, pour
+    // le hub, le signe qu'il est exposé, et il refuse. Côté hub : trustProxy pour la lire.
     const ip = getIp(request);
-    if (ip) headers.set("x-forwarded-for", ip);
+    if (ip) headers.set(CLIENT_IP_HEADER, ip);
+    else headers.delete(CLIENT_IP_HEADER);
     // Un GET de même origine part sans en-tête Origin : le relais indique la sienne, que le hub contrôle
     // comme pour un POST (un navigateur envoie toujours Origin en cross-origin, donc rien n'est contourné).
-    if (isGet && !headers.has("origin")) headers.set("origin", new URL(request.url).origin);
+    if (isGet && !headers.has("origin")) headers.set("origin", origin);
 
     const body = isGet ? undefined : await readLimited(request, maxBody);
     if (body === null) return json({ error: "Payload too large" }, 413);
 
-    try {
-      // Le projet annoncé (?project=) et l'action suivent : le hub contrôle origine et débit avant de lire le corps.
-      const target = new URL(options.target);
-      const project = params.get("project");
-      if (project !== null) target.searchParams.set("project", project);
-      if (action !== null) target.searchParams.set("action", action);
-      const res = await doFetch(target, {
-        method: isGet ? "GET" : "POST",
-        headers,
-        ...(body && { body: body as BodyInit }),
-        redirect: "manual",
-        signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
-      });
-      if (res.status >= 300 && res.status < 400) {
-        return Response.json({ error: "Hub unreachable (authentication proxy redirect)" }, { status: 502 });
-      }
-      return new Response(res.body, {
-        status: res.status,
-        headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" },
-      });
-    } catch {
-      return Response.json({ error: "Hub unreachable" }, { status: 502 });
-    }
+    // Le projet annoncé (?project=) et l'action suivent : le hub contrôle origine et débit avant de lire le corps.
+    const target = new URL(options.target);
+    const project = params.get("project");
+    if (project !== null) target.searchParams.set("project", project);
+    if (action !== null) target.searchParams.set("action", action);
+    return send(target, { method: isGet ? "GET" : "POST", headers, ...(body && { body: body as BodyInit }) });
   };
 }

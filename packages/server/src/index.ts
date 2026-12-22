@@ -12,7 +12,7 @@
 
 export { createSnapticketHandler, matchOrigin, sendAttempt, sniffImage, type HandlerOptions } from "./handler";
 export { createRelay, type RelayOptions } from "./relay";
-export { ipFromHeader, readLimited } from "./http";
+export { CLIENT_IP_HEADER, ipFromHeader, readLimited } from "./http";
 export { renderMarkdown, ticketTitle, typeLabel, type RenderedImage, type RenderOptions } from "./markdown";
 export { ReportSchema, type Report } from "./schema";
 // Plusieurs captures par retour, dictée vocale.

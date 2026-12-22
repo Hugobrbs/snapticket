@@ -4,8 +4,8 @@ import type { SnapticketOptions } from "./types";
 // snapticket.config.json : la config du widget, versionnée dans le code de l'app
 // =============================================================================
 //
-//   <script src="https://snapticket.example.com/snapticket.js"
-//           data-endpoint="https://snapticket.example.com/v1/reports"
+//   <script src="/snapticket/snapticket.js"
+//           data-endpoint="/snapticket/v1/reports"
 //           data-config="/snapticket.config.json" defer></script>
 //
 // Même forme que les options de init(), sans les fonctions. Restent dans le code ou l'environnement de

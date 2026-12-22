@@ -7,6 +7,12 @@
  */
 export const CLIENT_IP = Symbol.for("snapticket.clientIp");
 
+/**
+ * IP du testeur, du relais vers le hub. À part de X-Forwarded-For : le hub y lit une adresse publique comme le
+ * signe qu'il est exposé sur Internet, et refuse.
+ */
+export const CLIENT_IP_HEADER = "x-snapticket-client-ip";
+
 export function attachClientIp(request: Request, ip: string | undefined): Request {
   if (ip) Object.defineProperty(request, CLIENT_IP, { value: ip });
   return request;

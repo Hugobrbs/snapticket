@@ -231,7 +231,7 @@ describe("config dans le projet : entrée \"*\" et appTarget", () => {
     expect(createTicket.mock.calls[0]![0]).toMatchObject({ reporter: { email: "camille@acme.test", name: "Camille", verified: true } });
   });
 
-  it("cahier de recette : fermé sans auteur vérifié, et le démarrage le dit", async () => {
+  it("cahier de recette : ouvert sur le réseau interne, sauf refus écrit ou origine joker", async () => {
     const list = vi.fn(async () => ({ tickets: [], truncated: false }));
     const provider = { name: "fake", createTicket: vi.fn(), parseAppTarget: vi.fn(), review: { enabled: () => true, list, get: vi.fn(), record: vi.fn() } } as unknown as Provider<unknown>;
     const target = { projectId: PROJECT, review: { status: "in_review", validatedStatus: false } };
@@ -246,13 +246,15 @@ describe("config dans le projet : entrée \"*\" et appTarget", () => {
       );
       return { status: res.status, warnings: configWarnings(config).join("\n") };
     };
-    const closed = await read({});
+    expect((await read({ origins: ["*"] })).status).toBe(403);
+    const closed = await read({ allowUnverifiedReview: false });
     expect(closed.status).toBe(403);
     expect(closed.warnings).toMatch(/recette : cahier de recette .* il reste fermé/);
     expect(list).not.toHaveBeenCalled();
-    const open = await read({ allowUnverifiedReview: true });
+    const open = await read({});
     expect(open.status).toBe(200);
-    expect(open.warnings).toMatch(/allowUnverifiedReview montre les tickets/);
+    expect(open.warnings).not.toMatch(/cahier de recette|allowUnverifiedReview/);
+    expect((await read({ origins: ["*"], allowUnverifiedReview: true })).warnings).toMatch(/allowUnverifiedReview avec origins/);
     expect(() => hubConfig({}, { recette: { target: { review: { statut: "x" } } } })).toThrow(/review/);
     const limits = { projectIds: [APP_PROJECT], reviewStatuses: ["in_review"] };
     expect(hubConfig({}, { recette: { target, appTarget: limits } }).projects.recette!.appTarget).toEqual(limits);
