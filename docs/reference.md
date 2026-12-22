@@ -171,6 +171,7 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `projects.<clé>.dictationLabel` | `"dictée"` / `"dictation"` | Libellé des tickets dictés, ou `false`. Multica ne l'applique que s'il existe déjà dans l'espace ; Linear ne l'applique pas (identifiants de libellé seulement). L'app peut le remplacer (`target.dictationLabel`) si `appTarget` l'autorise. |
 | `projects.<clé>.appTarget.reviewStatuses` | | Colonnes dont l'app peut montrer les tickets dans le [cahier de recette](#cahier-de-recette). Sans elle, seule la colonne de `target.review` écrite dans le hub est lisible. |
 | `projects.<clé>.allowUnverifiedReview` | `true` | [Cahier de recette](#cahier-de-recette) ouvert sans vérifier l'auteur, puisque le hub ne répond qu'au réseau interne. `false` exige un auteur vérifié ; c'est le défaut avec `origins: ["*"]`, où n'importe quel site ouvert depuis le réseau interne lirait les tickets. Leurs questions et bugs appellent l'agent, sauf avec `allowUnverifiedAgent: false`. |
+| `projects.<clé>.jwt` | | Même forme que `jwt`, mais propre à ce projet : il n'accepte que ce jeton, et l'auteur y est toujours exigé. Sans `jwksUrl`, le secret est dans `SNAPTICKET_JWT_SECRET_<CLÉ>` ; avec, donnez une `audience` différente à chaque projet. À utiliser dès que [plusieurs apps](../README.md#plusieurs-apps-sur-un-même-hub) partagent le hub. Refusé sur `"*"`. |
 | `maxScreenshots` | `5` | Captures par retour, de 1 à 20. |
 | `maxConcurrent` | `16` | Retours traités en même temps ; au-delà, `503` et le widget réessaie. Environ 20 Mo de mémoire par retour en cours au pire : `8` pour un conteneur limité à 256 Mo. |
 | `dataDir` | | Dossier où le hub écrit la mémoire des tickets (`tickets.jsonl`). Sans lui, doublons et « Mes retours » repartent de zéro à chaque redémarrage. L'image Docker utilise `/data`. Ignoré en mode memory. |
@@ -194,6 +195,7 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 |---|---|
 | `MULTICA_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `JIRA_TOKEN`, `LINEAR_API_KEY` | Secret de l'outil choisi, du compte qui crée les tickets. |
 | `SNAPTICKET_JWT_SECRET` | Secret partagé avec le back de l'app, 32 caractères aléatoires au moins (`openssl rand -hex 32`). Obligatoire avec `jwt` sans `jwksUrl`. |
+| `SNAPTICKET_JWT_SECRET_<CLÉ>` | Secret du projet qui a son propre `jwt` : `mon-app` se lit dans `SNAPTICKET_JWT_SECRET_MON_APP`. Un par projet, tous différents. |
 | `SNAPTICKET_DATA_DIR` | Remplace `dataDir`. |
 | `MULTICA_CF_ACCESS_CLIENT_ID` / `_SECRET` | Service token, si l'API Multica est derrière Cloudflare Access. |
 | `PORT`, `HOST` | `3000`. `HOST` vaut `0.0.0.0`, ou `127.0.0.1` en mode memory. Une adresse publique est refusée au démarrage. |

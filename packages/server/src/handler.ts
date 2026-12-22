@@ -242,9 +242,13 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
 
   // Une origine "*" accepte n'importe quel site : jamais avec des cookies ni une identité vérifiée,
   // sinon n'importe quelle page visitée par un testeur pourrait envoyer des tickets en son nom.
-  if (options.identify && allOrigins.includes("*")) {
+  if (allOrigins.includes("*") && (options.identify || Object.values(options.projects).some((p) => p.identify && p.origins?.includes("*")))) {
     throw new Error('[snapticket] origins: ["*"] est incompatible avec identify : listez les origines de recette');
   }
+
+  // Un projet qui a sa propre vérification n'accepte qu'elle : le back d'une autre app ne peut pas écrire chez lui.
+  const authorOf = (request: Request, project: ProjectConfig<TTarget>) => (project.identify ?? options.identify)?.(request);
+  const needsAuthor = (project: ProjectConfig<TTarget>) => !!(project.identify || options.requireIdentity);
 
   /** Entrée nommée, sinon l'entrée "*" pour une clé bien formée. La clé "*" elle-même n'est pas un projet. */
   const findProject = (key: string): ProjectConfig<TTarget> | undefined => {
@@ -364,8 +368,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       if (!takeRate(limiter, jokerLimiter, ip, report.project)) return tooMany("Too many reports, retry later", report.project, ip, cors);
     }
 
-    const verified = await options.identify?.(request);
-    if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
+    const verified = await authorOf(request, project);
+    if (!verified && needsAuthor(project)) return json({ error: "Authentication required" }, 401, cors);
 
     // Cible choisie par l'app : autorisée par le projet, validée par le fournisseur (liste blanche).
     let app: AppChoice<TTarget> | undefined;
@@ -778,8 +782,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       } catch {
         return json({ error: "Malformed body" }, 400, cors);
       }
-      const verified = await options.identify?.(request);
-      if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
+      const verified = await authorOf(request, project);
+      if (!verified && needsAuthor(project)) return json({ error: "Authentication required" }, 401, cors);
       const parsed = parseReviewRequest(name, body);
       if (!parsed.ok) return json({ error: "Invalid request", details: parsed.details }, 400, cors);
 
@@ -875,8 +879,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     if (!(isLive ? takeRate(liveLimiter, jokerLiveLimiter, ip, announced) : takeRate(transcribeLimiter, jokerTranscribeLimiter, ip, announced))) {
       return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
     }
-    const verified = await options.identify?.(request);
-    if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
+    const verified = await authorOf(request, project);
+    if (!verified && needsAuthor(project)) return json({ error: "Authentication required" }, 401, cors);
     return voice.handle(request, announced, cors, isLive);
   }
 
@@ -900,8 +904,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       }
     }
 
-    const verified = await options.identify?.(request);
-    if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
+    const verified = await authorOf(request, project);
+    if (!verified && needsAuthor(project)) return json({ error: "Authentication required" }, 401, cors);
 
     const result = await runAction(
       context,

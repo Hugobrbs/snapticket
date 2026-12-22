@@ -403,6 +403,31 @@ init({
 
 Le secret ne va jamais dans le front : il permettrait à n'importe qui de signer des jetons.
 
+**Le relais est une route du back ?** Encore plus simple : la route signe elle-même le jeton et l'ajoute dans `Authorization` en transmettant au hub. Rien à changer dans le front, et le navigateur ne voit aucun jeton.
+
+### Plusieurs apps sur un même hub
+
+Donnez à chaque app son entrée dans `projects`, avec **son propre secret**. Sans cela, le back d'une app pourrait écrire et lire dans les tickets d'une autre.
+
+```json
+"projects": {
+  "app-a": {
+    "origins": ["https://preprod.app-a.fr"],
+    "jwt": { "audience": "snapticket" },
+    "appTarget": { "projectIds": ["<projet Multica de A>"], "reviewStatuses": ["in_review"] }
+  },
+  "app-b": {
+    "origins": ["https://preprod.app-b.fr"],
+    "jwt": { "audience": "snapticket" },
+    "appTarget": { "projectIds": ["<projet Multica de B>"], "reviewStatuses": ["in_review"] }
+  }
+}
+```
+
+- Le secret de chaque app est dans `SNAPTICKET_JWT_SECRET_<CLÉ>`, ici `SNAPTICKET_JWT_SECRET_APP_A` et `SNAPTICKET_JWT_SECRET_APP_B`. Le hub refuse de démarrer si deux apps ont le même.
+- Une entrée qui a son `jwt` n'accepte que lui, et l'auteur y est toujours exigé.
+- N'ajoutez pas d'entrée `"*"` : elle accueillerait aussi les apps que vous n'avez pas déclarées.
+
 ## 5. Configuration complète du hub
 
 Toutes les options du fichier, avec leurs valeurs par défaut. Les commentaires et les virgules finales sont permis, comme dans un `tsconfig.json`. Seuls `projects` et la section de l'outil choisi sont obligatoires.
@@ -476,6 +501,9 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
       // Cahier de recette ouvert à tous ceux qui ont accès à l'app. false : auteur vérifié exigé.
       // Défaut : true, ou false avec "origins": ["*"]
       "allowUnverifiedReview": true,
+      // Jeton signé propre à cette app, à la place de "jwt" plus bas : le back d'une autre app ne peut pas écrire
+      // ici. Auteur toujours exigé. Secret dans SNAPTICKET_JWT_SECRET_<CLÉ>. Défaut : absent.
+      // "jwt": { "audience": "snapticket" },
     },
 
     // Toute app sans entrée à son nom : un seul hub pour toute l'organisation, chaque app réglée par son
