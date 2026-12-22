@@ -144,6 +144,8 @@ export function movable(o: MoveOptions): () => void {
     stopDrag = () => {
       stopDrag = null;
       element.classList.remove("moving");
+      // Relâché hors de la fenêtre : le navigateur (Firefox) la garderait, et le clic suivant raterait son bouton.
+      if (element.hasPointerCapture?.(e.pointerId)) element.releasePointerCapture(e.pointerId);
       for (const target of [root, window]) {
         target.removeEventListener("pointermove", onMove as EventListener, true);
         target.removeEventListener("pointerup", onEnd as EventListener, true);
