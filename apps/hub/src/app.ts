@@ -8,9 +8,11 @@ import {
   github,
   gitlab,
   jira,
+  jwtIdentity,
   linear,
   memoryProvider,
   multica,
+  type Identity,
   type ProjectConfig,
   type Provider,
   type StoredTicket,
@@ -45,6 +47,26 @@ function createProvider(config: HubConfig): Provider<unknown> {
   }
 }
 
+/** Vérification de l'auteur : Cloudflare Access, jeton signé, ou les deux (le premier qui le reconnaît). */
+function identification({ cloudflareAccess: access, jwt, jwtSecret }: HubConfig) {
+  const checks: ((request: Request) => Promise<Identity | null>)[] = [];
+  if (access) checks.push(cloudflareAccess(access));
+  if (jwt) {
+    const { audience, issuer, jwksUrl } = jwt;
+    checks.push(jwksUrl ? jwtIdentity({ audience, issuer: issuer!, jwksUrl }) : jwtIdentity({ audience, issuer, secret: jwtSecret! }));
+  }
+  if (!checks.length) return {};
+  return {
+    async identify(request: Request) {
+      for (const check of checks) {
+        const identity = await check(request);
+        if (identity) return identity;
+      }
+      return null;
+    },
+  };
+}
+
 /** Application du hub en Fetch API : testable sans serveur HTTP. */
 export function createHub(config: HubConfig, provider?: Provider<unknown>) {
   let tickets: StoredTicket[] | null = null;
@@ -77,7 +99,7 @@ export function createHub(config: HubConfig, provider?: Provider<unknown>) {
     // Pas en mode memory : ses tickets disparaissent au redémarrage, leur mémoire doit disparaître avec eux.
     ...(config.dataDir && config.provider !== "memory" && { store: fileStore(join(config.dataDir, "tickets.jsonl")) }),
     // L'adaptateur Node pose l'IP (socket, saut du proxy de confiance ou ipHeader) : c'est elle qui compte.
-    ...(config.cloudflareAccess && { identify: cloudflareAccess(config.cloudflareAccess) }),
+    ...identification(config),
     // Dictée transcrite par whisper-server, à côté du hub : le son n'y passe que le temps de la requête.
     ...(config.transcription && { transcription: transcriptionOptions(config.transcription) }),
   });
