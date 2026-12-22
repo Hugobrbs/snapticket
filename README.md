@@ -10,7 +10,7 @@ Sur une app en recette, le testeur clique sur **Signaler**, puis sur un élémen
 - les erreurs console et les requêtes en échec.
 
 Côté testeur :
-- **« Déjà signalé ? »** : le widget propose les tickets proches, pour commenter au lieu de créer un doublon.
+- **Doublons évités** : le widget propose les tickets proches, pour commenter au lieu de créer un doublon.
 - **« Mes retours »** : le testeur suit ses tickets, et valide ou rouvre ceux qui sont à revalider.
 - **« Recette »** (Multica) : les tickets d'une colonne à vérifier, avec leurs critères d'acceptation, à côté de l'app. Le testeur valide, pose une question à l'agent et lit sa réponse, ou signale un bug, le tout dans le ticket existant (voir [Cahier de recette](#cahier-de-recette)).
 - **Plusieurs captures par retour** : jusqu'à 5 zones, sur plusieurs pages, chacune avec sa légende.
@@ -151,25 +151,26 @@ Voici **toutes les options**. Seul `project` est obligatoire : le reste a une va
   "launcher": true,                // false : ouvrir depuis votre propre bouton, avec open()
   "position": "bottom-right",      // bottom-right, bottom-left, top-right, top-left
   "offset": { "x": 20, "y": 20 },  // distance aux bords, en pixels (à côté d'une bulle de chat, par exemple)
+  "movable": true,                 // l'utilisateur peut déplacer les boutons, la recette et la dictée
   "zIndex": 2147483000,
   "hotkey": "alt+shift+s",         // mod = Cmd sur macOS, Ctrl ailleurs. false : aucun raccourci
 
   // Charte de l'app
   "theme": "light",                // light, dark, ou auto pour suivre le système
-  "accentColor": "#4f46e5",
+  "accentColor": "#339be3",
   "cssVars": {
     "--st-font": "var(--font-sans)",  // les variables CSS de l'app sont permises
-    "--st-accent-hover": "#4338ca",
+    "--st-accent-hover": "#2f90d3",
     "--st-radius": "20px",            // fenêtre
     "--st-control-radius": "10px",    // champs et boutons
     "--st-bg": "#ffffff",             // une couleur fixée ici vaut aussi en thème sombre
     "--st-fg": "#171717",
     "--st-muted": "#5c5c5c",
     "--st-border": "#ebebeb",
-    "--st-danger": "#ef4444",
+    "--st-danger": "#fb3748",
     "--st-success": "#1fc16b",
-    "--st-ai-b": "#ec4899",           // teintes des dégradés animés
-    "--st-ai-c": "#22d3ee"
+    "--st-ai-b": "#3d84f1",           // teintes des dégradés animés
+    "--st-ai-c": "#3eb0f2"
   },
 
   // Formulaire
@@ -286,7 +287,7 @@ Tout se règle dans `target.routing` : par l'app dans son `snapticket.config.jso
 
 `snapticket.config.json` est public, comme tout le code d'un front. Il ne contient aucun secret : l'UUID d'un projet Multica ne donne accès à rien sans le jeton, et le jeton reste dans le hub.
 
-En revanche, **ce que l'app choisit, un visiteur peut le changer** avant l'envoi. Et `origins` arrête les autres sites web, pas un script lancé hors d'un navigateur, qui écrit l'origine qu'il veut. Sur un hub ouvert à tous, quelqu'un pourrait donc créer de faux tickets dans les projets permis, et voir le titre des tickets proches déjà signalés (« Déjà signalé ? ») ou les commenter. Il ne peut ni lire le jeton, ni toucher aux réglages du hub, ni lancer l'agent sans auteur vérifié.
+En revanche, **ce que l'app choisit, un visiteur peut le changer** avant l'envoi. Et `origins` arrête les autres sites web, pas un script lancé hors d'un navigateur, qui écrit l'origine qu'il veut. Sur un hub ouvert à tous, quelqu'un pourrait donc créer de faux tickets dans les projets permis, et voir le titre des tickets proches déjà signalés ou les commenter. Il ne peut ni lire le jeton, ni toucher aux réglages du hub, ni lancer l'agent sans auteur vérifié.
 
 Avant d'exposer un hub :
 
@@ -444,7 +445,7 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
 
   // Retours par IP et par projet. false : pas de limite. Défaut : 30 par 10 min.
   "rateLimit": { "max": 30, "windowMs": 600000 },
-  // Consultations (« Déjà signalé ? », « Mes retours ») par IP et par projet. Défaut : 120 par 10 min.
+  // Consultations (tickets proches, « Mes retours ») par IP et par projet. Défaut : 120 par 10 min.
   "lookupRateLimit": { "max": 120, "windowMs": 600000 },
 
   // Captures par retour, de 1 à 20. Défaut : 5.

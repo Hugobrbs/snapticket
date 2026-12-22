@@ -160,7 +160,7 @@ export interface CommentBody {
   context?: { url?: string; env?: string; release?: string; userAgent?: string };
 }
 
-/** « C'est le même » : le retour devient un commentaire sur le ticket existant. */
+/** « Ajouter à ce ticket » : le retour devient un commentaire sur le ticket existant. */
 export async function addComment(ctx: ApiContext, body: CommentBody, signal?: AbortSignal): Promise<{ url?: string }> {
   const payload = (await call(ctx, "comment", { body, key: true, signal })) as { url?: unknown } | null;
   return safeUrl(payload?.url) ? { url: payload!.url as string } : {};

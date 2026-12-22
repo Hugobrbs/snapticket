@@ -61,6 +61,8 @@ test("une annotation se déplace, se réoriente et s'efface avant l'envoi", asyn
   await pick(page, page.getByTestId("leave-table"));
   await feedback(page).getByRole("button", { name: "Annoter" }).click();
   const canvas = page.locator("canvas");
+  // L'image s'ouvre avec un léger zoom : la mesurer avant la fin décalerait tous les gestes.
+  await page.locator(".annot-frame").evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
   const box = (await canvas.boundingBox())!;
   const drag = async (from: [number, number], to: [number, number]) => {
     await page.mouse.move(box.x + from[0], box.y + from[1]);
@@ -87,7 +89,53 @@ test("une annotation se déplace, se réoriente et s'efface avant l'envoi", asyn
   expect((await tickets(request))[0]!.screenshot?.type).toBe("image/jpeg"); // annotée, donc réencodée
 });
 
-test("« Déjà signalé ? » propose le ticket proche et le commente au lieu d'en créer un", async ({ page, request }) => {
+test("changer de type ne fait pas sauter la fenêtre, et garde le ticket proche ; les étapes jointes se lisent", async ({ page }) => {
+  await report(page, kpi(page, "Masse salariale"), "La masse salariale affiche NaN");
+  await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
+  await pick(page, kpi(page, "Masse salariale"));
+  const dialog = feedback(page);
+  await expect(page.locator(".similar")).toBeVisible();
+  await page.locator(".dialog").evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {}))));
+
+  // Relevé à chaque image pendant le changement : la fenêtre ne bouge pas.
+  const watch = (type: string) =>
+    page.locator(".dialog").evaluate(async (el, type) => {
+      const root = el.getRootNode() as ShadowRoot;
+      const severity = root.querySelector<HTMLElement>(".severity")!;
+      const frames: number[] = [];
+      const snap = () => frames.push(Math.round(el.getBoundingClientRect().height));
+      snap();
+      root.querySelector<HTMLInputElement>(`input[value=${type}]`)!.click();
+      // Aux deux bouts de l'animation, figée : le bloc part de rien ou finit à rien, sans reste qui sauterait.
+      const [animation] = severity.getAnimations();
+      const ends = [0, 319.9].map((at) => {
+        animation!.currentTime = at;
+        return severity.offsetHeight;
+      });
+      animation!.currentTime = 0;
+      const start = performance.now();
+      while (performance.now() - start < 1200) {
+        await new Promise(requestAnimationFrame);
+        snap();
+      }
+      return { frames, closed: Math.min(...ends), opened: Math.max(...ends), severity: !severity.hidden, similar: !root.querySelector<HTMLElement>(".similar")!.hidden };
+    }, type);
+  for (const [type, severity] of [["idea", false], ["bug", true]] as const) {
+    const seen = await watch(type);
+    expect(seen.severity).toBe(severity);
+    expect(seen.similar).toBe(true);
+    expect(new Set(seen.frames).size).toBe(1);
+    expect(seen.closed).toBeLessThanOrEqual(1);
+    expect(seen.opened).toBeGreaterThan(40);
+  }
+
+  await expect(page.locator(".logs")).toBeHidden();
+  await dialog.getByRole("button", { name: "Voir ce qui est joint au retour" }).click();
+  await expect(page.locator(".log").first()).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Envoyer" })).toBeInViewport();
+});
+
+test("« Tickets proches » propose le ticket proche et le commente au lieu d'en créer un", async ({ page, request }) => {
   await report(page, kpi(page, "Masse salariale"), "La masse salariale affiche NaN");
   await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
 
@@ -96,14 +144,15 @@ test("« Déjà signalé ? » propose le ticket proche et le commente au lieu d'
   await pick(page, kpi(page, "Masse salariale"));
   const dialog = feedback(page);
   await dialog.getByPlaceholder(TITLE).fill("Masse salariale à NaN");
-  await expect(dialog.getByText("Déjà signalé ?")).toBeVisible();
+  await expect(dialog.getByText("C'est peut-être déjà signalé")).toBeVisible();
   await expect(dialog.getByText("La masse salariale affiche NaN")).toBeVisible();
   const box = page.locator(".similar");
-  // offsetHeight : la hauteur de mise en page, hors animation d'entrée (transform).
+  // Hors animations d'entrée : un élément encore décalé compterait comme du contenu qui dépasse.
+  await box.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
   const sizes = await box.evaluate((el: HTMLElement) => ({ height: el.offsetHeight, content: el.scrollHeight }));
   expect(sizes.height).toBeGreaterThanOrEqual(sizes.content); // rien de coupé
   expect(sizes.height).toBeGreaterThan(60);
-  await dialog.getByRole("button", { name: "C'est le même" }).click();
+  await dialog.getByRole("button", { name: "Ajouter à ce ticket" }).click();
   await expect(page.getByText("Ajouté au ticket DEMO-1")).toBeVisible();
 
   const list = await tickets(request);

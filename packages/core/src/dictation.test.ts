@@ -382,7 +382,7 @@ describe("dictée : parcours", () => {
     expect((await reportOf(callsTo(fetchMock, null)[0]![1])).title).toBe("");
   });
 
-  it("« C'est le même » sur un retour dicté sans titre : la dictée part dans le commentaire", async () => {
+  it("« Ajouter à ce ticket » sur un retour dicté sans titre : la dictée part dans le commentaire", async () => {
     fetchMock = routed(
       () => Response.json({ id: "1" }, { status: 201 }),
       (url) => {
@@ -401,10 +401,10 @@ describe("dictée : parcours", () => {
     button("Terminer")!.click();
     await vi.waitFor(() => expect(button("Sans capture")).not.toBeNull());
     button("Sans capture")!.click();
-    await vi.waitFor(() => expect(button("C'est le même")).not.toBeNull(), { timeout: 3000 });
+    await vi.waitFor(() => expect(button("Ajouter à ce ticket")).not.toBeNull(), { timeout: 3000 });
     // Sans titre, la recherche de doublons se fait sur la page et le type.
     expect(jsonBody(callsTo(fetchMock, "similar")[0]![1]).title).toBeUndefined();
-    button("C'est le même")!.click();
+    button("Ajouter à ce ticket")!.click();
     await vi.waitFor(() => expect(callsTo(fetchMock, "comment")).toHaveLength(1));
     expect(jsonBody(callsTo(fetchMock, "comment")[0]![1]).message).toBe("Le menu ne se ferme pas");
   });

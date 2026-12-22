@@ -2,6 +2,7 @@ import type { AudioCapture, CaptureHandlers } from "./audio";
 import { styles } from "./dictation-styles";
 import { applyStyles, h, icon, ICONS } from "./dom";
 import type { Messages } from "./i18n";
+import { movable } from "./move";
 import type { Locale } from "./types";
 
 // =============================================================================
@@ -19,6 +20,7 @@ import type { Locale } from "./types";
 // Textes propres à la dictée : chargés avec elle, pas dans le widget de base.
 const fr = {
   title: "Dictée en cours",
+  about: "Où va le son ?",
   preparing: "Préparation du micro…",
   listening: "Parlez : décrivez ce que vous faites et ce qui ne va pas.",
   cloudNote: "La reconnaissance passe par le service en ligne du navigateur : il reçoit le son, seul le texte part dans le retour.",
@@ -50,6 +52,7 @@ const fr = {
 };
 const en: typeof fr = {
   title: "Dictating",
+  about: "Where does the audio go?",
   preparing: "Getting the microphone ready…",
   listening: "Speak: describe what you are doing and what goes wrong.",
   cloudNote: "Recognition uses the browser's online service: it receives the audio, only the text goes into the report.",
@@ -96,6 +99,8 @@ export interface DictationHost {
   locale: Locale;
   nonce?: string;
   position: string;
+  /** Nom de la position mémorisée, ou false : la pastille reste dans son coin. */
+  movable: string | false;
   lang: string;
   cloud: boolean;
   /** Qui transcrit : voir DictationOptions.engine. */
@@ -253,8 +258,18 @@ export function dictate(host: DictationHost): DictationSession {
   const maxMs = Math.min(host.maxDurationMs && host.maxDurationMs > 0 ? host.maxDurationMs : DEFAULT_MAX_DURATION_MS, 3_600_000);
   const Class = classes();
 
-  const panel = h("section", { class: `dictation pos-${host.position}`, role: "region", "aria-label": m.title });
+  const panel = h("section", { class: `dictation pos-${host.position}`, role: "region", "aria-label": m.title, "data-movable": !!host.movable });
   root.append(panel);
+  const stopMove =
+    host.movable &&
+    movable({
+      element: panel,
+      name: host.movable,
+      handle: ".dict-head",
+      ignore: ".tip",
+      // En haut de l'écran, l'infobulle s'ouvre vers le bas.
+      onMoved: (top) => panel.classList.toggle("high", top < 130),
+    });
 
   let engine: Engine = "local";
   let recognition: Recognition | null = null;
@@ -397,6 +412,15 @@ export function dictate(host: DictationHost): DictationSession {
       actions(cancelButton(), button(m.download, () => void install(), true)),
     );
 
+  /** Où va le son : une icône près du titre, le détail au survol, au focus ou au toucher. */
+  const about = (note: string) =>
+    h(
+      "button",
+      { class: "tip", type: "button", "aria-label": m.about, "aria-describedby": "st-dict-about" },
+      icon(ICONS.info),
+      h("span", { class: "tip-text", role: "tooltip", id: "st-dict-about" }, note),
+    );
+
   const showListening = () => {
     show(
       false,
@@ -407,13 +431,13 @@ export function dictate(host: DictationHost): DictationSession {
         // d'enregistrement, visible tant que le micro est ouvert.
         h("span", { class: "mic", "aria-hidden": "true" }, icon(ICONS.mic), h("span", { class: "rec-dot" })),
         h("strong", {}, m.title),
+        engine === "hub" && about(m.hubNote),
         h("span", { class: "wave", "aria-hidden": "true" }, ...Array.from({ length: 5 }, () => h("i"))),
         time,
       ),
       text,
       engine === "hub" && lostNote,
       engine === "cloud" && h("p", { class: "dict-note" }, m.cloudNote),
-      engine === "hub" && h("p", { class: "dict-note" }, m.hubNote),
       actions(captureButton, cancelButton(), button(t.done, finish, true)),
     );
     panel.classList.add("listening");
@@ -827,6 +851,7 @@ export function dictate(host: DictationHost): DictationSession {
     pieces = [];
     closed = true;
     window.removeEventListener("pagehide", cancel);
+    if (stopMove) stopMove();
     panel.remove();
   }
 

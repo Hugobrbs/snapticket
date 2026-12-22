@@ -38,6 +38,8 @@ export function icon(paths: string): SVGSVGElement {
   for (const d of paths.split("|")) {
     const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
     path.setAttribute("d", d);
+    // Longueur ramenée à 1 : une même animation CSS trace n'importe quelle icône.
+    path.setAttribute("pathLength", "1");
     svg.append(path);
   }
   return svg;
@@ -60,6 +62,8 @@ export const ICONS = {
   // Œil barré : l'image ne part pas, la capture reste.
   eyeOff: "M10.6 5.1A10.4 10.4 0 0 1 12 5c5 0 9 4 10 7a13 13 0 0 1-1.7 2.9|M6.6 6.6A13.5 13.5 0 0 0 2 12c1 3 5 7 10 7a9.7 9.7 0 0 0 5.4-1.6|M9.9 9.9a3 3 0 0 0 4.2 4.2|M3 3l18 18",
   check: "M20 6 9 17l-5-5",
+  info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M12 11v5|M12 8h.01",
+  copies: "M9 9h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z|M3 15V5a2 2 0 0 1 2-2h10",
   back: "M19 12H5|M12 19l-7-7 7-7",
   expand: "M6 9l6 6 6-6",
   // Liste cochée : le cahier de recette.
@@ -127,12 +131,63 @@ export function closestDeep(el: Element, selector: string): Element | null {
   return null;
 }
 
+const stillness = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const REVEAL: KeyframeAnimationOptions = { duration: 320, easing: "cubic-bezier(0.4, 0, 0.2, 1)" };
+/** Ouvertures et fermetures en cours, avec ce qu'elles visent. */
+const revealing = new WeakMap<HTMLElement, { show: boolean; animation: Animation }>();
+
+/**
+ * Montre ou cache un bloc en ouvrant sa place peu à peu : ce qui suit glisse au lieu de sauter. L'espace entre
+ * les blocs (gap du parent, en flex) s'ouvre avec lui.
+ */
+export function reveal(el: HTMLElement, show: boolean) {
+  const current = revealing.get(el);
+  if ((current ? current.show : !el.hidden) === show) return;
+  const from = el.hidden ? 0 : el.offsetHeight;
+  const faded = el.hidden ? 0 : Number(getComputedStyle(el).opacity) || 1;
+  if (current) {
+    current.animation.finished?.catch(() => {}); // annulée exprès : pas une erreur dans la console de l'app
+    current.animation.cancel();
+    revealing.delete(el);
+  }
+  if (typeof el.animate !== "function" || stillness() || !el.isConnected) {
+    el.hidden = !show;
+    return;
+  }
+  el.hidden = false;
+  el.style.animation = "none"; // l'entrée de la feuille de style se jouerait en double
+  const full = el.offsetHeight;
+  const { paddingTop, paddingBottom } = getComputedStyle(el);
+  const gap = Number.parseFloat(getComputedStyle(el.parentElement!).rowGap) || 0;
+  const at = (height: number, opacity: number): Keyframe => {
+    const part = full ? height / full : 1;
+    const scaled = (value: string) => `${Number.parseFloat(value) * part || 0}px`;
+    return { height: `${height}px`, marginTop: `${-gap * (1 - part)}px`, paddingTop: scaled(paddingTop), paddingBottom: scaled(paddingBottom), opacity };
+  };
+  el.style.overflow = "hidden";
+  const animation = el.animate([at(from, faded), show ? at(full, 1) : at(0, 0)], REVEAL);
+  revealing.set(el, { show, animation });
+  animation.onfinish = () => {
+    revealing.delete(el);
+    el.style.overflow = "";
+    el.hidden = !show;
+  };
+}
+
+/** Change le contenu d'un bloc visible : sa hauteur suit en douceur. */
+export function resize(el: HTMLElement, change: () => void) {
+  const from = el.offsetHeight;
+  change();
+  if (el.hidden || revealing.has(el) || typeof el.animate !== "function" || stillness() || el.offsetHeight === from) return;
+  el.animate([{ height: `${from}px`, overflow: "hidden" }, { height: `${el.offsetHeight}px`, overflow: "hidden" }], REVEAL);
+}
+
 const LEAVE_MS = 200;
 
 /** Retire un élément après son animation de sortie (classe leaving), sauf si le mouvement est réduit. */
 export function leave(el: HTMLElement, animate: boolean) {
-  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (!animate || reduced || !el.isConnected) {
+  if (!animate || stillness() || !el.isConnected) {
     el.remove();
     return;
   }

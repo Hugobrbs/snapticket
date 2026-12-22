@@ -26,6 +26,7 @@
 | `theme` | `"light"` | `"light"`, `"dark"`, ou `"auto"` pour suivre le système. |
 | `accentColor`, `cssVars` | | Couleur principale, et variables CSS `--st-*` pour reprendre la charte (voir plus bas). |
 | `launcher` | `true` | `false` pour ouvrir le widget depuis votre propre bouton, avec `open()`. |
+| `movable` | `true` | L'utilisateur déplace les boutons, le panneau de recette et la dictée en les glissant, ou aux flèches depuis la poignée. Double-clic sur la poignée : position d'origine. Sa position est retenue dans son navigateur. `false` pour tout figer. |
 | `hotkey` | `"alt+shift+s"` | `mod` = Cmd sur macOS, Ctrl ailleurs. `false` pour désactiver. |
 | `screenshot`, `console`, `network`, `steps` | `true` | Capture, erreurs console, requêtes en échec et étapes de reproduction. |
 | `maxCaptures` | `5` | Captures par retour, de 1 à 20. Le serveur doit en accepter autant (`maxScreenshots`). |
@@ -61,7 +62,7 @@ Pour passer l'utilisateur ou des callbacks, chargez le script sans `data-endpoin
 
 `snapticket.config.json` garde dans le code de l'app tout ce qui ne change pas d'un environnement à l'autre : même forme que les options de `init()`, sans les fonctions. Exemple complet : [README](../README.md#config-dans-le-projet).
 
-- **Clés lues** : `project`, `env`, `release`, `locale`, `position`, `offset`, `accentColor`, `theme`, `cssVars`, `zIndex`, `launcher`, `hotkey`, `askReporter`, `types`, `screenshot`, `console`, `network`, `steps`, `captureDelay`, `maxCaptures`, `review`, `dictation`, `mask`, `target`. `$schema` est ignoré.
+- **Clés lues** : `project`, `env`, `release`, `locale`, `position`, `offset`, `accentColor`, `theme`, `cssVars`, `zIndex`, `launcher`, `movable`, `hotkey`, `askReporter`, `types`, `screenshot`, `console`, `network`, `steps`, `captureDelay`, `maxCaptures`, `review`, `dictation`, `mask`, `target`. `$schema` est ignoré.
 - **Restent dans le code** : `endpoint`, `credentials`, `headers`, `user` et `nonce`, avec l'activation (variable d'environnement, balise ajoutée en préprod). Présentes dans le fichier, elles sont ignorées avec un avertissement, comme une clé inconnue.
 - **`data-config="/snapticket.config.json"`** : le widget télécharge le fichier sur l'origine de la page seulement, redirections comprises. Une autre origine est refusée sans être contactée. Les `data-*` de la balise l'emportent ; `dictation` et `offset` sont fusionnés champ par champ.
 - **Erreur** (réseau, HTTP, JSON invalide, valeur du mauvais type, `project` manquant) : un message dans la console, aucun widget, aucune exception dans la page.
@@ -100,16 +101,18 @@ cssVars: {
 }
 ```
 
-Autres variables : `--st-bg`, `--st-fg`, `--st-muted`, `--st-border`, `--st-danger`, `--st-success`, `--st-shadow`.
+Autres variables : `--st-bg`, `--st-weak` (fonds gris), `--st-fg`, `--st-muted`, `--st-border`, `--st-danger`, `--st-success`, `--st-warning`, `--st-feature` (violet : amélioration, à retester), `--st-shadow`.
 
-`--st-accent-text` est l'accent utilisé comme texte ou contour : liens, choix sélectionné, focus. Il vaut l'accent en thème clair, et un accent éclairci en thème sombre. Fixez-le si votre accent est trop clair pour un fond blanc (un jaune, par exemple).
+Sans réglage, le widget est en bleu `#339be3` sur des gris neutres. Il utilise la police Inter si la page l'a déjà, sinon celle du système : il ne télécharge aucune police.
+
+`--st-accent-text` est l'accent utilisé comme texte ou contour : liens, choix sélectionné, focus. Il reprend l'accent, assombri en thème clair si l'accent est trop clair pour un fond blanc, et éclairci en thème sombre. Fixez-le pour choisir vous-même la teinte. Le texte posé sur l'accent est blanc : avec un accent très clair (un jaune, par exemple), fixez aussi `--st-on-accent` à une couleur foncée.
 
 Animations : le widget anime discrètement ses états à partir de la couleur principale.
 - **Dictée** : micro animé, onde qui suit la voix (son niveau réel quand le hub transcrit), liseré dégradé.
 - **Sélection, capture et envoi** : contour, ligne et bouton dégradés.
 - **Confirmation** : la confirmation s'affiche avec une onde.
 
-Les dégradés mêlent l'accent `--st-ai-a` (l'accent par défaut) à deux teintes voisines, `--st-ai-b` (rose) et `--st-ai-c` (cyan). Remplacez ces trois variables pour d'autres couleurs. Donnez-leur la valeur de l'accent pour un rendu sans dégradé. Si le système demande moins d'animations (`prefers-reduced-motion`), tout reste immobile.
+Les dégradés mêlent l'accent `--st-ai-a` (l'accent par défaut) à deux teintes voisines, `--st-ai-b` (bleu vif) et `--st-ai-c` (bleu ciel). Remplacez ces trois variables pour d'autres couleurs. Donnez-leur la valeur de l'accent pour un rendu sans dégradé. Si le système demande moins d'animations (`prefers-reduced-motion`), tout reste immobile.
 
 ## Frameworks
 
@@ -295,7 +298,7 @@ Trois moteurs, choisis dans cet ordre avec `engine: "auto"` (défaut) :
 
 `engine: "hub"` n'utilise que le hub (jamais un service vocal du navigateur) ; `"browser"` ne le consulte pas. Le micro est coupé à « Terminer », « Annuler », à la fermeture de la page et à `destroy()`.
 
-**Doublons.** À l'ouverture du formulaire et pendant la saisie du titre, le serveur cherche les tickets ouverts du projet proches de celui en cours. Il compare la même page, le même élément ou fichier source, et des mots du titre en commun. Le testeur peut alors choisir « C'est le même » : son message est ajouté en commentaire au ticket existant.
+**Doublons.** À l'ouverture du formulaire et pendant la saisie du titre, le serveur cherche les tickets ouverts du projet proches de celui en cours, quel que soit leur type. Il compare la même page, le même élément ou fichier source, et des mots du titre en commun. Le testeur peut alors choisir « Ajouter à ce ticket » : son message est ajouté en commentaire au ticket existant.
 
 **Mes retours.** Le widget génère une clé aléatoire, gardée dans le navigateur. Le serveur n'en conserve que l'empreinte (SHA-256), et elle seule permet de consulter ses tickets.
 

@@ -361,11 +361,10 @@ describe("comment", () => {
 // -----------------------------------------------------------------------------
 
 describe("similar", () => {
-  it("trouve les tickets proches du même type, encore ouverts, triés par score, 3 au plus", async () => {
+  it("trouve les tickets proches, quel que soit leur type, encore ouverts, triés par score, 3 au plus", async () => {
     const { handler, provider } = setup();
     const samePage = await create(handler, { report: { selection: undefined, title: "Autre chose" } });
-    const sameElement = await create(handler, { report: { title: "Bouton Exporter cassé" } });
-    await create(handler, { report: { type: "idea" } }); // autre type
+    const sameElement = await create(handler, { report: { type: "idea", title: "Bouton Exporter cassé" } });
     const closed = await create(handler);
     await create(handler, { report: { page: { url: "https://recette.acme.test/ailleurs", title: "" }, selection: undefined } });
     provider.tickets.find((t) => t.id === closed.id)!.status = "done";

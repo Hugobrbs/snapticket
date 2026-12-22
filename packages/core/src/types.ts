@@ -175,7 +175,7 @@ export interface SubmitResult {
 /** Statut d'un ticket, ramené à un vocabulaire commun par le serveur. */
 export type TicketStatus = "open" | "in_progress" | "to_validate" | "done" | "closed" | "unknown";
 
-/** Ticket proche du retour en cours (« Déjà signalé ? »). */
+/** Ticket proche du retour en cours (proposé avant l'envoi). */
 export interface SimilarTicket {
   id: string;
   key?: string;
@@ -256,6 +256,8 @@ export interface SnapticketOptions {
   zIndex?: number;
   /** Affiche le bouton flottant. Défaut : true. Sinon, ouvrir avec instance.open(). */
   launcher?: boolean;
+  /** L'utilisateur peut déplacer les boutons, la recette et la dictée ; sa position est retenue. Défaut : true. */
+  movable?: boolean;
   /** Raccourci clavier, ex. "alt+shift+s". false pour désactiver. */
   hotkey?: string | false;
   /** Joint une capture d'écran. Défaut : true. */

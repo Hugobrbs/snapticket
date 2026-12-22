@@ -45,7 +45,7 @@ const SIMILAR = [
   { id: "t-9", title: "Bouton export lent", status: "open", createdAt: "2026-12-02T10:00:00Z" },
 ];
 
-describe("Déjà signalé ?", () => {
+describe("Tickets proches", () => {
   it("cherche à l'ouverture du formulaire, puis à la saisie du titre (anti-rebond 600 ms)", async () => {
     const fetchMock = serve({ similar: () => Response.json({ matches: [] }) });
     instance = init(options());
@@ -85,7 +85,7 @@ describe("Déjà signalé ?", () => {
     expect(signals[1]!.aborted).toBe(false);
   });
 
-  it("encart : clé, titre, statut, lien ; « C'est le même » commente au lieu de créer", async () => {
+  it("encart : clé, titre, statut, lien ; « Ajouter à ce ticket » commente au lieu de créer", async () => {
     const fetchMock = serve({
       similar: () => Response.json({ matches: SIMILAR }),
       comment: () => Response.json({ ok: true, url: "https://multica.test/i/3#c1" }, { status: 201 }),
@@ -94,7 +94,7 @@ describe("Déjà signalé ?", () => {
     instance = init(options({ onSubmitted }));
     instance.open("page");
     await vi.waitFor(() => expect($(".similar").hidden).toBe(false));
-    expect($(".similar-title").textContent).toContain("Déjà signalé ?");
+    expect($(".similar-title").textContent).toContain("C'est peut-être déjà signalé");
     const items = $$(".similar-item");
     expect(items).toHaveLength(2);
     expect(items[0]!.querySelector(".ticket-key")!.textContent).toBe("APP-3");
@@ -129,7 +129,7 @@ describe("Déjà signalé ?", () => {
     instance = init(options());
     instance.open("page");
     await vi.waitFor(() => expect($(".similar").hidden).toBe(false));
-    button("C'est le même")!.click();
+    button("Ajouter à ce ticket")!.click();
     await vi.waitFor(() => expect(callsTo(fetchMock, "comment")).toHaveLength(1));
     expect(jsonBody(callsTo(fetchMock, "comment")[0]![1]).message).toBe("Constaté à nouveau.");
     // Pas d'URL renvoyée : le lien du ticket trouvé.
@@ -143,10 +143,10 @@ describe("Déjà signalé ?", () => {
     instance.open("page");
     await vi.waitFor(() => expect($(".similar").hidden).toBe(false));
     type($("input[name=title]"), "Export vide");
-    button("C'est le même")!.click();
+    button("Ajouter à ce ticket")!.click();
     await vi.waitFor(() => expect(onError).toHaveBeenCalled());
     expect($(".error").textContent).toContain("L'ajout au ticket a échoué");
-    expect(button("C'est le même")!.disabled).toBe(false);
+    expect(button("Ajouter à ce ticket")!.disabled).toBe(false);
     expect($<HTMLInputElement>("input[name=title]").value).toBe("Export vide");
   });
 
@@ -372,6 +372,28 @@ describe("rapport : étapes de reproduction", () => {
     await vi.waitFor(() => expect(callsTo(fetchMock, null)).toHaveLength(1));
     const body = callsTo(fetchMock, null)[0]![1].body as FormData;
     expect(JSON.parse(await (body.get("report") as Blob).text()).steps).toBeUndefined();
+  });
+
+  it("« Voir » montre ce qui part, étape par étape, et le relit à chaque ouverture", async () => {
+    serve({});
+    instance = init(options());
+    document.querySelector<HTMLButtonElement>("#export")!.click();
+    instance.open("page");
+    await flush();
+    const toggle = $<HTMLButtonElement>(".log-toggle");
+    const logs = $(".logs");
+    expect(logs.hidden).toBe(true);
+    toggle.click();
+    expect(logs.hidden).toBe(false);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const before = $$(".log").length;
+    expect($$(".log").at(-1)!.textContent).toMatch(/^Clic.*Exporter/);
+    toggle.click();
+    await vi.waitFor(() => expect(logs.hidden).toBe(true)); // après sa fermeture animée
+    document.querySelector<HTMLButtonElement>("#export")!.click();
+    toggle.click();
+    expect($$(".log")).toHaveLength(before + 1);
+    expect($("label.check").textContent).toContain(String(before + 1));
   });
 
   it("option steps: false : rien n'est enregistré", async () => {

@@ -34,6 +34,7 @@
     },
     "zIndex": { "type": "integer", "description": "Défaut : 2147483000." },
     "launcher": { "type": "boolean", "description": "Affiche le bouton flottant. Défaut : true." },
+    "movable": { "type": "boolean", "description": "L'utilisateur peut déplacer les boutons, la recette et la dictée. Défaut : true." },
     "hotkey": {
       "description": "Raccourci clavier, ex. \"alt+shift+s\" (mod = Cmd sur macOS, Ctrl ailleurs). false pour le désactiver.",
       "anyOf": [{ "type": "string" }, { "const": false }]

@@ -20,7 +20,7 @@ import {
 import { captureViewport, preloadCapture, type Screenshot } from "./capture";
 import { acquireRecorder, collectEnvironment, redactUrl, type Recorder } from "./context";
 import type { DictationResult, DictationSession } from "./dictation";
-import { applyStyles, h, icon, ICONS, leave, pageNonce, trapFocus, TYPE_ICONS } from "./dom";
+import { applyStyles, h, icon, ICONS, leave, pageNonce, trapFocus, TYPE_ICONS, reveal } from "./dom";
 import { deepElementAt, describeElement, hoverLabel } from "./element";
 import { messages, resolveLocale, type Messages } from "./i18n";
 import { cleanMetadata, clip, LIMITS } from "./limits";
@@ -32,6 +32,8 @@ import { styles } from "./styles";
 import { SubmitError, sendReport, uuid } from "./submit";
 import { fingerprint, listReview, getReview, sendReview, type ReviewTicket } from "./review-api";
 import type { ReviewMemory } from "./review";
+import { grip, movable } from "./move";
+import { technicalChoice } from "./technical";
 import { busy, similarBox, type SimilarBox } from "./tickets";
 import type {
   CaptureEntry,
@@ -201,6 +203,9 @@ export class Widget {
   private readonly reviewButton: HTMLButtonElement | null = null;
   /** Panneau « Recette » ouvert. */
   private review: { destroy(): void } | null = null;
+  /** Arrêt du déplacement : des boutons, et du panneau ouvert (recette ou dictée). */
+  private stopMoveDock: (() => void) | null = null;
+  private stopMovePanel: (() => void) | null = null;
   private readonly reviewMemory: ReviewMemory & { open?: boolean };
   /** Sélecteur des zones sensibles : masquées sur la capture, texte jamais envoyé. */
   private readonly mask: string;
@@ -335,8 +340,16 @@ export class Widget {
             h("b", { class: "review-count", hidden: true, "aria-hidden": "true" }),
           )
         : null;
-      this.dock = h("div", { class: `dock pos-${this.position}` }, this.reviewButton, this.dictateButton, this.launcher);
+      this.dock = h(
+        "div",
+        { class: `dock pos-${this.position}` },
+        this.canMove && grip(this.t.move, this.t.moveHint),
+        this.reviewButton,
+        this.dictateButton,
+        this.launcher,
+      );
       this.root.append(this.dock);
+      if (this.canMove) this.stopMoveDock = movable({ element: this.dock, name: `${options.project}:dock` });
     }
 
     this.api = {
@@ -421,6 +434,10 @@ export class Widget {
   /** Cahier de recette demandé par l'app : la colonne est dans target.review. */
   private get canReview(): boolean {
     return this.options.review !== false && !!this.options.target?.review && typeof this.options.target.review === "object";
+  }
+
+  private get canMove(): boolean {
+    return this.options.movable !== false;
   }
 
   private get position() {
@@ -545,6 +562,7 @@ export class Widget {
     clearTimeout(this.toastTimer);
     clearTimeout(this.mineTimer);
     window.removeEventListener("keydown", this.onWindowKeydown, true);
+    this.stopMoveDock?.();
     this.stopShield();
     this.layers.destroy();
     // L'enregistreur s'arrête quelques secondes plus tard, si aucun widget ne le reprend.
@@ -959,9 +977,9 @@ export class Widget {
 
     const hasSeverity = () => this.types.find((type) => type.id === draft.type)?.severity === true;
 
-    const severityField = h(
+    const severityChoice = h(
       "fieldset",
-      { hidden: !hasSeverity() },
+      {},
       h("legend", {}, t.severity),
       h(
         "div",
@@ -980,6 +998,8 @@ export class Widget {
         ),
       ),
     );
+    // Dans un bloc : Safari ne réduit jamais un fieldset sous la hauteur de sa légende.
+    const severityField = h("div", { class: "severity", hidden: !hasSeverity() }, severityChoice);
 
     const typeField = h(
       "fieldset",
@@ -996,9 +1016,8 @@ export class Widget {
             draft.type === type.id,
             () => {
               draft.type = type.id;
-              severityField.hidden = !hasSeverity();
+              reveal(severityField, hasSeverity());
               syncDescription();
-              this.scheduleSimilar(); // les doublons se cherchent parmi les tickets du même type
             },
             Object.hasOwn(TYPE_ICONS, type.id) && icon(TYPE_ICONS[type.id]!),
           ),
@@ -1042,14 +1061,10 @@ export class Widget {
     const askReporter = this.options.askReporter !== false && !this.user?.email && !this.user?.name;
     const reporterRow = askReporter ? this.renderReporterFields(draft) : null;
 
-    const technical = h("input", { type: "checkbox", name: "technical" });
-    technical.checked = draft.technical;
-    technical.addEventListener("change", () => {
-      draft.technical = technical.checked;
+    // Le testeur voit ce qui part : le compte exact, et le détail s'il le demande.
+    const technical = technicalChoice(t, this.recorder, draft.technical, (checked) => {
+      draft.technical = checked;
     });
-
-    // Le testeur voit ce qui part : le compte exact plutôt qu'une promesse générale.
-    const attached = t.technicalCount(this.recorder.steps().length, this.recorder.console().length, this.recorder.network().length);
 
     const error = h("p", { class: "error", role: "alert", hidden: true });
     const sendButton = h("button", { class: "btn primary", type: "submit" }, ...sendLabel(t));
@@ -1075,12 +1090,13 @@ export class Widget {
           reporterRow,
         ),
       ),
+      technical.details,
       h(
         "div",
         { class: "actions" },
         // Dans le pied de la fenêtre, toujours visible : l'erreur ne se cache pas sous le défilement.
         error,
-        h("label", { class: "check", title: t.technical }, technical, h("span", {}, attached ? t.attach(attached) : t.technical)),
+        technical.choice,
         h("button", { class: "btn", type: "button", onclick: () => this.abandon() }, t.cancel),
         sendButton,
       ),
@@ -1118,7 +1134,7 @@ export class Widget {
         ),
         h(
           "button",
-          { class: "icon-btn", type: "button", "aria-label": t.close, title: t.close, onclick: () => this.abandon() },
+          { class: "icon-btn", "data-motion": "close", type: "button", "aria-label": t.close, title: t.close, onclick: () => this.abandon() },
           icon(ICONS.close),
         ),
       ),
@@ -1149,7 +1165,7 @@ export class Widget {
     // Retour d'un ajout de capture : sa légende ; sinon le titre, ou la dictée à relire s'il est déjà prérempli.
     const focus = added ? dialog.querySelector<HTMLElement>(".caption") : null;
     (focus ?? title).focus({ preventScroll: true });
-    // Déjà signalé ? Première recherche dès l'ouverture : page et élément suffisent souvent.
+    // Tickets proches. Première recherche dès l'ouverture : page et élément suffisent souvent.
     void this.querySimilar();
   }
 
@@ -1446,6 +1462,7 @@ export class Widget {
       locale: this.locale,
       nonce: this.nonce,
       position: this.position,
+      movable: this.canMove && `${this.options.project}:dictation`,
       lang,
       cloud: options.cloud === true,
       engine: options.engine === "hub" || options.engine === "browser" ? options.engine : "auto",
@@ -1516,7 +1533,7 @@ export class Widget {
   }
 
   // ---------------------------------------------------------------------------
-  // Déjà signalé ?
+  // Tickets proches
   // ---------------------------------------------------------------------------
 
   private scheduleSimilar() {
@@ -1559,7 +1576,7 @@ export class Widget {
     }
   }
 
-  /** « C'est le même » : le retour devient un commentaire sur le ticket existant, au lieu d'un nouveau ticket. */
+  /** « Ajouter à ce ticket » : le retour devient un commentaire sur le ticket existant, au lieu d'un nouveau ticket. */
   private async sendDuplicate(match: SimilarTicket, button: HTMLButtonElement) {
     if (this.state !== "editing" || !this.draft || !this.dialog) return;
     const draft = this.draft;
@@ -1736,6 +1753,7 @@ export class Widget {
     this.reviewMemory.open = true;
     this.saveReviewMemory();
     const panel = reviewPanel({
+      movable: this.canMove,
       t: this.t,
       locale: this.locale,
       root: this.root,
@@ -1760,10 +1778,25 @@ export class Widget {
     this.host.toggleAttribute("data-reviewing", true); // les notifications se posent à côté du panneau
     this.panel = panel.element;
     this.root.append(panel.element);
+    if (this.canMove) {
+      const { element } = panel;
+      this.stopMovePanel = movable({
+        element,
+        name: `${this.options.project}:review`,
+        handle: "header",
+        ignore: ".icon-btn",
+        byTop: true,
+        // Déplié, il rétrécit en descendant, sans passer sous une hauteur utile.
+        height: () => (element.classList.contains("folded") ? element.offsetHeight : 320),
+        // Écran étroit : le panneau est un bandeau en bas de l'écran.
+        enabled: () => innerWidth > 560,
+      });
+    }
     if (focus) panel.focus();
   }
 
   private closeReview() {
+    if (this.review) this.stopMovePanel?.();
     this.review?.destroy();
     this.review = null;
     this.host.removeAttribute("data-reviewing");
@@ -1796,8 +1829,14 @@ export class Widget {
     const waiting = tickets.filter(({ state }) => state === "pending" || state === "retest" || state === "answered").length;
     const count = this.reviewButton?.querySelector<HTMLElement>(".review-count");
     if (!count) return;
-    count.textContent = waiting > 99 ? "99+" : String(waiting);
-    count.hidden = waiting === 0;
+    const text = waiting > 99 ? "99+" : String(waiting);
+    if (count.textContent !== text) {
+      // Remplacé, pas réécrit : la pastille rebondit à chaque nouveau nombre.
+      const next = count.cloneNode() as HTMLElement;
+      next.textContent = text;
+      count.replaceWith(next);
+      next.hidden = waiting === 0;
+    }
     const { title, toTest } = this.t.review;
     this.reviewButton!.setAttribute("aria-label", waiting ? `${title} (${toTest(waiting)})` : title);
   }
@@ -2022,12 +2061,12 @@ export class Widget {
     const toast = h(
       "div",
       { class: `toast pos-${this.position}`, role: "status" },
-      h("span", { class: options.tone === "pending" ? "dot pending" : "dot" }),
+      options.tone === "pending" ? h("span", { class: "dot pending" }) : h("span", { class: "dot" }, icon(ICONS.check)),
       h("span", {}, message),
       link,
       h(
         "button",
-        { class: "icon-btn", type: "button", "aria-label": this.t.close, onclick: () => leave(toast, true) },
+        { class: "icon-btn", "data-motion": "close", type: "button", "aria-label": this.t.close, onclick: () => leave(toast, true) },
         icon(ICONS.close),
       ),
     );
@@ -2077,7 +2116,7 @@ export class Widget {
 
   private accent(): string {
     const value = getComputedStyle(this.host).getPropertyValue("--st-accent").trim();
-    return value || this.options.accentColor || "#4f46e5";
+    return value || this.options.accentColor || "#339be3";
   }
 }
 
