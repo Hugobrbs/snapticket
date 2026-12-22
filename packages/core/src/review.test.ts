@@ -194,6 +194,103 @@ describe("panneau de recette", () => {
     expect($('[data-check="0-1"]').getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("ticket commencé : « En cours » dans la fiche et la liste, en tête, même dans un nouvel onglet", async () => {
+    start();
+    await openTicket();
+    expect($(".review-detail .state, .review-panel .state").textContent).toBe("À tester");
+    $<HTMLElement>('[data-check="0-1"]').click();
+    expect($(".review-panel .state-started").textContent).toBe("En cours 1/2");
+    $<HTMLElement>(".review-panel [aria-label='Retour']")?.click();
+    instance!.destroy();
+    sessionStorage.clear(); // nouvel onglet
+    start();
+    await open();
+    expect($$(".review-row .state").map((el) => el.textContent)).toEqual(["Réponse reçue", "En cours 1/2", "À retester", "Question en attente", "Bug signalé", "Validé"]);
+    $<HTMLElement>('[data-ticket="t2"]').click();
+    await vi.waitFor(() => expect($('[data-check="0-1"]')).toBeTruthy());
+    $<HTMLElement>('[data-check="0-1"]').click(); // avis retiré : plus commencé
+    expect($(".review-panel .state").textContent).toBe("À tester");
+  });
+
+  it("question envoyée : elle est tout de suite dans le fil, et n'y rejoue pas son entrée quand le serveur la renvoie", async () => {
+    start();
+    await openTicket();
+    button("Question")!.click();
+    type($<HTMLTextAreaElement>(".composer textarea"), "Et la TVA ?");
+    $<HTMLFormElement>(".composer").dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect($(".bubble.new")?.textContent).toContain("Et la TVA ?"));
+    current = detail({ state: "question", messages: [{ id: "srv", author: "tester", outcome: "question", text: "Et la TVA ?", createdAt: "2026-12-01T00:00:00Z" }] });
+    await vi.waitFor(() => expect($(".bubble.new")).toBeNull(), { timeout: 2000 });
+    expect($$(".bubble")).toHaveLength(1);
+  });
+
+  it("réponse de l'agent : on répond dessous, Entrée envoie, et le texte survit à un rafraîchissement", async () => {
+    current = detail({ state: "answered", messages: [
+      { id: "1", author: "tester", outcome: "question", text: "Et la TVA ?", createdAt: "" },
+      { id: "2", author: "agent", name: "Robin", text: "Sur quelle page ?", createdAt: "" },
+    ] });
+    start();
+    await openTicket();
+    const input = () => $<HTMLTextAreaElement>(".reply textarea");
+    expect(input().placeholder).toBe("Répondre à Robin");
+    expect($<HTMLButtonElement>(".reply-send").disabled).toBe(true);
+    input().focus();
+    type(input(), "Le panier");
+    $<HTMLElement>('[data-check="0-1"]').click(); // tout est redessiné
+    expect(input().value).toBe("Le panier");
+    const press = (shiftKey: boolean) => input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true, cancelable: true }));
+    press(true);
+    await flush();
+    expect(callsTo(mock, "review-question")).toHaveLength(0);
+    press(false);
+    await vi.waitFor(() => expect($(".review-notice").textContent).toBe("Réponse envoyée à l'agent."));
+    expect(jsonBody(callsTo(mock, "review-question")[0]![1])).toMatchObject({ ticketId: "t2", message: "Le panier", reply: true });
+    expect($$(".bubble").at(-1)!.textContent).toContain("Le panier");
+    expect(input()).toBeNull(); // la balle est chez l'agent
+    expect($(".waiting")).toBeTruthy();
+  });
+
+  it("réponse refusée : le texte reste, prêt à repartir", async () => {
+    current = detail({ state: "answered", messages: [{ id: "2", author: "agent", text: "Où ?", createdAt: "" }] });
+    start();
+    await openTicket();
+    writes = { status: 502, body: { error: "non" } as never };
+    type($<HTMLTextAreaElement>(".reply textarea"), "Le panier");
+    $<HTMLFormElement>(".reply").dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect($(".review-notice").hidden).toBe(false));
+    expect($<HTMLTextAreaElement>(".reply textarea").value).toBe("Le panier");
+    expect($<HTMLButtonElement>(".reply-send").disabled).toBe(false);
+  });
+
+  it("beaucoup de tickets : des groupes, ce qui attend le testeur d'abord, et des pages", async () => {
+    const states = ["validated", "pending", "answered"] as const;
+    const many = Array.from({ length: 45 }, (_, i) => ({ ...rows()[0]!, id: `m${i}`, key: `APP-${i}`, title: `Ticket ${i}`, state: states[i % 3]! }));
+    vi.stubGlobal("fetch", routed(() => Response.json({}), (url) => (url.searchParams.get("action") === "review" ? Response.json({ tickets: many, truncated: false }) : Response.json({ ticket: current }))));
+    start();
+    await open();
+    const groups = () => $$(".review-group h3").map((el) => el.textContent);
+    expect(groups()).toEqual(["Réponses reçues15", "À tester15"]);
+    expect($$(".review-row")).toHaveLength(20);
+    expect($(".review-pager").textContent).toBe("1 à 20 sur 45");
+    expect($<HTMLButtonElement>('[data-page="-1"]').disabled).toBe(true);
+    $<HTMLElement>('[data-page="1"]').click();
+    expect(groups()).toEqual(["À tester15", "Validés15"]);
+    $<HTMLElement>('[data-page="1"]').click();
+    expect($(".review-pager").textContent).toBe("41 à 45 sur 45");
+    expect($$(".review-row")).toHaveLength(5);
+    $<HTMLElement>('[data-filter="validated"]').click();
+    expect($(".review-pager")).toBeNull();
+    expect(groups()).toEqual([]); // un seul groupe : le filtre suffit
+  });
+
+  it("envoi refusé par la limite : le temps à attendre est dit", async () => {
+    start();
+    await openTicket();
+    writes = { status: 429, body: { error: "Too many", retryInMs: 120_000 } as never };
+    button("Valider")!.click();
+    await vi.waitFor(() => expect($(".review-notice").textContent).toContain("Réessayez dans 2 min"));
+  });
+
   it("autre testeur après un rechargement : ni ses avis ni son ticket", async () => {
     for (const late of [false, true]) {
       sessionStorage.clear();
@@ -206,6 +303,7 @@ describe("panneau de recette", () => {
       await wait(250);
       expect($(".review-panel")).toBeNull();
       expect(sessionStorage.getItem("snapticket:review:app")).not.toContain("t2");
+      expect(localStorage.getItem("snapticket:review:app")).not.toContain("t2");
       instance!.destroy();
     }
   });
@@ -221,7 +319,7 @@ describe("panneau de recette", () => {
     await vi.waitFor(() => expect($(".dialog.report")).toBeTruthy());
     expect($(".dialog h2").textContent).toBe("Bug sur APP-2");
     expect($(".types")).toBeNull();
-    expect(callsTo(mock, "similar")).toHaveLength(0);
+    expect($(".picker")).toBeNull(); // déjà rattaché à un ticket
     type($<HTMLInputElement>("input.title"), "Le fichier est vide");
     submitForm();
     await vi.waitFor(() => expect(callsTo(mock, null)).toHaveLength(1));

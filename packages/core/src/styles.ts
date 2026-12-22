@@ -114,8 +114,7 @@ button { cursor: pointer; }
 /* Icônes tracées --------------------------------------------------------------- */
 /* pathLength vaut 1 (dom.ts) : le trait se dessine de 0 à 1, quelle que soit l'icône. */
 .dialog .badge svg path, .launcher:hover svg path, .dictate:hover svg path, .btn:hover > svg path,
-.toast .dot svg path, .review-panel .badge svg path, .is-fresh .verdict[aria-pressed="true"] svg path,
-.similar-title svg path { animation: st-draw 0.6s var(--st-ease) backwards; }
+.toast .dot svg path, .review-panel .badge svg path, .is-fresh .verdict[aria-pressed="true"] svg path { animation: st-draw 0.6s var(--st-ease) backwards; }
 .dialog .badge svg path { animation-duration: 0.9s; animation-delay: 0.2s; }
 .toast .dot svg path { animation-delay: 0.25s; }
 
@@ -908,44 +907,61 @@ textarea.input { border-radius: calc(var(--st-control-radius) + 2px); min-height
 .ticket-link { color: var(--st-accent-text); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; }
 .ticket-link:hover { text-decoration: underline; }
 
-/* Tickets proches ---------------------------------------------------------------- */
-/*
- * Pas d'overflow: hidden ici : dans une grille défilante, il ramènerait la hauteur minimale du bloc à 0 et la
- * ligne l'écraserait.
- */
-.similar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  padding: 12px;
-  border-radius: 14px;
-  background: var(--st-weak);
-  box-shadow: 0 0 0 1px var(--st-border) inset;
+/* Ajouter à un ticket existant ------------------------------------------------- */
+.picker { display: flex; flex-direction: column; margin-bottom: -4px; }
+.picker-open {
+  display: inline-flex; align-items: center; align-self: flex-start; gap: 6px; height: 28px; margin: 0 -8px; padding: 0 8px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--st-accent-text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
+  transition: background-color 0.2s ease;
 }
-.similar-title { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 8px; margin: 0; font-size: 13px; color: var(--st-muted); }
-.similar-title svg { width: 16px; height: 16px; color: var(--st-accent-text); }
-.similar-title strong { font-size: 14px; font-weight: 500; color: var(--st-fg); }
-.similar-title span { grid-column: 1 / -1; }
-.similar-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; padding: 0; list-style: none; }
-/* Le titre d'abord, en entier (deux lignes) : c'est lui qui dit si c'est le même problème. */
-.similar-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 10px 10px 12px;
-  border-radius: 10px;
-  background: var(--st-bg);
-  box-shadow: 0 0 0 1px var(--st-border) inset;
-  animation: st-rise 0.4s var(--st-ease) 0.08s both;
+.picker-open:hover { background: var(--st-accent-soft); }
+.picker-open svg { width: 15px; height: 15px; transition: transform 0.35s var(--st-spring); }
+.picker-open:hover svg { transform: scale(1.15) rotate(-8deg); }
+.finder-field { position: relative; display: flex; align-items: center; }
+.finder-field > svg { position: absolute; left: 12px; width: 16px; height: 16px; color: var(--st-muted); pointer-events: none; }
+.finder-field .input { padding: 9px 44px 9px 36px; }
+.finder-field .icon-btn { position: absolute; right: 4px; }
+/* Recherche en cours : la loupe balaie le champ. */
+.finder.busy .finder-field > svg { color: var(--st-accent-text); animation: st-search 0.9s ease-in-out infinite; }
+@keyframes st-search { 50% { transform: translate(3px, -2px) rotate(14deg); } }
+.finder-list { max-height: 232px; margin: 0; padding: 6px 0 0; overflow-y: auto; list-style: none; overscroll-behavior: contain; }
+.finder-item {
+  display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 9px; cursor: pointer;
+  transition: background-color 0.15s ease; animation: st-rise 0.35s var(--st-ease) both;
 }
-.similar-item:nth-child(n + 2) { animation-delay: 0.14s; }
-.similar-item .btn { flex-shrink: 0; }
-.similar-main { display: grid; flex: 1; gap: 6px; min-width: 0; }
-.similar-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-weight: 500; }
-.similar-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-@media (max-width: 480px) {
-  .similar-item { flex-direction: column; align-items: stretch; }
+.finder-item:nth-child(2) { animation-delay: 40ms; }
+.finder-item:nth-child(3) { animation-delay: 80ms; }
+.finder-item:nth-child(n + 4) { animation-delay: 120ms; }
+.finder-item[aria-selected="true"] { background: var(--st-accent-soft); }
+.finder-title { flex: 1; min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.finder-note { margin: 0; padding: 6px 2px 0; color: var(--st-muted); font-size: 12px; }
+.chosen { display: flex; align-items: center; gap: 12px; padding: 10px 8px 10px 12px; border-radius: 12px; background: var(--st-accent-soft); box-shadow: 0 0 0 1px color-mix(in srgb, var(--st-accent) 35%, transparent) inset; }
+.chosen-dot { display: grid; place-items: center; flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; background: var(--st-accent-text); color: var(--st-bg); animation: st-pop 0.45s var(--st-spring) both; }
+.chosen-dot svg { width: 14px; height: 14px; }
+.chosen-dot svg path { animation: st-draw 0.5s var(--st-ease) 0.15s backwards; }
+.chosen-main { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.chosen-label { display: flex; flex-wrap: wrap; gap: 0 8px; color: var(--st-muted); font-size: 12px; }
+.chosen-label .ticket-link { font-size: 12px; }
+.chosen-ticket { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chosen-title { min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Envois restants, dans l'en-tête du formulaire. */
+.limit { display: inline-flex; align-items: center; flex-shrink: 0; gap: 6px; height: 26px; margin: 0; padding: 0 9px 0 7px; border-radius: 99px; background: var(--st-weak); color: var(--st-muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: help; animation: st-fade 0.4s ease both; }
+.limit i {
+  width: 14px; height: 14px; border-radius: 50%; color: var(--st-accent);
+  background: conic-gradient(currentColor calc(var(--st-part, 1) * 1turn), color-mix(in srgb, currentColor 22%, transparent) 0);
+  -webkit-mask: radial-gradient(circle, transparent 4px, #000 4.5px); mask: radial-gradient(circle, transparent 4px, #000 4.5px);
 }
+.limit b { display: none; font-weight: 600; }
+@media (max-width: 560px) {
+  .limit b { display: inline; }
+  .limit span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .dialog .btn.primary kbd { display: none; }
+}
+.limit.low { background: color-mix(in srgb, var(--st-warning) 12%, transparent); color: var(--st-warning-text); }
+.limit.low i { color: var(--st-warning); }
+.limit.full { background: color-mix(in srgb, var(--st-danger) 12%, transparent); color: var(--st-danger-text); }
+.limit.full i { color: var(--st-danger); }
 
 @keyframes st-fade { from { opacity: 0; } }
 @keyframes st-fade-out { to { opacity: 0; } }

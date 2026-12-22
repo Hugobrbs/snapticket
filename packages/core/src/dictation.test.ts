@@ -6,7 +6,7 @@ vi.mock("./capture", async () => {
 });
 
 import { init } from "./index";
-import { $, button, callsTo, jsonBody, reportOf, routed, shadow, submitForm } from "./test-utils";
+import { $, button, callsTo, jsonBody, reportOf, routed, shadow, submitForm, type } from "./test-utils";
 import type { SnapticketInstance, SnapticketOptions } from "./types";
 import { dictationLang } from "./widget";
 
@@ -382,17 +382,13 @@ describe("dictée : parcours", () => {
     expect((await reportOf(callsTo(fetchMock, null)[0]![1])).title).toBe("");
   });
 
-  it("« Ajouter à ce ticket » sur un retour dicté sans titre : la dictée part dans le commentaire", async () => {
+  it("retour dicté sans titre, ajouté à un ticket existant : la dictée part avec le retour", async () => {
     fetchMock = routed(
-      () => Response.json({ id: "1" }, { status: 201 }),
-      (url) => {
-        const action = url.searchParams.get("action");
-        if (action === "similar") {
-          return Response.json({ matches: [{ id: "t1", title: "Menu bloqué", status: "open", createdAt: "2026-01-01T00:00:00Z" }] });
-        }
-        if (action === "comment") return Response.json({ url: "https://tickets.test/1" });
-        return Response.json({ error: "inconnu" }, { status: 404 });
-      },
+      () => Response.json({ id: "t1", key: "APP-1" }, { status: 201 }),
+      (url) =>
+        url.searchParams.get("action") === "search"
+          ? Response.json({ matches: [{ id: "t1", key: "APP-1", title: "Menu bloqué", status: "open", createdAt: "2026-01-01T00:00:00Z" }] })
+          : Response.json({ error: "inconnu" }, { status: 404 }),
     );
     vi.stubGlobal("fetch", fetchMock);
     start();
@@ -401,12 +397,14 @@ describe("dictée : parcours", () => {
     button("Terminer")!.click();
     await vi.waitFor(() => expect(button("Sans capture")).not.toBeNull());
     button("Sans capture")!.click();
-    await vi.waitFor(() => expect(button("Ajouter à ce ticket")).not.toBeNull(), { timeout: 3000 });
-    // Sans titre, la recherche de doublons se fait sur la page et le type.
-    expect(jsonBody(callsTo(fetchMock, "similar")[0]![1]).title).toBeUndefined();
-    button("Ajouter à ce ticket")!.click();
-    await vi.waitFor(() => expect(callsTo(fetchMock, "comment")).toHaveLength(1));
-    expect(jsonBody(callsTo(fetchMock, "comment")[0]![1]).message).toBe("Le menu ne se ferme pas");
+    await vi.waitFor(() => expect(button("Ajouter à un ticket existant")).not.toBeNull());
+    button("Ajouter à un ticket existant")!.click();
+    type($("input[name=ticket]"), "menu");
+    await vi.waitFor(() => expect($(".finder-item")).not.toBeNull());
+    $(".finder-item").click();
+    submitForm();
+    await vi.waitFor(() => expect(callsTo(fetchMock, null)).toHaveLength(1));
+    expect(await reportOf(callsTo(fetchMock, null)[0]![1])).toMatchObject({ title: "", duplicateOf: { ticketId: "t1" }, dictation: { transcript: "Le menu ne se ferme pas" } });
   });
 
   it("« Page entière » après coup : la capture rejoint le formulaire", async () => {

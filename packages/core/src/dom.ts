@@ -64,6 +64,10 @@ export const ICONS = {
   check: "M20 6 9 17l-5-5",
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M12 11v5|M12 8h.01",
   copies: "M9 9h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z|M3 15V5a2 2 0 0 1 2-2h10",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z|M20 20l-4-4",
+  send: "M12 19V5|M5 12l7-7 7 7",
+  previous: "M15 18l-6-6 6-6",
+  next: "M9 18l6-6-6-6",
   back: "M19 12H5|M12 19l-7-7 7-7",
   expand: "M6 9l6 6 6-6",
   // Liste cochée : le cahier de recette.
@@ -131,7 +135,8 @@ export function closestDeep(el: Element, selector: string): Element | null {
   return null;
 }
 
-const stillness = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** La personne a demandé moins de mouvement. */
+export const stillness = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const REVEAL: KeyframeAnimationOptions = { duration: 320, easing: "cubic-bezier(0.4, 0, 0.2, 1)" };
 /** Ouvertures et fermetures en cours, avec ce qu'elles visent. */

@@ -50,7 +50,7 @@ export function generateKey(): string | undefined {
   }
 }
 
-export type Action = "similar" | "comment" | "mine" | "validate" | "reopen" | "voice" | "transcribe" | "review" | "review-ticket" | "review-validate" | "review-question";
+export type Action = "search" | "limits" | "mine" | "validate" | "reopen" | "voice" | "transcribe" | "review" | "review-ticket" | "review-validate" | "review-question";
 
 export function actionUrl(endpoint: string, project: string, action: Action): string {
   const base = reportUrl(endpoint, project);
@@ -67,10 +67,18 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Limite d'envois atteinte (429) : temps à attendre. */
+    readonly retryInMs?: number,
   ) {
     super(message);
     this.name = "ApiError";
   }
+}
+
+/** Temps à attendre annoncé par le serveur, un jour au plus. */
+export function retryDelayOf(payload: unknown): number | undefined {
+  const ms = (payload as { retryInMs?: unknown } | null)?.retryInMs;
+  return typeof ms === "number" && ms > 0 ? Math.min(ms, 86_400_000) : undefined;
 }
 
 /** Langue de la dictée transcrite par le serveur (BCP 47). */
@@ -129,7 +137,7 @@ export async function call(ctx: ApiContext, action: Action, options: CallOptions
     const payload: unknown = await res.json().catch(() => null);
     if (!res.ok) {
       const error = (payload as { error?: unknown } | null)?.error;
-      throw new ApiError(typeof error === "string" ? error : `HTTP ${res.status}`, res.status);
+      throw new ApiError(typeof error === "string" ? error : `HTTP ${res.status}`, res.status, retryDelayOf(payload));
     }
     return payload;
   } finally {
@@ -140,30 +148,25 @@ export async function call(ctx: ApiContext, action: Action, options: CallOptions
 
 // -----------------------------------------------------------------------------
 
-export interface SimilarQuery {
-  type: string;
-  title?: string;
-  page: { url: string };
-  selector?: string;
-  source?: string;
+/** Tickets ouverts dont le numéro ou le titre correspond (8 au plus). */
+export async function searchTickets(ctx: ApiContext, query: string, target: Record<string, unknown> | undefined, signal?: AbortSignal): Promise<SimilarTicket[]> {
+  const payload = await call(ctx, "search", { body: { query: clip(query.trim(), LIMITS.title), target }, signal });
+  return list(payload, "matches", 8, parseTicket);
 }
 
-/** Tickets proches du retour en cours (3 au plus). */
-export async function findSimilar(ctx: ApiContext, query: SimilarQuery, signal?: AbortSignal): Promise<SimilarTicket[]> {
-  const payload = await call(ctx, "similar", { body: query, signal });
-  return list(payload, "matches", 3, parseTicket);
+export interface SendLimit {
+  max: number;
+  remaining: number;
+  windowMs: number;
+  /** 0 : aucun envoi compté pour l'instant. */
+  resetInMs: number;
 }
 
-export interface CommentBody {
-  ticketId: string;
-  message: string;
-  context?: { url?: string; env?: string; release?: string; userAgent?: string };
-}
-
-/** « Ajouter à ce ticket » : le retour devient un commentaire sur le ticket existant. */
-export async function addComment(ctx: ApiContext, body: CommentBody, signal?: AbortSignal): Promise<{ url?: string }> {
-  const payload = (await call(ctx, "comment", { body, key: true, signal })) as { url?: unknown } | null;
-  return safeUrl(payload?.url) ? { url: payload!.url as string } : {};
+/** Envois encore permis ; null si le serveur ne limite pas. */
+export async function readLimit(ctx: ApiContext, signal?: AbortSignal): Promise<SendLimit | null> {
+  const value = ((await call(ctx, "limits", { method: "GET", signal })) as { reports?: Partial<SendLimit> | null } | null)?.reports;
+  const fields = [value?.max, value?.remaining, value?.windowMs, value?.resetInMs];
+  return fields.every((field) => typeof field === "number" && field >= 0) ? (value as SendLimit) : null;
 }
 
 /** Tickets signalés avec la clé de ce navigateur (20 au plus, du plus récent). */

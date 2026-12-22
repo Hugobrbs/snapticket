@@ -6,7 +6,7 @@ vi.mock("./capture", async () => {
 });
 
 import { init } from "./index";
-import { $, $$, button, callsTo, flush, header, jsonBody, routed, shadow, type, wait, type FetchHandler } from "./test-utils";
+import { $, $$, button, callsTo, flush, header, jsonBody, reportOf, routed, shadow, submitForm, type, wait, type FetchHandler } from "./test-utils";
 import type { SnapticketInstance, SnapticketOptions } from "./types";
 
 let instance: SnapticketInstance | undefined;
@@ -40,129 +40,171 @@ function serve(actions: Record<string, FetchHandler>, report: FetchHandler = () 
   return fetchMock;
 }
 
-const SIMILAR = [
+const FOUND = [
   { id: "t-3", key: "APP-3", url: "https://multica.test/i/3", title: "Export CSV vide", status: "in_progress", createdAt: "2026-12-01T10:00:00Z" },
   { id: "t-9", title: "Bouton export lent", status: "open", createdAt: "2026-12-02T10:00:00Z" },
 ];
 
-describe("Tickets proches", () => {
-  it("cherche à l'ouverture du formulaire, puis à la saisie du titre (anti-rebond 600 ms)", async () => {
-    const fetchMock = serve({ similar: () => Response.json({ matches: [] }) });
-    instance = init(options());
+describe("Ajouter à un ticket existant", () => {
+  const openForm = async (extra: Partial<SnapticketOptions> = {}) => {
+    instance = init(options(extra));
     instance.open("page");
-    await flush();
-    await vi.waitFor(() => expect(callsTo(fetchMock, "similar")).toHaveLength(1));
-    const [url, first] = callsTo(fetchMock, "similar")[0]!;
-    expect(new URL(url).searchParams.get("project")).toBe("demo");
-    expect(jsonBody(first)).toEqual({ type: "bug", page: { url: location.href } });
-    expect(header(first, "x-snapticket-key")).toBeNull();
+    await vi.waitFor(() => expect($(".picker")).not.toBeNull());
+  };
+  const search = async (query: string) => {
+    if ($(".finder").hidden) button("Ajouter à un ticket existant")!.click();
+    type($("input[name=ticket]"), query);
+  };
+  const key = (name: string, target = $("input[name=ticket]")) => target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, composed: true, cancelable: true }));
+  const sendButton = () => $("button[type=submit]");
 
-    type($("input[name=title]"), "Exp");
-    await wait(300);
+  it("ne cherche rien tout seul ; la frappe cherche, après une pause, dans la cible de l'app", async () => {
+    const fetchMock = serve({ search: () => Response.json({ matches: FOUND }) });
+    await openForm({ target: { projectId: "p" } });
     type($("input[name=title]"), "Export vide");
-    await wait(300);
-    expect(callsTo(fetchMock, "similar")).toHaveLength(1); // toujours dans l'anti-rebond
     await wait(400);
-    expect(callsTo(fetchMock, "similar")).toHaveLength(2);
-    expect(jsonBody(callsTo(fetchMock, "similar")[1]![1]).title).toBe("Export vide");
+    expect(callsTo(fetchMock, "search")).toHaveLength(0);
+    await search("exp");
+    await search("export");
+    await vi.waitFor(() => expect($$(".finder-item")).toHaveLength(2));
+    expect(callsTo(fetchMock, "search")).toHaveLength(1);
+    expect(jsonBody(callsTo(fetchMock, "search")[0]![1])).toEqual({ query: "export", target: { projectId: "p" } });
+    expect($(".finder-note").textContent).toBe("2 tickets trouvés");
   });
 
-  it("annule la recherche précédente quand une nouvelle part", async () => {
+  it("choisir n'envoie rien ; le bouton d'envoi ajoute alors tout le retour au ticket", async () => {
+    const fetchMock = serve({ search: () => Response.json({ matches: FOUND }) }, () => Response.json({ id: "t-3", key: "APP-3" }, { status: 201 }));
+    const onSubmitted = vi.fn();
+    await openForm({ onSubmitted });
+    await search("export");
+    await vi.waitFor(() => expect($$(".finder-item")).toHaveLength(2));
+    $$(".finder-item")[0]!.click();
+    expect($(".chosen").hidden).toBe(false);
+    expect($(".chosen-title").textContent).toBe("Export CSV vide");
+    expect($<HTMLAnchorElement>(".chosen a").href).toBe("https://multica.test/i/3");
+    expect(sendButton().textContent).toContain("Ajouter à APP-3");
+    await flush();
+    expect(callsTo(fetchMock, null)).toHaveLength(0);
+
+    submitForm(); // sans titre : refusé, comme un retour normal
+    expect($(".error").hidden).toBe(false);
+    type($("input[name=title]"), "Export vide");
+    type($("textarea[name=description]"), "Que l'en-tête.");
+    submitForm();
+    await vi.waitFor(() => expect(shadow().querySelector(".toast")?.textContent).toContain("Ajouté au ticket APP-3"));
+    const report = await reportOf(callsTo(fetchMock, null)[0]![1]);
+    expect(report).toMatchObject({ title: "Export vide", description: "Que l'en-tête.", duplicateOf: { ticketId: "t-3" } });
+    expect(report.captures).toHaveLength(1);
+    expect($<HTMLAnchorElement>(".toast a").href).toBe("https://multica.test/i/3");
+    expect(onSubmitted).toHaveBeenCalledTimes(1);
+  });
+
+  it("retirer le ticket : un retour normal repart", async () => {
+    const fetchMock = serve({ search: () => Response.json({ matches: FOUND }) });
+    await openForm();
+    await search("export");
+    await vi.waitFor(() => expect($$(".finder-item")).toHaveLength(2));
+    $$(".finder-item")[1]!.click();
+    expect(sendButton().textContent).toContain("Ajouter au ticket");
+    $<HTMLButtonElement>(".chosen button").click();
+    expect(sendButton().textContent).toContain("Envoyer");
+    type($("input[name=title]"), "Autre");
+    submitForm();
+    await vi.waitFor(() => expect(callsTo(fetchMock, null)).toHaveLength(1));
+    expect((await reportOf(callsTo(fetchMock, null)[0]![1])).duplicateOf).toBeUndefined();
+  });
+
+  it("clavier : flèches, Entrée choisit sans envoyer, Échap ferme la recherche et pas le formulaire", async () => {
+    const fetchMock = serve({ search: () => Response.json({ matches: FOUND }) });
+    await openForm();
+    await search("export");
+    await vi.waitFor(() => expect($$(".finder-item")).toHaveLength(2));
+    key("Escape");
+    expect($(".picker-open").hidden).toBe(false);
+    expect($(".dialog")).not.toBeNull();
+    button("Ajouter à un ticket existant")!.click();
+    key("ArrowDown");
+    expect($("input[name=ticket]").getAttribute("aria-activedescendant")).toBe("st-ticket-1");
+    key("Enter");
+    expect($(".chosen-title").textContent).toBe("Bouton export lent");
+    expect(callsTo(fetchMock, null)).toHaveLength(0);
+  });
+
+  it("annule la recherche précédente ; dit quand rien ne correspond ou que ça échoue ; disparaît si le serveur ne sait pas", async () => {
     const signals: AbortSignal[] = [];
+    let answer: () => Response | Promise<Response> = () => new Promise<Response>(() => {});
     serve({
-      similar: (_url, init) => {
+      search: (_url, init) => {
         signals.push(init.signal!);
-        return new Promise<Response>(() => {});
+        return answer();
       },
     });
-    instance = init(options());
-    instance.open("page");
-    await flush();
-    type($("input[name=title]"), "Export");
-    await wait(650);
-    expect(signals).toHaveLength(2);
+    await openForm();
+    await search("a");
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    answer = () => Response.json({ matches: [] });
+    await search("ab");
+    await vi.waitFor(() => expect($(".finder-note").textContent).toBe("Aucun ticket ouvert ne correspond."));
     expect(signals[0]!.aborted).toBe(true);
-    expect(signals[1]!.aborted).toBe(false);
+    answer = () => Response.json({}, { status: 500 });
+    await search("abc");
+    await vi.waitFor(() => expect($(".finder-note").textContent).toContain("a échoué"));
+    answer = () => Response.json({}, { status: 501 });
+    await search("abcd");
+    await vi.waitFor(() => expect($(".picker").hidden).toBe(true));
   });
 
-  it("encart : clé, titre, statut, lien ; « Ajouter à ce ticket » commente au lieu de créer", async () => {
-    const fetchMock = serve({
-      similar: () => Response.json({ matches: SIMILAR }),
-      comment: () => Response.json({ ok: true, url: "https://multica.test/i/3#c1" }, { status: 201 }),
-    });
-    const onSubmitted = vi.fn();
-    instance = init(options({ onSubmitted }));
-    instance.open("page");
-    await vi.waitFor(() => expect($(".similar").hidden).toBe(false));
-    expect($(".similar-title").textContent).toContain("C'est peut-être déjà signalé");
-    const items = $$(".similar-item");
-    expect(items).toHaveLength(2);
-    expect(items[0]!.querySelector(".ticket-key")!.textContent).toBe("APP-3");
-    expect(items[0]!.querySelector(".similar-text")!.textContent).toBe("Export CSV vide");
-    expect(items[0]!.querySelector(".status")!.textContent).toBe("En cours");
-    expect(items[0]!.querySelector<HTMLAnchorElement>("a")!.href).toBe("https://multica.test/i/3");
-    expect(items[1]!.querySelector("a")).toBeNull();
-    expect($(".sr-only[role=status]").textContent).toBe("2 tickets similaires déjà signalés");
-
+  it("ticket disparu entre-temps : c'est dit, la saisie et le choix restent", async () => {
+    serve({ search: () => Response.json({ matches: FOUND }) }, () => Response.json({ error: "Ticket not found" }, { status: 404 }));
+    await openForm({ onError: vi.fn() });
+    await search("export");
+    await vi.waitFor(() => expect($$(".finder-item")).toHaveLength(2));
+    $$(".finder-item")[0]!.click();
     type($("input[name=title]"), "Export vide");
-    type($("textarea[name=description]"), "Le fichier ne contient que l'en-tête.");
-    items[0]!.querySelector("button")!.click();
-    await vi.waitFor(() => expect(callsTo(fetchMock, "comment")).toHaveLength(1));
-    const [, comment] = callsTo(fetchMock, "comment")[0]!;
-    expect(jsonBody(comment)).toEqual({
-      ticketId: "t-3",
-      message: "Export vide\n\nLe fichier ne contient que l'en-tête.",
-      context: { url: location.href, env: "recette", release: "abc123", userAgent: navigator.userAgent },
-    });
-    expect(header(comment, "x-snapticket-key")).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    await vi.waitFor(() => expect(shadow().querySelector(".toast")?.textContent).toContain("Ajouté au ticket APP-3"));
-    expect($<HTMLAnchorElement>(".toast a").href).toBe("https://multica.test/i/3#c1");
-    expect(callsTo(fetchMock, null)).toHaveLength(0); // aucun nouveau ticket
-    expect(onSubmitted).not.toHaveBeenCalled();
+    submitForm();
+    await vi.waitFor(() => expect($(".error").textContent).toContain("introuvable"));
+    expect(sendButton().textContent).toContain("Ajouter à APP-3");
   });
+});
 
-  it("sans titre ni description, le commentaire dit « Constaté à nouveau. »", async () => {
-    const fetchMock = serve({
-      similar: () => Response.json({ matches: SIMILAR }),
-      comment: () => Response.json({ ok: true }, { status: 201 }),
-    });
+describe("Limite d'envois", () => {
+  const limits = (remaining: number) => ({ limits: () => Response.json({ reports: { max: 30, remaining, windowMs: 600_000, resetInMs: 240_000 } }) });
+  const pill = async (remaining: number) => {
+    serve(limits(remaining));
     instance = init(options());
     instance.open("page");
-    await vi.waitFor(() => expect($(".similar").hidden).toBe(false));
-    button("Ajouter à ce ticket")!.click();
-    await vi.waitFor(() => expect(callsTo(fetchMock, "comment")).toHaveLength(1));
-    expect(jsonBody(callsTo(fetchMock, "comment")[0]![1]).message).toBe("Constaté à nouveau.");
-    // Pas d'URL renvoyée : le lien du ticket trouvé.
-    await vi.waitFor(() => expect($<HTMLAnchorElement>(".toast a").href).toBe("https://multica.test/i/3"));
+    await vi.waitFor(() => expect($(".limit")?.hidden).toBe(false));
+    return $(".limit");
+  };
+
+  it("le formulaire dit ce qui reste, prévient quand il reste peu, puis combien attendre", async () => {
+    expect((await pill(28)).querySelector("span")!.textContent).toBe("28 envois restants");
+    expect($(".limit").title).toContain("30 envois au plus par période de 10 min");
+    instance!.destroy();
+    expect((await pill(1)).classList.contains("low")).toBe(true);
+    expect($(".limit span").textContent).toBe("1 envoi restant");
+    instance!.destroy();
+    expect((await pill(0)).querySelector("span")!.textContent).toBe("Limite atteinte, 4 min");
   });
 
-  it("échec du commentaire : erreur affichée, saisie gardée, bouton rendu", async () => {
-    serve({ similar: () => Response.json({ matches: SIMILAR }), comment: () => Response.json({ error: "x" }, { status: 500 }) });
-    const onError = vi.fn();
-    instance = init(options({ onError }));
+  it("rien si le serveur ne le dit pas", async () => {
+    const fetchMock = serve({});
+    instance = init(options());
     instance.open("page");
-    await vi.waitFor(() => expect($(".similar").hidden).toBe(false));
-    type($("input[name=title]"), "Export vide");
-    button("Ajouter à ce ticket")!.click();
-    await vi.waitFor(() => expect(onError).toHaveBeenCalled());
-    expect($(".error").textContent).toContain("L'ajout au ticket a échoué");
-    expect(button("Ajouter à ce ticket")!.disabled).toBe(false);
-    expect($<HTMLInputElement>("input[name=title]").value).toBe("Export vide");
-  });
-
-  it("silencieux si l'endpoint ne connaît pas l'action, et ne redemande plus", async () => {
-    const fetchMock = serve({}); // tout répond 404
-    const onError = vi.fn();
-    instance = init(options({ onError }));
-    instance.open("page");
-    await vi.waitFor(() => expect(callsTo(fetchMock, "similar")).toHaveLength(1));
+    await vi.waitFor(() => expect(callsTo(fetchMock, "limits")).toHaveLength(1));
     await flush();
+    expect($(".limit").hidden).toBe(true);
+  });
+
+  it("envoi refusé et rien pour le garder : le temps à attendre", async () => {
+    serve({}, () => Response.json({ error: "Too many", retryInMs: 200_000 }, { status: 429 }));
+    vi.stubGlobal("indexedDB", undefined);
+    instance = init(options({ onError: vi.fn() }));
+    instance.open("page");
+    await vi.waitFor(() => expect($("input[name=title]")).not.toBeNull());
     type($("input[name=title]"), "Export vide");
-    await wait(650);
-    expect(callsTo(fetchMock, "similar")).toHaveLength(1);
-    expect($(".similar").hidden).toBe(true);
-    expect($(".error").hidden).toBe(true);
-    expect(onError).not.toHaveBeenCalled();
+    submitForm();
+    await vi.waitFor(() => expect($(".error").textContent).toBe("Limite d'envois atteinte. Réessayez dans 4 min."));
   });
 });
 

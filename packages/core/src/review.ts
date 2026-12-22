@@ -1,5 +1,7 @@
-import { applyStyles, h, icon, ICONS, TYPE_ICONS } from "./dom";
+import { applyStyles, h, icon, ICONS, resize, reveal, stillness, TYPE_ICONS } from "./dom";
+import { ApiError } from "./api";
 import type { Messages } from "./i18n";
+import { minutes } from "./limit";
 import { renderMarkdown } from "./markdown";
 import { fingerprint } from "./review-api";
 import type { ReviewDetail, ReviewInput, ReviewMessage, ReviewOutcome, ReviewState, ReviewTicket } from "./review-api";
@@ -15,7 +17,7 @@ import type { CheckedCriterion, Locale } from "./types";
 // Chargé à la demande. Tout le texte vient du serveur : posé en textContent, liens http(s) seulement.
 // =============================================================================
 
-/** Ce qui survit à une fermeture du panneau, et à un changement de page de l'app (sessionStorage). */
+/** Ce qui survit à une fermeture du panneau et à un changement de page (sessionStorage) ; les avis, aussi à celle de l'onglet (localStorage). */
 export interface ReviewMemory {
   /** Ticket ouvert. */
   ticket?: string;
@@ -26,6 +28,8 @@ export interface ReviewMemory {
    * « - » pas encore jugé).
    */
   checks: Record<string, string>;
+  /** Ticket où un bug vient d'être envoyé par le formulaire : son message s'anime au retour. */
+  sent?: string;
 }
 
 export interface ReviewPanelOptions {
@@ -54,13 +58,15 @@ export interface ReviewPanelOptions {
 type Filter = "all" | "test" | "question" | "bug" | "validated";
 const FILTERS: Record<Filter, ReviewState[]> = {
   all: ["answered", "retest", "pending", "question", "bug", "validated"],
-  test: ["retest", "pending"],
+  test: ["retest", "pending"], // « En cours » compris : commencé, pas encore jugé
   question: ["answered", "question"],
   bug: ["bug"],
   validated: ["validated"],
 };
-/** Ce qui attend le testeur d'abord. */
-const ORDER = FILTERS.all;
+/** Groupes de la liste : ce qui attend le testeur d'abord. « started » : des critères sont déjà jugés. */
+const GROUPS = ["answered", "started", "retest", "pending", "question", "bug", "validated"] as const;
+type Group = (typeof GROUPS)[number];
+const PAGE_SIZE = 20;
 
 const STATE_ICONS: Record<ReviewState, string> = {
   pending: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
@@ -75,6 +81,10 @@ const STATE_ICONS: Record<ReviewState, string> = {
 const POLL_FAST_MS = 20_000;
 const POLL_SLOW_MS = 60_000;
 const FAST_WINDOW_MS = 3 * 60_000;
+/** Après un envoi : le temps que le message arrive dans le fil, puis qu'il soit suivi jusqu'en bas. */
+const SETTLE_MS = 900;
+const FOLLOW_MS = 1500;
+const LOCAL_ID = "local:";
 const STEP = /^(given|when|then|and|but|[ée]tant donn[ée]e?s?|soit|quand|lorsque|alors|et|mais)(?=\s)/i;
 
 export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focus(): void; destroy(): void } {
@@ -85,6 +95,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
   let tickets: ReviewTicket[] | null = null;
   let truncated = false;
   let filter: Filter = "all";
+  let page = 0;
   /** Ticket ouvert ; detail arrive ensuite. */
   let current: ReviewTicket | null = null;
   let detail: ReviewDetail | null = null;
@@ -114,7 +125,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
   const subtitle = h("p", { class: "subtitle" });
   const back = h("button", { class: "icon-btn", "data-motion": "back", type: "button", "aria-label": r.back, title: r.back, onclick: () => openList(true) }, icon(ICONS.back));
   const badge = h("span", { class: "badge", "aria-hidden": "true" }, icon(ICONS.checklist));
-  const fold = h("button", { class: "icon-btn fold", type: "button", "aria-expanded": "true", "aria-label": r.fold, title: r.fold }, icon(ICONS.minimize));
+  const fold = h("button", { class: "icon-btn fold", type: "button", "aria-expanded": "true", "aria-label": r.fold, title: r.fold }, icon(ICONS.expand));
   const body = h("div", { class: "review-body" });
   const foot = h("div", { class: "review-foot", hidden: true });
   const notice = h("p", { class: "review-notice", role: "status", hidden: true });
@@ -124,7 +135,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     h(
       "header",
       {},
-      o.movable && grip(t.move, t.moveHint),
+      o.movable && grip(t.move, t.resizeHint),
       back,
       badge,
       h("div", { class: "heading" }, heading, subtitle),
@@ -136,23 +147,61 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     foot,
   );
 
+  /** Repli ou dépli en cours. */
+  let folding: Animation | null = null;
   fold.addEventListener("click", () => {
+    const from = element.offsetHeight;
+    folding?.finished?.catch(() => {}); // interrompu exprès : pas une erreur dans la console de l'app
+    folding?.cancel();
+    element.classList.remove("folding");
+    element.removeAttribute("data-enter"); // réaffiché, le contenu rejouerait son entrée
     const folded = element.classList.toggle("folded");
     fold.setAttribute("aria-expanded", String(!folded));
     const label = folded ? r.unfold : r.fold;
     fold.setAttribute("aria-label", label);
     fold.title = label;
-    fold.replaceChildren(icon(folded ? ICONS.expand : ICONS.minimize));
+    const to = element.offsetHeight;
+    if (typeof element.animate !== "function" || stillness() || from === to) return;
+    // Près du bas de l'écran, le panneau remonte en s'ouvrant : move.ts suit sa hauteur à chaque image.
+    element.classList.add("folding");
+    folding = element.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 420, easing: "cubic-bezier(0.3, 0.9, 0.3, 1)" });
+    folding.onfinish = () => {
+      folding = null;
+      element.classList.remove("folding");
+    };
   });
 
   const tell = (message: string, tone: "ok" | "warn" = "ok") => {
-    notice.textContent = message;
-    notice.className = `review-notice ${tone}`;
-    notice.hidden = !message;
+    if (message) {
+      resize(notice, () => {
+        notice.textContent = message;
+        notice.className = `review-notice ${tone}`;
+      });
+    }
+    reveal(notice, !!message);
   };
 
-  const pill = (state: ReviewState, changed = false) =>
-    h("span", { class: `state state-${state}${changed ? " changed" : ""}` }, icon(STATE_ICONS[state]), r.states[state]);
+  /** Ticket à tester dont des critères sont déjà jugés : combien, sur combien. */
+  const started = (ticket: ReviewTicket): [done: number, total: number] | null => {
+    if (!FILTERS.test.includes(ticket.state)) return null;
+    // Ticket ouvert : ses critères sont là, des avis périmés (critères réécrits) ne comptent plus.
+    const marks = detail?.id === ticket.id ? verdicts().map((ok) => (ok === undefined ? "-" : "1")) : Array.from(o.memory.checks[ticket.id]?.split(":")[1] ?? "");
+    const done = marks.filter((mark) => mark !== "-").length;
+    return done ? [done, marks.length] : null;
+  };
+
+  const pill = (ticket: ReviewTicket, changed = false) => {
+    const progress = started(ticket);
+    const state = progress ? "started" : ticket.state;
+    const ring = progress && h("i", { class: "state-ring", "aria-hidden": "true" });
+    ring?.style.setProperty("--st-part", String(progress![0] / progress![1]));
+    return h(
+      "span",
+      { class: `state state-${state}${changed ? " changed" : ""}`, title: progress ? r.startedHint : undefined },
+      ring || icon(STATE_ICONS[ticket.state]),
+      progress ? r.started(...progress) : r.states[ticket.state],
+    );
+  };
 
   // --- Mouvement ----------------------------------------------------------------
   // Tout est redessiné à chaque changement : sans ce suivi, les entrées se rejoueraient à chaque clic et à
@@ -176,8 +225,14 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
   let lastDone = "0%";
   /** Critère jugé à l'instant : lui seul s'anime. */
   let judgedIndex = -1;
-  let lastState: ReviewState | undefined;
+  let lastState: ReviewState | "started" | undefined;
   const known = new Set<string>();
+  /** Message envoyé d'ici : montré tout de suite, avant que le serveur ne le rende sous son propre identifiant. */
+  let sent = "";
+  /** Réponse en cours d'écriture sous le dernier message : la même zone à chaque nouveau rendu. */
+  let reply: { id: string; form: HTMLFormElement; input: HTMLTextAreaElement } | null = null;
+  /** Jusque-là, le fil reste en vue : le message envoyé vient d'y arriver. */
+  let followUntil = 0;
 
   const confetti = (pieces: number) => {
     const burst = h("div", { class: "confetti", "aria-hidden": "true" });
@@ -223,7 +278,11 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     }
     const fromList = view.startsWith("list:");
     const fromTicket = view.startsWith("ticket:");
-    const changedFilter = enter(`list:${filter}`, fromList ? "filter" : fromTicket ? "back" : "up") && fromList;
+    const shown = listed();
+    page = Math.min(page, Math.max(0, Math.ceil(shown.length / PAGE_SIZE) - 1)); // la liste a pu raccourcir
+    const [, oldFilter, oldPage] = view.split(":");
+    const turned = fromList && oldFilter === filter ? (Number(oldPage) < page ? "forward" : "back") : "filter";
+    const changedFilter = enter(`list:${filter}:${page}`, fromList ? turned : fromTicket ? "back" : "up") && fromList;
     // Mesuré avant de redessiner : la case choisie glissera depuis cet endroit.
     const before = changedFilter ? body.querySelector<HTMLElement>('.chip[aria-pressed="true"]') : null;
     const origin = before && { left: before.offsetLeft, width: before.offsetWidth };
@@ -244,6 +303,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
             "data-filter": name,
             onclick: () => {
               filter = name;
+              page = 0;
               renderList(`[data-filter="${name}"]`);
             },
           },
@@ -252,16 +312,12 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
         ),
       ),
     );
-    const shown = tickets
-      .filter((ticket) => FILTERS[filter].includes(ticket.state))
-      .sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
     const scroll = body.scrollTop;
     body.replaceChildren(
       bar,
       chips,
-      shown.length
-        ? h("ul", { class: "review-list" }, ...shown.map((ticket) => h("li", {}, row(ticket))))
-        : h("p", { class: "review-empty" }, r.emptyFilter),
+      ...(shown.length ? groupsOf(shown) : [h("p", { class: "review-empty" }, r.emptyFilter)]),
+      ...(shown.length > PAGE_SIZE ? [pager(shown.length)] : []),
       ...(truncated ? [h("p", { class: "review-note" }, r.truncated)] : []),
     );
     body.scrollTop = scroll;
@@ -274,11 +330,60 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     if (focus) body.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
   }
 
+  const groupOf = (ticket: ReviewTicket): Group => (started(ticket) ? "started" : ticket.state);
+  /** Tickets du filtre choisi, par groupe ; dans un groupe, l'ordre du serveur (le plus récent d'abord). */
+  const listed = () =>
+    tickets!.filter((ticket) => FILTERS[filter].includes(ticket.state)).sort((a, b) => GROUPS.indexOf(groupOf(a)) - GROUPS.indexOf(groupOf(b)));
+
+  /** Page affichée, un titre par groupe. Un seul groupe : le filtre dit déjà lequel. */
+  const groupsOf = (shown: ReviewTicket[]) => {
+    const visible = shown.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+    const titled = groupOf(shown[0]!) !== groupOf(shown.at(-1)!);
+    return GROUPS.flatMap((group) => {
+      const members = visible.filter((ticket) => groupOf(ticket) === group);
+      if (!members.length) return [];
+      const list = h("ul", { class: "review-list", "aria-label": r.groups[group] }, ...members.map((ticket) => h("li", {}, row(ticket))));
+      if (!titled) return [list];
+      const total = shown.filter((ticket) => groupOf(ticket) === group).length;
+      return [h("section", { class: `review-group group-${group}` }, h("h3", {}, h("i", { "aria-hidden": "true" }), r.groups[group], h("span", { class: "chip-count" }, String(total))), list)];
+    });
+  };
+
+  const pager = (total: number) => {
+    const turn = (step: number, label: string, path: string) =>
+      h(
+        "button",
+        {
+          class: "icon-btn",
+          type: "button",
+          "aria-label": label,
+          title: label,
+          "data-page": step,
+          disabled: page + step < 0 || (page + step) * PAGE_SIZE >= total,
+          onclick: () => {
+            page += step;
+            renderList();
+            body.scrollTop = 0;
+            // En bout de liste, le bouton est désactivé : le focus passe à l'autre.
+            (body.querySelector<HTMLElement>(`[data-page="${step}"]:not(:disabled)`) ?? body.querySelector<HTMLElement>("[data-page]:not(:disabled)"))?.focus({ preventScroll: true });
+          },
+        },
+        icon(path),
+      );
+    return h(
+      "nav",
+      { class: "review-pager", "aria-label": r.page(1, total, total) },
+      turn(-1, r.previous, ICONS.previous),
+      h("span", { role: "status" }, r.page(page * PAGE_SIZE + 1, Math.min(total, (page + 1) * PAGE_SIZE), total)),
+      turn(1, r.next, ICONS.next),
+    );
+  };
+
   const row = (ticket: ReviewTicket) =>
     h(
       "button",
       { class: `review-row row-${ticket.state}`, type: "button", "data-ticket": ticket.id, onclick: () => void openTicket(ticket, true) },
-      h("span", { class: "row-head" }, ticket.key && h("span", { class: "ticket-key" }, ticket.key), pill(ticket.state)),
+      h("span", { class: "row-head" }, ticket.key && h("span", { class: "ticket-key" }, ticket.key), pill(ticket)),
       h("span", { class: "row-title" }, ticket.title),
       h("span", { class: "row-meta" }, [ago(ticket.updatedAt), ticket.by && r.by(ticket.by)].filter(Boolean).join(" · ")),
     );
@@ -293,6 +398,9 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     composing = false;
     confirming = false;
     draftQuestion = "";
+    reply = null;
+    // Retour à la page du ticket quitté : son groupe a pu changer.
+    if (from && tickets) page = Math.floor(Math.max(0, listed().findIndex((ticket) => ticket.id === from)) / PAGE_SIZE);
     o.memory.ticket = undefined;
     o.remember();
     tell("");
@@ -402,6 +510,40 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     );
   };
 
+  /** « Répondre » sous le dernier message de l'agent ou de l'équipe : la discussion continue sans en ouvrir une autre. */
+  const replyForm = (d: ReviewDetail): HTMLElement | null => {
+    const last = d.messages.at(-1);
+    if (!last || last.author === "tester" || d.state === "validated") return null;
+    const label = r.reply(last.name ?? (last.author === "agent" ? r.agent : r.team));
+    if (reply?.id !== last.id) {
+      const input = h("textarea", { class: "input", name: "reply", maxlength: 5000, rows: 1, placeholder: label, "aria-label": label });
+      input.value = reply?.input.value ?? ""; // un autre message arrive pendant l'écriture : le texte reste
+      const submit = h("button", { class: "btn primary reply-send", type: "submit", "aria-label": r.sendReply, title: r.sendReply, disabled: !input.value.trim() }, icon(ICONS.send));
+      const form = h("form", { class: "reply", novalidate: true }, input, submit);
+      const fit = () => {
+        input.style.height = "auto";
+        input.style.height = `${input.scrollHeight + 2}px`;
+      };
+      input.addEventListener("input", () => {
+        submit.disabled = !input.value.trim();
+        fit();
+      });
+      input.addEventListener("keydown", (e) => {
+        // Comme dans une messagerie : Entrée envoie, Maj + Entrée va à la ligne.
+        if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+        e.preventDefault();
+        form.requestSubmit();
+      });
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (input.value.trim()) void act("question", submit, input.value, true);
+      });
+      reply = { id: last.id, form, input };
+      if (input.value) requestAnimationFrame(fit);
+    }
+    return reply.form;
+  };
+
   function renderTicket(focus?: string) {
     const ticket = detail ?? current!;
     heading.textContent = ticket.title;
@@ -420,12 +562,27 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     }
     const d = detail;
     const entered = enter(`ticket:${d.id}`, "up");
-    const changed = !entered && lastState !== d.state;
-    lastState = d.state;
-    if (entered) for (const message of d.messages) known.add(message.id);
+    const state = started(d) ? "started" : d.state;
+    const changed = !entered && lastState !== state;
+    lastState = state;
+    // Retour du formulaire de bug : le message qu'on vient d'envoyer arrive dans le fil, les autres y sont déjà.
+    const returned = entered && o.memory.sent === d.id;
+    if (returned) {
+      delete o.memory.sent;
+      followUntil = performance.now() + FOLLOW_MS;
+    }
+    const fresh = returned ? d.messages.filter((message) => message.author === "tester").at(-1)?.id : undefined;
+    if (entered) for (const message of d.messages) if (message.id !== fresh) known.add(message.id);
+    // Le message déjà montré revient avec l'identifiant du serveur : il ne rejoue pas son entrée.
+    const echo = sent && d.messages.find((message) => !known.has(message.id) && message.author === "tester" && message.text.trim() === sent);
+    if (echo && !echo.id.startsWith(LOCAL_ID)) {
+      known.add(echo.id);
+      sent = "";
+    }
+    const writing = reply !== null && o.root.activeElement === reply.input;
     const description = h("div", { class: "md" }, renderMarkdown(d.description || r.noDescription));
     body.replaceChildren(
-      h("div", { class: "review-state" }, pill(d.state, changed), d.by && h("span", {}, r.by(d.by)), ticketLink(d as never, t)),
+      h("div", { class: "review-state" }, pill(d, changed), d.by && h("span", {}, r.by(d.by)), ticketLink(d as never, t)),
       d.criteria.length ? criteriaSection(d) : h("p", { class: "review-note" }, r.noCriteria),
       h("details", { class: "review-section", open: opened ?? d.criteria.length === 0 }, h("summary", {}, t.description), description),
       ...(d.messages.length || d.state === "question"
@@ -436,20 +593,23 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
               h("h3", {}, r.thread),
               h("ul", { class: "thread" }, ...d.messages.map((message) => bubble(message, !known.has(message.id)))),
               d.state === "question" && h("p", { class: "waiting", role: "status" }, h("i", { "aria-hidden": "true" }, h("b"), h("b"), h("b")), r.waiting),
+              replyForm(d),
             ),
           ]
         : []),
     );
     body.scrollTop = scroll;
+    if (writing) reply?.input.focus({ preventScroll: true });
+    if (performance.now() < followUntil) body.scrollTo?.({ top: body.scrollHeight, behavior: stillness() ? "auto" : "smooth" });
     for (const message of d.messages) known.add(message.id);
     judgedIndex = -1;
     renderFoot(d);
     if (focus) element.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
   }
 
-  function renderFoot(d: ReviewDetail) {
+  function renderFoot(d: ReviewDetail, force = false) {
     // Une saisie ou un envoi en cours n'est jamais redessiné par le rafraîchissement.
-    if (!foot.hidden && foot.dataset.ticket === d.id && (sending || (composing && foot.querySelector("textarea")))) return;
+    if (!force && !foot.hidden && foot.dataset.ticket === d.id && (sending || (composing && foot.querySelector("textarea")))) return;
     foot.hidden = false;
     foot.dataset.ticket = d.id;
     if (composing) {
@@ -499,18 +659,18 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
   function compose(open: boolean) {
     composing = open;
     confirming = false;
-    foot.hidden = true; // force le nouveau rendu
-    renderFoot(detail!);
+    resize(foot, () => renderFoot(detail!, true));
     foot.querySelector<HTMLElement>(open ? "textarea" : '[data-act="ask"]')?.focus();
   }
 
-  async function act(action: "validate" | "question", button: HTMLButtonElement, message?: string) {
+  async function act(action: "validate" | "question", button: HTMLButtonElement, message?: string, replying = false) {
     if (sending || !detail) return;
     const d = detail;
     sending = true;
-    const restore = busy(button, t.sending);
+    const restore = busy(button, replying ? "" : t.sending);
     foot.inert = true;
-    const input = { ticketId: d.id, message, criteria: checked() };
+    if (reply) reply.form.inert = true;
+    const input = { ticketId: d.id, message, criteria: replying ? [] : checked(), ...(replying && { reply: true }) };
     const content = JSON.stringify([action, input]);
     // Une réponse perdue n'est pas un envoi perdu : le même contenu réessayé n'est pas posté deux fois.
     const requestId = failedSend?.content === content ? failedSend.id : uuid();
@@ -523,25 +683,36 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       confirming = false;
       draftQuestion = "";
       sending = false;
-      foot.hidden = true;
-      const done = action === "validate" ? r.validated(d.key) : result.agentNotified ? r.asked : r.askedQuietly;
+      if (replying) reply = null;
+      const asked = replying ? [r.replied, r.repliedQuietly] : [r.asked, r.askedQuietly];
+      const done = action === "validate" ? r.validated(d.key) : asked[result.agentNotified ? 0 : 1]!;
       tell(result.incomplete ? r.incomplete : done, result.incomplete || (action === "question" && !result.agentNotified) ? "warn" : "ok");
       // L'état change tout de suite à l'écran ; le serveur confirme juste après.
-      detail = { ...d, state: action === "validate" ? "validated" : "question" };
+      const messages = [...d.messages];
+      if (message) {
+        sent = message.trim();
+        messages.push({ id: LOCAL_ID + requestId, author: "tester", outcome: "question", text: sent, createdAt: new Date().toISOString() });
+        followUntil = performance.now() + FOLLOW_MS;
+      }
+      detail = { ...d, messages, state: action === "validate" ? "validated" : "question" };
       if (tickets) tickets = tickets.map((ticket) => (ticket.id === d.id ? { ...ticket, state: detail!.state } : ticket));
-      renderTicket();
+      resize(foot, renderTicket);
       // Dernier ticket de la liste : on fête la recette entière.
       if (action === "validate" && !result.incomplete) confetti(tickets?.every((ticket) => ticket.state === "validated") ? 60 : 26);
       heading.focus({ preventScroll: true });
-      await refresh();
-    } catch {
+      // Redessiné trop tôt, le fil couperait l'arrivée du message.
+      clearTimeout(timer);
+      timer = setTimeout(() => void refresh(), SETTLE_MS);
+    } catch (error) {
       failedSend = { content, id: requestId };
       if (closed) return;
       sending = false;
       restore();
-      tell(r.sendError, "warn");
+      const wait = error instanceof ApiError && error.retryInMs;
+      tell(wait ? t.limit.refused(minutes(wait)) : r.sendError, "warn");
     } finally {
       foot.inert = false;
+      if (reply) reply.form.inert = false;
     }
   }
 
@@ -566,6 +737,8 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
           const active = o.root.activeElement as HTMLElement | null;
           const inside = !!active && (body.contains(active) || foot.contains(active));
           const { check, act: action } = active?.dataset ?? {};
+          // Le testeur attendait en bas du fil : la réponse arrive sous ses yeux.
+          if (answered && body.scrollHeight - body.scrollTop - body.clientHeight < 60) followUntil = performance.now() + FOLLOW_MS;
           detail = next;
           renderTicket(check ? `[data-check="${check}"]` : action ? `[data-act="${action}"]` : undefined);
           // L'élément qui avait le focus n'existe plus : il reste dans le panneau, pas dans l'app.

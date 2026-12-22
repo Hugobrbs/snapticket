@@ -5,6 +5,7 @@ import { h } from "./dom";
 //
 // La position est un écart (--st-mx, --st-my) avec le coin d'origine : la feuille de style l'applique. L'écart
 // demandé est gardé tel quel, et borné à l'affichage : une fenêtre rétrécie puis agrandie le retrouve.
+// Déplacer ne change jamais la taille. Avec l'option resize, elle change en étirant un bord : --st-w et --st-h.
 // =============================================================================
 
 const STORAGE_KEY = "snapticket:moved";
@@ -16,7 +17,13 @@ const KEY_STEP_PX = 24;
 interface Offset {
   x: number;
   y: number;
+  /** Taille choisie. Absente : celle de la feuille de style. */
+  w?: number;
+  h?: number;
 }
+
+/** Bords et coins à étirer. Pas celui du haut : on y saisit l'en-tête pour déplacer, et les deux se confondraient. */
+const EDGES = ["s", "e", "w", "se", "sw"] as const;
 
 export interface MoveOptions {
   /** L'élément déplacé. */
@@ -27,10 +34,8 @@ export interface MoveOptions {
   handle?: string;
   /** Un appui sur ces éléments ne déplace rien. */
   ignore?: string;
-  /** Hauteur à garder à l'écran. Défaut : celle de l'élément. */
-  height?: () => number;
-  /** L'élément suit --st-my par sa propriété top (sa hauteur change), et non par une translation. */
-  byTop?: boolean;
+  /** Les bords s'étirent, sans descendre sous cette taille. */
+  resize?: { width: number; height: number };
   /** false : l'élément reste à sa place (bandeau plein écran sur mobile). */
   enabled?: () => boolean;
   onMoved?: (top: number) => void;
@@ -38,16 +43,18 @@ export interface MoveOptions {
 
 function readOffset(name: string): Offset {
   try {
-    const { x, y } = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:${name}`) ?? "{}") as Partial<Offset>;
-    return { x: Number.isFinite(x) ? x! : 0, y: Number.isFinite(y) ? y! : 0 };
+    const { x, y, w, h } = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:${name}`) ?? "{}") as Partial<Offset>;
+    const size = (value: unknown) => (Number.isFinite(value) && (value as number) > 0 ? (value as number) : undefined);
+    return { x: Number.isFinite(x) ? x! : 0, y: Number.isFinite(y) ? y! : 0, w: size(w), h: size(h) };
   } catch {
     return { x: 0, y: 0 };
   }
 }
 
-function saveOffset(name: string, { x, y }: Offset) {
+function saveOffset(name: string, { x, y, w, h }: Offset) {
   try {
-    if (x || y) localStorage.setItem(`${STORAGE_KEY}:${name}`, JSON.stringify({ x: Math.round(x), y: Math.round(y) }));
+    const place = { x: Math.round(x), y: Math.round(y), ...(w && { w: Math.round(w) }), ...(h && { h: Math.round(h) }) };
+    if (x || y || w || h) localStorage.setItem(`${STORAGE_KEY}:${name}`, JSON.stringify(place));
     else localStorage.removeItem(`${STORAGE_KEY}:${name}`);
   } catch {
     // Stockage refusé : la position vaut pour cette page.
@@ -65,20 +72,29 @@ export function movable(o: MoveOptions): () => void {
 
   const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
 
+  const setSize = (name: string, value: number | undefined) =>
+    value ? element.style.setProperty(name, `${Math.round(value)}px`) : element.style.removeProperty(name);
+
   const apply = () => {
+    if (!element.offsetWidth || o.enabled?.() === false) return; // caché : replacé dès qu'il réapparaît (ResizeObserver)
+    if (o.resize) {
+      setSize("--st-w", wanted.w);
+      setSize("--st-h", wanted.h);
+    }
     const width = element.offsetWidth;
-    if (!width || o.enabled?.() === false) return; // caché : replacé dès qu'il réapparaît (ResizeObserver)
     // offsetLeft et offsetTop ignorent les translations : c'est la place d'origine, même pendant une animation.
     const left = element.offsetLeft;
-    const top = element.offsetTop - (o.byTop ? shown.y : 0);
+    const top = element.offsetTop;
     const viewWidth = document.documentElement.clientWidth;
     shown = {
+      w: wanted.w,
+      h: wanted.h,
       x: clamp(wanted.x, MARGIN_PX - left, viewWidth - MARGIN_PX - width - left),
-      y: clamp(wanted.y, MARGIN_PX - top, innerHeight - MARGIN_PX - (o.height?.() ?? element.offsetHeight) - top),
+      y: clamp(wanted.y, MARGIN_PX - top, innerHeight - MARGIN_PX - element.offsetHeight - top),
     };
     // À sa place d'origine, l'élément y reste, même si la marge de l'app est plus petite que la nôtre.
-    if (!wanted.x) shown.x = 0;
-    if (!wanted.y) shown.y = 0;
+    if (!wanted.x && !wanted.w) shown.x = 0;
+    if (!wanted.y && !wanted.h) shown.y = 0;
     element.style.setProperty("--st-mx", `${shown.x}px`);
     element.style.setProperty("--st-my", `${shown.y}px`);
     o.onMoved?.(top + shown.y);
@@ -93,6 +109,32 @@ export function movable(o: MoveOptions): () => void {
     saveOffset(o.name, wanted);
   };
 
+  /** Place et taille à l'écran, au moment où un bord est saisi. */
+  const box = () => {
+    const left = element.offsetLeft + shown.x;
+    const top = element.offsetTop + shown.y;
+    return { left, top, right: left + element.offsetWidth, bottom: top + element.offsetHeight };
+  };
+  /** Étire un bord (« e », « sw »…) : le bord opposé ne bouge pas. */
+  const pull = (edge: string, from: ReturnType<typeof box>, x: number, y: number, save: boolean) => {
+    const min = o.resize!;
+    const viewWidth = document.documentElement.clientWidth;
+    const { top } = from;
+    let { left, right, bottom } = from;
+    if (edge.includes("e")) right = clamp(right + x, left + min.width, viewWidth - MARGIN_PX);
+    if (edge.includes("w")) left = clamp(left + x, MARGIN_PX, right - min.width);
+    if (edge.includes("s")) bottom = clamp(bottom + y, top + min.height, innerHeight - MARGIN_PX);
+    const next: Offset = {
+      ...wanted,
+      ...(/[ew]/.test(edge) && { w: right - left }),
+      ...(edge.includes("s") && { h: bottom - top }),
+    };
+    // Selon le bord où il est ancré, changer sa largeur déplace sa place d'origine : relue une fois la taille posée.
+    setSize("--st-w", next.w);
+    next.x = left - element.offsetLeft;
+    moveTo(next, save);
+  };
+
   let stopDrag: (() => void) | null = null;
   /** Le clic produit par le relâchement est encore attendu. */
   let release: (() => void) | null = null;
@@ -101,9 +143,11 @@ export function movable(o: MoveOptions): () => void {
     release?.(); // un nouvel appui : son clic est voulu, même juste après un déplacement
     const target = e.target as Element;
     if (stopDrag || e.button !== 0 || !e.isPrimary || o.enabled?.() === false) return;
-    if ((o.handle && !target.closest(o.handle)) || (o.ignore && target.closest(o.ignore))) return;
+    const edge = target.closest<HTMLElement>(".edge")?.dataset.edge;
+    if (!edge && ((o.handle && !target.closest(o.handle)) || (o.ignore && target.closest(o.ignore)))) return;
     const start = { x: e.clientX, y: e.clientY };
     let from = shown;
+    let sides = box();
     let dragging = false;
 
     const onMove = (event: PointerEvent) => {
@@ -115,12 +159,14 @@ export function movable(o: MoveOptions): () => void {
         if (Math.hypot(x, y) < THRESHOLD_PX) return;
         dragging = true;
         from = shown;
-        element.classList.add("moving");
+        sides = box();
+        element.classList.add(edge ? "resizing" : "moving");
         // Seulement maintenant : capturé dès l'appui, le pointeur priverait les boutons de leur clic.
         element.setPointerCapture?.(e.pointerId);
       }
       event.preventDefault();
-      moveTo({ x: from.x + x, y: from.y + y }, false);
+      if (edge) pull(edge, sides, x, y, false);
+      else moveTo({ ...wanted, x: from.x + x, y: from.y + y }, false);
     };
     const end = () => {
       stopDrag?.();
@@ -143,7 +189,7 @@ export function movable(o: MoveOptions): () => void {
     const onEnd = (event: PointerEvent) => event.pointerId === e.pointerId && end();
     stopDrag = () => {
       stopDrag = null;
-      element.classList.remove("moving");
+      element.classList.remove("moving", "resizing");
       // Relâché hors de la fenêtre : le navigateur (Firefox) la garderait, et le clic suivant raterait son bouton.
       if (element.hasPointerCapture?.(e.pointerId)) element.releasePointerCapture(e.pointerId);
       for (const target of [root, window]) {
@@ -168,9 +214,22 @@ export function movable(o: MoveOptions): () => void {
     if (!step || !isGrip(e)) return;
     e.preventDefault();
     e.stopPropagation();
-    moveTo({ x: shown.x + step[0]! * KEY_STEP_PX, y: shown.y + step[1]! * KEY_STEP_PX }, true);
+    const [x, y] = [step[0]! * KEY_STEP_PX, step[1]! * KEY_STEP_PX];
+    // Maj : le panneau grandit ou rétrécit par le bord qui a de la place, collé ou non au bord droit de l'écran.
+    if (e.shiftKey && o.resize) {
+      const sides = box();
+      const free = sides.left > document.documentElement.clientWidth - sides.right ? "w" : "e";
+      if (x) pull(free, sides, free === "w" ? -x : x, 0, true);
+      else pull("s", sides, 0, y, true);
+    } else moveTo({ ...wanted, x: shown.x + x, y: shown.y + y }, true);
   };
-  const onDouble = (e: Event) => isGrip(e) && moveTo({ x: 0, y: 0 }, true);
+  const onDouble = (e: Event) => {
+    if (isGrip(e)) moveTo({ x: 0, y: 0 }, true);
+    else if ((e.target as Element).closest?.(".edge")) moveTo({ x: wanted.x, y: wanted.y }, true); // taille d'origine
+  };
+
+  const edges = o.resize ? EDGES.map((edge) => h("i", { class: `edge edge-${edge}`, "data-edge": edge, "aria-hidden": "true" })) : [];
+  element.append(...edges);
 
   element.addEventListener("pointerdown", onDown);
   element.addEventListener("keydown", onKey);
@@ -184,6 +243,7 @@ export function movable(o: MoveOptions): () => void {
   return () => {
     stopDrag?.();
     release?.();
+    for (const edge of edges) edge.remove();
     observer?.disconnect();
     window.removeEventListener("resize", apply);
     element.removeEventListener("pointerdown", onDown);

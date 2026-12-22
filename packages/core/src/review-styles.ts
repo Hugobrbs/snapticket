@@ -5,12 +5,13 @@ export const styles = /* css */ `
   --st-ko: var(--st-danger-text);
   --st-wait: var(--st-warning-text);
   position: fixed;
-  top: calc(16px + var(--st-my, 0px));
-  translate: var(--st-mx, 0px) 0;
-  bottom: 16px;
+  top: 16px;
+  translate: var(--st-mx, 0px) var(--st-my, 0px);
   display: flex;
   flex-direction: column;
-  width: min(400px, calc(100vw - 32px));
+  width: min(var(--st-w, 400px), calc(100vw - 16px));
+  height: var(--st-h, min(660px, calc(100dvh - 32px)));
+  max-height: calc(100dvh - 16px);
   overflow: hidden;
   border-radius: var(--st-radius);
   background: var(--st-bg);
@@ -22,13 +23,40 @@ export const styles = /* css */ `
 .review-panel.leaving { pointer-events: none; animation: st-review-out 0.18s ease both; }
 @keyframes st-review-in { from { opacity: 0; transform: translateX(var(--st-from)) scale(0.985); } }
 @keyframes st-review-out { to { opacity: 0; transform: translateX(var(--st-from)); } }
-.review-panel.folded { bottom: auto; }
-.review-panel.folded .review-body, .review-panel.folded .review-foot, .review-panel.folded .review-notice { display: none; }
+.review-panel.folded { height: auto; }
+/* Le contenu reste là le temps du repli : il s'efface pendant que le panneau se referme sur son en-tête. */
+.review-panel.folded:not(.folding) :is(.review-body, .review-foot, .review-notice) { display: none; }
+.review-panel.folding { overflow: hidden; }
+.review-panel.folding .review-body { overflow: hidden; }
+.review-panel.folding :is(.review-body, .review-foot, .review-notice) { animation: st-unfold 0.42s ease both; }
+.review-panel.folding.folded :is(.review-body, .review-foot, .review-notice) { animation-name: st-fold; }
+@keyframes st-fold { 60%, to { opacity: 0; } }
+@keyframes st-unfold { from { opacity: 0; } }
+.review-panel .fold svg { transition: transform 0.45s var(--st-spring); }
+.review-panel:not(.folded) .fold svg { transform: rotate(180deg); }
 .review-panel header { position: relative; flex-shrink: 0; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; display: flex; align-items: center; gap: 10px; padding: 12px 12px 12px 16px; border-bottom: 1px solid var(--st-border); }
 .review-panel.folded header { border-bottom: 0; }
 .review-panel.moving { box-shadow: 0 32px 72px -12px rgba(14, 18, 27, 0.5), 0 0 0 1px var(--st-border-strong); }
 /* Poignée : un trait en haut de l'en-tête, avec une zone de saisie plus large. */
 .review-panel .grip { position: absolute; top: 5px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 99px; background: var(--st-border-strong); transition: background 0.2s ease, width 0.3s var(--st-spring), margin 0.3s var(--st-spring); }
+/* Bords à étirer ; l'en-tête, lui, déplace. Un trait apparaît sous la souris ; les coins du bas ont une marque. */
+.edge { position: absolute; z-index: 2; touch-action: none; }
+.edge-s { bottom: 0; left: 14px; right: 14px; height: 6px; cursor: ns-resize; }
+.edge-e, .edge-w { top: 56px; bottom: 14px; width: 6px; cursor: ew-resize; }
+.edge-e { right: 0; }
+.edge-w { left: 0; }
+.edge-se, .edge-sw { width: 16px; height: 16px; }
+.edge-se { bottom: 0; right: 0; cursor: nwse-resize; }
+.edge-sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.edge-e::after, .edge-w::after { content: ""; position: absolute; top: 50%; left: 2px; width: 3px; height: 44px; margin-top: -22px; border-radius: 99px; background: var(--st-border-strong); opacity: 0; scale: 1 0.4; transition: opacity 0.2s ease, scale 0.3s var(--st-spring); }
+.edge-e:hover::after, .edge-w:hover::after { opacity: 1; scale: 1; }
+.edge-e::after { left: 1px; }
+.edge-se::after, .edge-sw::after { content: ""; position: absolute; bottom: 5px; width: 9px; height: 9px; border: solid var(--st-border-strong); transition: border-color 0.2s ease, scale 0.3s var(--st-spring); }
+.edge-se::after { right: 5px; border-width: 0 2px 2px 0; border-bottom-right-radius: calc(var(--st-radius) - 8px); }
+.edge-sw::after { left: 5px; border-width: 0 0 2px 2px; border-bottom-left-radius: calc(var(--st-radius) - 8px); }
+.edge-se:hover::after, .edge-sw:hover::after { border-color: var(--st-accent-text); scale: 1.2; }
+.review-panel.resizing { user-select: none; -webkit-user-select: none; box-shadow: 0 32px 72px -12px rgba(14, 18, 27, 0.5), 0 0 0 1.5px var(--st-accent); }
+.review-panel.folded .edge { display: none; }
 .review-panel .grip::after { content: ""; position: absolute; inset: -5px -12px; }
 .review-panel header:hover .grip { width: 48px; margin-left: -24px; background: var(--st-soft); }
 .review-panel .badge {
@@ -100,6 +128,20 @@ export const styles = /* css */ `
 .chip-count { font-size: 11px; font-variant-numeric: tabular-nums; opacity: 0.75; }
 .review-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .review-list li { min-width: 0; }
+.review-group { display: grid; gap: 8px; }
+.review-group h3 { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--st-muted); font-size: 12px; font-weight: 500; line-height: 16px; }
+.review-group h3 i { width: 7px; height: 7px; border-radius: 50%; background: var(--st-dot, var(--st-border-strong)); }
+.group-answered, .group-started { --st-dot: var(--st-accent); }
+.group-retest { --st-dot: var(--st-feature); }
+.group-question { --st-dot: var(--st-warning); }
+.group-bug { --st-dot: var(--st-danger); }
+.group-validated { --st-dot: var(--st-success); }
+/* Une réponse attend d'être lue : le point bat doucement. */
+.group-answered h3 i { animation: st-beat 2s ease-in-out infinite; }
+@keyframes st-beat { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--st-dot) 25%, transparent); } }
+.review-pager { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--st-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.review-pager .icon-btn:disabled { opacity: 0.35; cursor: default; }
+
 .review-row {
   display: grid; gap: 5px; width: 100%; padding: 12px; border: 0; border-radius: 14px; background: var(--st-bg); text-align: start;
   box-shadow: 0 0 0 1px var(--st-border) inset; transition: background 0.2s ease, box-shadow 0.2s ease, transform 0.2s var(--st-ease);
@@ -116,6 +158,12 @@ export const styles = /* css */ `
 
 .state { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--st-weak); color: var(--st-muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
 .state svg { width: 13px; height: 13px; }
+.state-started { background: var(--st-accent-soft); color: var(--st-accent-text); font-variant-numeric: tabular-nums; }
+.state-ring {
+  width: 13px; height: 13px; border-radius: 50%;
+  background: conic-gradient(currentColor calc(var(--st-part) * 1turn), color-mix(in srgb, currentColor 25%, transparent) 0);
+  -webkit-mask: radial-gradient(circle, transparent 3.5px, #000 4px); mask: radial-gradient(circle, transparent 3.5px, #000 4px);
+}
 .state-question { background: color-mix(in srgb, var(--st-warning) 10%, transparent); color: var(--st-wait); }
 .state-answered { background: var(--st-accent-soft); color: var(--st-accent-text); }
 .state-bug { background: color-mix(in srgb, var(--st-danger) 10%, transparent); color: var(--st-ko); }
@@ -174,13 +222,26 @@ export const styles = /* css */ `
 .bubble { max-width: 94%; min-width: 0; padding: 9px 12px; border-radius: 14px; background: var(--st-weak); overflow-wrap: anywhere; }
 /* Message arrivé pendant qu'on regarde : il sort de son côté. */
 .bubble.new { transform-origin: 0 100%; animation: st-pop 0.5s var(--st-spring) both; }
-.bubble.from-tester.new { transform-origin: 100% 100%; }
+.bubble.from-tester.new { transform-origin: 100% 100%; animation: st-sent 0.6s var(--st-spring) both; }
+/* Message envoyé : il monte de la zone de saisie jusqu'au fil, puis un éclat passe dessus. */
+@keyframes st-sent { from { opacity: 0; transform: translateY(72px) scale(0.86); } }
+.bubble.from-tester.new { position: relative; overflow: hidden; }
+.bubble.from-tester.new::after { content: ""; position: absolute; inset: 0; background: linear-gradient(105deg, transparent 35%, color-mix(in srgb, var(--st-accent) 28%, transparent) 50%, transparent 65%); transform: translateX(-100%); animation: st-sheen 0.9s ease 0.45s both; pointer-events: none; }
+@keyframes st-sheen { to { transform: translateX(100%); } }
+.bubble.new + .waiting, .waiting.new { animation: st-rise 0.45s var(--st-ease) 0.35s both; }
 .bubble.from-tester { justify-self: end; border-bottom-right-radius: 5px; background: var(--st-accent-soft); }
 .bubble.from-agent, .bubble.from-team { justify-self: start; border-bottom-left-radius: 5px; }
 .bubble p { margin: 0; white-space: pre-wrap; }
 .bubble .bubble-head { display: flex; align-items: baseline; gap: 6px; margin-bottom: 3px; color: var(--st-muted); font-size: 12px; }
 .bubble-head b { color: var(--st-fg); font-weight: 600; }
 .bubble-head time { margin-inline-start: auto; white-space: nowrap; }
+/* Répondre sous le dernier message, comme dans une messagerie. */
+.reply { position: relative; display: flex; margin-top: 10px; animation: st-rise 0.4s var(--st-ease) 0.15s both; }
+.reply .input { min-height: 42px; max-height: 160px; padding: 10px 48px 10px 14px; border-radius: 21px; resize: none; line-height: 20px; }
+.reply-send { position: absolute; right: 5px; bottom: 5px; display: grid; place-items: center; width: 32px; height: 32px; min-height: 0; padding: 0; border-radius: 50%; transition: opacity 0.2s ease, scale 0.35s var(--st-spring); }
+.reply-send:disabled { opacity: 0; scale: 0.5; pointer-events: none; }
+.reply-send[aria-busy="true"], .reply[inert] .reply-send { opacity: 1; scale: 1; }
+.reply-send svg { width: 16px; height: 16px; }
 .waiting { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; color: var(--st-muted); font-size: 13px; }
 .waiting i { display: inline-flex; gap: 4px; }
 .waiting i b { width: 6px; height: 6px; border-radius: 50%; background: var(--st-accent-text); animation: st-dot 1.2s ease-in-out infinite; }
@@ -224,7 +285,7 @@ export const styles = /* css */ `
 @media (max-width: 560px) {
   .review-panel, .review-panel.side-left, .review-panel.side-right { inset: auto 0 0 0; translate: none; width: 100%; max-height: 72dvh; border-radius: 20px 20px 0 0; }
   .review-panel:not(.folded) { height: 72dvh; }
-  .review-panel .grip { display: none; }
+  .review-panel .grip, .edge { display: none; }
   .review-panel header { cursor: auto; touch-action: auto; }
   .review-foot { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
   .review-foot > .btn svg { display: none; }

@@ -48,6 +48,8 @@ export interface ReviewInput {
   requestId?: string;
   message?: string;
   criteria?: CheckedCriterion[];
+  /** Répond au dernier message de l'agent ou de l'équipe. */
+  reply?: boolean;
 }
 
 /** Empreinte courte (FNV-1a, 32 bits) : reconnaît un texte sans le garder. Pas une protection. */
@@ -80,6 +82,7 @@ export async function sendReview(ctx: ApiContext, target: Target, action: "valid
       ...(input.requestId && { requestId: input.requestId }),
       ...(message && { message: clip(message, LIMITS.message) }),
       ...(input.criteria?.length && { criteria: input.criteria }),
+        ...(input.reply && { reply: true }),
     },
     // Commentaire, colonne et état : trois écritures dans l'outil de tickets.
     timeoutMs: 30_000,

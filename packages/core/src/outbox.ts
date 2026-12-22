@@ -122,9 +122,9 @@ export async function flush(store: OutboxStore, options: FlushOptions): Promise<
       await store.delete(item.id);
       outcome.sent.push({ item, result });
     } catch (error) {
-      if (item.report.review && error instanceof SubmitError && error.status === 404) {
-        // Le ticket n'est plus à recetter (déplacé, supprimé) : le bug part en ticket normal plutôt que perdu.
-        const { review: _review, ...report } = item.report;
+      if ((item.report.review || item.report.duplicateOf) && error instanceof SubmitError && error.status === 404) {
+        // Le ticket visé n'est plus là (déplacé, supprimé) : le retour part en ticket normal plutôt que perdu.
+        const { review: _review, duplicateOf: _duplicate, ...report } = item.report;
         await store.put({ ...item, report, nextAt: options.now });
         outcome.remaining++;
       } else if (isRetryable(error) || awaitsIdentity(error, item)) {
@@ -257,7 +257,8 @@ export interface OutboxRunner {
    * Met un rapport en file, après attempts envois manqués. false sans IndexedDB (ou quota dépassé) : l'appelant
    * affiche l'erreur.
    */
-  add(report: SnapReport, screenshots: Blob[], attempts?: number): Promise<boolean>;
+  /** waitMs : délai demandé par le serveur avant le prochain essai. */
+  add(report: SnapReport, screenshots: Blob[], attempts?: number, waitMs?: number): Promise<boolean>;
   flush(force?: boolean): Promise<void>;
   stop(): void;
 }
@@ -305,7 +306,7 @@ export function startOutbox(options: OutboxRunnerOptions): OutboxRunner {
   const start = setTimeout(() => void run(true), START_DELAY_MS);
 
   return {
-    async add(report, screenshots, attempts = 1) {
+    async add(report, screenshots, attempts = 1, waitMs) {
       const store = storeOf();
       if (!store || stopped) return false;
       try {
@@ -321,7 +322,7 @@ export function startOutbox(options: OutboxRunnerOptions): OutboxRunner {
             ...(images.length && { screenshots: images }),
             queuedAt: now,
             attempts,
-            nextAt: now + retryDelay(attempts),
+            nextAt: now + (waitMs ?? retryDelay(attempts)),
           },
           now,
         );
