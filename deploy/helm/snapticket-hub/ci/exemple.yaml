@@ -1,0 +1,12 @@
+# Valeurs d'exemple, rendues par la CI.
+clients:
+  - namespace: app-a-recette
+    podLabels: { app: app-a-back }
+config:
+  locale: fr
+  multica: { apiUrl: https://api.multica.example.com, workspace: mon-equipe, webUrl: https://multica.example.com }
+  projects:
+    app-a:
+      origins: ["https://preprod.app-a.fr"]
+      jwt: { audience: snapticket }
+      appTarget: { projectIds: ["2b7c4c1e-8d3f-4a6b-9f10-5e2d7a1c9b40"], reviewStatuses: ["in_review"] }

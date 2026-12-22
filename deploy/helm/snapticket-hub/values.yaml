@@ -1,0 +1,62 @@
+# Hub Snapticket : un seul par cluster, pour toutes les apps de recette de ce cluster.
+# Ce chart ne crée ni Ingress, ni route, ni Service public, et n'a pas de réglage pour en créer.
+
+image:
+  repository: ghcr.io/hugobrbs/snapticket-hub
+  tag: ""           # vide : appVersion du chart
+  digest: ""        # sha256:… : fige l'image, conseillé
+  pullPolicy: IfNotPresent
+imagePullSecrets: []   # [{ name: registry-secret }]
+
+# Qui peut appeler le hub : le back de chaque app, et lui seul. Vide : personne.
+# podLabels est obligatoire, sinon tout le namespace passerait.
+clients: []
+#  - namespace: app-a-recette
+#    podLabels: { app: app-a-back }
+
+# Secret Kubernetes à créer à la main, chaque clé devenant une variable d'environnement du hub :
+#   MULTICA_TOKEN                  jeton de l'outil de tickets
+#   SNAPTICKET_JWT_SECRET_<CLÉ>    un par projet (openssl rand -hex 32), le même que dans le back de l'app
+existingSecret: snapticket-hub
+
+# Configuration du hub (README, « Configuration complète du hub »). Aucun secret ici : elle va dans une ConfigMap.
+config: {}
+#  locale: fr
+#  multica: { apiUrl: https://api.multica.example.com, workspace: mon-equipe, webUrl: https://multica.example.com }
+#  projects:
+#    app-a:
+#      origins: ["https://preprod.app-a.fr"]
+#      jwt: { audience: snapticket }
+#      appTarget: { projectIds: ["<projet Multica>"], reviewStatuses: ["in_review"] }
+
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 512Mi }
+
+# Mémoire des tickets (doublons, « Mes retours ») et modèle Whisper.
+persistence:
+  size: 1Gi
+  storageClass: ""  # vide : celle du cluster
+
+# Sorties du hub : le DNS, et l'Internet public en HTTPS (API de tickets, téléchargement du modèle). Les adresses
+# privées sont fermées. Outil de tickets sur le réseau interne : ouvrez-le ici.
+extraEgress: []
+#  - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: multica } } }]
+#    ports: [{ port: 8080 }]
+
+# Dictée transcrite dans le même pod. Le son ne sort pas du pod. false : le widget garde le navigateur.
+whisper:
+  enabled: true
+  image: ghcr.io/ggml-org/whisper.cpp:main@sha256:283caf5fce484c22aa4a4939bf00eee254a3c015d4f048f0a079b1f00596e483
+  model:
+    name: ggml-small-q5_1.bin
+    url: https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+    sha256: ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb
+  language: auto    # fr, en…
+  threads: 4        # au plus le nombre de cœurs libres du nœud
+  resources:
+    requests: { cpu: 500m, memory: 768Mi }
+    limits: { memory: 1536Mi }
+
+nodeSelector: {}
+tolerations: []

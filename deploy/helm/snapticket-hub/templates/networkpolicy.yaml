@@ -1,0 +1,48 @@
+# Le pod détient le jeton de l'outil de tickets : il est isolé du reste du cluster.
+# - Entrée : le back des apps déclarées dans clients. Ni l'Ingress du cluster, ni les autres pods.
+# - Sortie : le DNS et l'Internet public en HTTPS. Aucune adresse privée, sauf extraEgress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: snapticket-hub
+  labels: {{- include "hub.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "hub.labels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if .Values.clients }}
+  ingress:
+    - from:
+        {{- range .Values.clients }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "clients[].namespace est requis" .namespace }}
+          podSelector:
+            matchLabels: {{- required (printf "clients (%s) : podLabels est requis, sinon tout le namespace passerait" .namespace) .podLabels | toYaml | nindent 14 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: http
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports:
+        - { protocol: TCP, port: 443 }
+    {{- with .Values.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}

@@ -1,0 +1,113 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: snapticket-hub
+  labels: {{- include "hub.labels" . | nindent 4 }}
+spec:
+  replicas: 1       # la mémoire des tickets est un fichier : un seul hub l'écrit
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "hub.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "hub.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include "hub.config" . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.whisper.enabled }}
+      initContainers:
+        # Modèle téléchargé une fois, et refusé si son empreinte n'est pas la bonne.
+        - name: modele
+          image: {{ .Values.whisper.image }}
+          command: [bash, -euc]
+          args:
+            - |
+              ok() { echo "$SHA256  $1" | sha256sum -c --status; }
+              if [ -f "$FILE" ] && ok "$FILE"; then echo "modèle déjà là"; exit 0; fi
+              curl -fsSL --retry 5 --retry-all-errors -o "$FILE.part" "$URL"
+              ok "$FILE.part" || { echo "empreinte du modèle inattendue" >&2; rm -f "$FILE.part"; exit 1; }
+              mv "$FILE.part" "$FILE"
+          env:
+            - { name: URL, value: {{ .Values.whisper.model.url | quote }} }
+            - { name: SHA256, value: {{ .Values.whisper.model.sha256 | quote }} }
+            - { name: FILE, value: "/models/{{ .Values.whisper.model.name }}" }
+          securityContext: {{- include "hub.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          volumeMounts:
+            - { name: data, mountPath: /models, subPath: models }
+      {{- end }}
+      containers:
+        - name: hub
+          image: {{ include "hub.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - { name: SNAPTICKET_CONFIG, value: /config/snapticket.json }
+          envFrom:
+            - secretRef: { name: {{ .Values.existingSecret }} }
+          ports:
+            - { name: http, containerPort: 3000 }
+          # Depuis le conteneur : le hub refuse une adresse publique, et celle du nœud peut l'être.
+          readinessProbe:
+            exec: { command: [wget, -qO-, "http://127.0.0.1:3000/health"] }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec: { command: [wget, -qO-, "http://127.0.0.1:3000/health"] }
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 5
+          securityContext: {{- include "hub.containerSecurity" . | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: data, mountPath: /data, subPath: hub }
+            - { name: tmp, mountPath: /tmp }
+        {{- if .Values.whisper.enabled }}
+        - name: whisper
+          image: {{ .Values.whisper.image }}
+          # 127.0.0.1 : seul le hub, dans le même pod, peut l'appeler.
+          command: [whisper-server]
+          args:
+            [--host, 127.0.0.1, --port, "8080", --model, "/models/{{ .Values.whisper.model.name }}",
+             --language, {{ .Values.whisper.language | quote }}, --threads, {{ .Values.whisper.threads | quote }}, --suppress-nst]
+          startupProbe:
+            exec: { command: [bash, -c, "</dev/tcp/127.0.0.1/8080"] }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            exec: { command: [bash, -c, "</dev/tcp/127.0.0.1/8080"] }
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+          securityContext: {{- include "hub.containerSecurity" . | nindent 12 }}
+          resources: {{- toYaml .Values.whisper.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /models, subPath: models, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+        {{- end }}
+      volumes:
+        - name: config
+          configMap: { name: snapticket-hub }
+        - name: data
+          persistentVolumeClaim: { claimName: snapticket-hub }
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

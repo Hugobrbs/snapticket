@@ -1,0 +1,13 @@
+# ClusterIP : aucune adresse hors du cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: snapticket-hub
+  labels: {{- include "hub.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "hub.labels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: snapticket-hub
+  labels: {{- include "hub.labels" . | nindent 4 }}
+data:
+  snapticket.json: |
+    {{- include "hub.config" . | nindent 4 }}
