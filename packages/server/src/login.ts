@@ -18,7 +18,8 @@ const CODE = /^[\x21-\x7e]{1,1024}$/;
 const PENDING_TTL_MS = 10 * 60_000;
 const MAX_PENDING = 1000;
 const MAX_SESSIONS = 5000;
-const DEFAULT_SESSION_MS = 7 * 24 * 3600_000;
+/** Comme une session Multica : 30 jours, prolongée quand on s'en sert dans la seconde moitié. */
+const DEFAULT_SESSION_MS = 30 * 24 * 3600_000;
 
 export interface LoginUser {
   id: string;
@@ -54,7 +55,10 @@ export interface LoginStorage {
 
 export interface LoginOptions {
   provider: LoginProvider;
-  /** Durée d'une session. Défaut : 7 jours. L'accès à l'espace de travail, lui, est revérifié en continu. */
+  /**
+   * Durée d'une session sans s'en servir. Défaut : 30 jours, comme Multica. Utilisée passé la moitié, elle repart
+   * pour la durée entière. L'accès à l'espace de travail, lui, est revérifié en continu.
+   */
   sessionMs?: number;
   /** Défaut : mémoire, perdue au redémarrage. */
   storage?: LoginStorage;
@@ -166,6 +170,10 @@ export function createLogin(options: LoginOptions) {
         all.delete(key);
         await persist();
         return null;
+      }
+      if (session.expiresAt - Date.now() < sessionMs / 2) {
+        session.expiresAt = Date.now() + sessionMs;
+        await persist();
       }
       return { verified: true, ...(user.name && { name: user.name }), ...(user.email && { email: user.email }) };
     },

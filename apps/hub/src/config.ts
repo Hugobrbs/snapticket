@@ -148,8 +148,8 @@ const Project = z.object({
 const Config = z
   .object({
     locale: z.enum(["fr", "en"]).default("en"),
-    /** Connexion des testeurs avec Multica (projects.<clé>.login). sessionHours : durée d'une session, 7 jours par défaut. */
-    login: z.strictObject({ sessionHours: z.number().positive().max(24 * 90).optional() }).optional(),
+    /** Connexion des testeurs avec Multica (projects.<clé>.login). sessionHours : durée d'une session, 30 jours par défaut (comme Multica). */
+    login: z.strictObject({ sessionHours: z.number().positive().max(24 * 365).optional() }).optional(),
     /** Outil de tickets. memory : tickets gardés en mémoire et visibles sur /tickets (essais locaux). */
     provider: z.enum(["multica", "github", "gitlab", "jira", "linear", "memory"]).default("multica"),
     multica: z.object({ apiUrl: z.url(), workspace: z.string().min(1), webUrl: z.url().optional() }).optional(),

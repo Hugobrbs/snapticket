@@ -447,7 +447,7 @@ Avec Multica, vous pouvez exiger en plus que chaque testeur soit **membre de vot
 
 - Rien à créer dans Multica : le hub s'y enregistre à la première connexion, sous le nom « Snapticket ».
 - L'autorisation demandée est en lecture seule. Elle sert à savoir qui se connecte, puis elle est révoquée aussitôt.
-- Une connexion dure 7 jours (`login.sessionHours`). Une personne retirée du workspace perd l'accès en 5 minutes environ. Se déconnecter de Multica ne ferme pas la connexion à Snapticket : le formulaire a son propre « Se déconnecter ».
+- Une connexion dure 30 jours et se prolonge tant qu'on s'en sert, comme sur Multica. Si votre Multica a un autre `AUTH_TOKEN_TTL`, reportez-le dans `login.sessionHours`. Une personne retirée du workspace perd l'accès en 5 minutes environ. Se déconnecter de Multica ne ferme pas la connexion à Snapticket : le formulaire a son propre « Se déconnecter ».
 - Il faut un Multica qui propose OAuth : `https://<api multica>/.well-known/oauth-authorization-server` doit répondre.
 - Un relais écrit à la main doit aussi transmettre l'en-tête `X-Snapticket-Session`.
 

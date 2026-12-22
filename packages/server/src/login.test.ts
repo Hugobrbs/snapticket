@@ -185,6 +185,23 @@ describe("connexion avec Multica", () => {
     expect((await report(again.session)).status).toBe(401);
   });
 
+  it("comme sur Multica : 30 jours, prolongés quand on s'en sert", async () => {
+    const { report, login } = setup();
+    const start = Date.now();
+    const day = 24 * 3600_000;
+    const at = (days: number) => vi.useFakeTimers({ now: start + days * day, toFake: ["Date"] });
+    const used = (await login()).session;
+    const idle = (await login()).session;
+    at(10);
+    expect((await report(idle)).status).toBe(201); // première moitié : pas prolongée
+    at(29);
+    expect((await report(used)).status).toBe(201); // prolongée jusqu'au 59e jour
+    at(31);
+    expect((await report(idle)).status).toBe(401);
+    at(58);
+    expect((await report(used)).status).toBe(201);
+  });
+
   it("avec le jeton signé du back, il faut les deux", async () => {
     const { report, login, call } = setup({}, { identify: (request: Request) => (request.headers.get("x-back") ? { name: "App", verified: true } : null) });
     const direct = await call("login");
