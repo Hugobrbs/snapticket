@@ -37,7 +37,7 @@ export interface RelayOptions {
 }
 
 /** Actions du hub lues en GET : « Mes retours », et ce que le hub sait transcrire. */
-const GET_ACTIONS = new Set(["mine", "voice"]);
+const GET_ACTIONS = new Set(["mine", "voice", "limits"]);
 // x-snapticket-key : clé du testeur (Mes retours, validation) ; le hub ne garde que son empreinte.
 // x-snapticket-attempt : numéro d'essai du widget (renvoi) ; le hub ignore une valeur invalide.
 // x-snapticket-lang : langue d'un passage dicté.

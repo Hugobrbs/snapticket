@@ -480,6 +480,8 @@ export interface CommentOptions {
   reporter?: Identity;
   /** Contexte technique, rendu en code en ligne (aucun lien). L'URL doit être normalisée par le schéma. */
   context?: { url?: string; env?: string; release?: string; userAgent?: string };
+  /** Retour entier, à la place du contexte : description, page, captures, étapes, console. */
+  report?: { report: Report; images: RenderedImage[] };
 }
 
 /**
@@ -496,6 +498,12 @@ export function renderComment(kind: CommentKind, options: CommentOptions): strin
 
   const message = options.message?.trim();
   if (message) out.push(quote(message));
+
+  if (options.report) {
+    const { report, images } = options.report;
+    out.push(renderMarkdown(report, { locale: options.locale, screenshots: images, embedded: true }));
+    return out.join("\n\n");
+  }
 
   const c = options.context;
   if (c) {
@@ -518,19 +526,29 @@ export function renderComment(kind: CommentKind, options: CommentOptions): strin
 const REVIEW_LABELS = {
   fr: {
     outcomes: { validated: "Validé en recette", bug: "Bug constaté en recette", question: "Question de recette" },
+    reply: "Réponse du testeur",
     criteria: "Critères vérifiés",
     briefs: {
-      bug: "Un testeur a trouvé un bug sur ce ticket en recette. Corrige-le, puis explique la correction en réponse à ce commentaire et remets le ticket à recetter.",
-      question: "Un testeur pose une question sur ce ticket. Réponds-lui en réponse à ce commentaire, sans modifier le code ni le statut du ticket.",
+      bug: (column: string) =>
+        `Un testeur signale un bug sur ce ticket en recette. Vérifie d'abord s'il est réel. S'il l'est : passe le ticket en cours, corrige, puis explique la correction en réponse à ce commentaire. S'il ne l'est pas : explique pourquoi en réponse, sans toucher au code. Dans les deux cas, remets ensuite le ticket ${column} pour qu'il soit retesté. S'il te manque une information, demande-la en réponse à ce commentaire.`,
+      question: () => "Un testeur pose une question sur ce ticket. Réponds-lui en réponse à ce commentaire, sans modifier le code ni le statut du ticket.",
+      reply: (column: string) =>
+        `Le testeur te répond. Poursuis la discussion en réponse à ce commentaire. Si sa réponse confirme un bug : passe le ticket en cours, corrige, explique la correction ici, puis remets le ticket ${column} pour qu'il soit retesté. Sinon, ne modifie ni le code ni le statut du ticket.`,
     },
+    column: (id?: string) => (id ? `dans la colonne \`${id}\`` : "à recetter"),
   },
   en: {
     outcomes: { validated: "Validated in UAT", bug: "Bug found in UAT", question: "UAT question" },
+    reply: "Tester's reply",
     criteria: "Checked criteria",
     briefs: {
-      bug: "A tester found a bug on this issue during UAT. Fix it, then explain the fix in a reply to this comment and put the issue back up for review.",
-      question: "A tester has a question about this issue. Answer in a reply to this comment, without changing the code or the issue status.",
+      bug: (column: string) =>
+        `A tester reports a bug on this issue during UAT. First check that it is real. If it is: move the issue to in progress, fix it, then explain the fix in a reply to this comment. If it is not: explain why in a reply, without touching the code. Either way, then move the issue back ${column} so it can be retested. If you need more information, ask for it in a reply to this comment.`,
+      question: () => "A tester has a question about this issue. Answer in a reply to this comment, without changing the code or the issue status.",
+      reply: (column: string) =>
+        `The tester is replying to you. Carry on the discussion in a reply to this comment. If their reply confirms a bug: move the issue to in progress, fix it, explain the fix here, then move the issue back ${column} so it can be retested. Otherwise, change neither the code nor the issue status.`,
     },
+    column: (id?: string) => (id ? `to the \`${id}\` column` : "up for review"),
   },
 } satisfies Record<Locale, unknown>;
 
@@ -547,6 +565,10 @@ export interface ReviewCommentOptions {
    * est suivi d'une consigne fixe, avant l'avertissement : c'est la seule instruction du commentaire.
    */
   mention?: string;
+  /** Colonne où l'agent doit remettre le ticket une fois traité. */
+  column?: string;
+  /** Question qui répond au dernier message de l'agent ou de l'équipe. */
+  reply?: boolean;
   /** Rapport complet d'un bug, rendu à la suite (captures, étapes, console…). */
   report?: { report: Report; images: RenderedImage[] };
 }
@@ -556,10 +578,11 @@ export function renderReview(outcome: ReviewOutcome, options: ReviewCommentOptio
   const l = COMMENT_LABELS[options.locale];
   const r = REVIEW_LABELS[options.locale];
   const out: string[] = [];
-  if (options.mention && outcome !== "validated") out.push(`${options.mention} ${r.briefs[outcome]}`);
+  const reply = outcome === "question" && options.reply === true;
+  if (options.mention && outcome !== "validated") out.push(`${options.mention} ${r.briefs[reply ? "reply" : outcome](r.column(options.column))}`);
   out.push(`> ${l.untrusted}`);
   const who = options.reporter ? formatIdentity(options.reporter, LABELS[options.locale]) : l.unverified;
-  out.push(`**${r.outcomes[outcome]}** · ${l.by} ${who}`);
+  out.push(`**${reply ? r.reply : r.outcomes[outcome]}** · ${l.by} ${who}`);
   const text = options.message?.trim();
   if (text) out.push(quote(text));
   if (options.criteria?.length) {
@@ -576,7 +599,7 @@ export function renderReview(outcome: ReviewOutcome, options: ReviewCommentOptio
 }
 
 const REVIEW_HEADERS = Object.values(REVIEW_LABELS).flatMap((l) =>
-  Object.entries(l.outcomes).map(([outcome, label]) => ({ outcome: outcome as ReviewOutcome, start: `**${label}** · ` })),
+  [...Object.entries(l.outcomes), ["question", l.reply]].map(([outcome, label]) => ({ outcome: outcome as ReviewOutcome, start: `**${label}** · ` })),
 );
 
 /** Texte du testeur dans un commentaire de recette (renderReview). undefined : ce n'en est pas un. */

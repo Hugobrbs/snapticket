@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { acceptanceCriteria, type Criterion } from "./acceptance";
 import { renderReview } from "./markdown";
-import { AppTargetSchema, CheckedCriteria, message, ticketId } from "./schema";
+import { AppTargetSchema, CheckedCriteria, message, searchQuery, ticketId } from "./schema";
 import type { Identity, Locale, Provider, ReviewDetail, ReviewResult, ReviewTicket } from "./types";
 
 // =============================================================================
@@ -25,27 +25,31 @@ export type ReviewAction = (typeof REVIEW_ACTIONS)[number];
 
 export const isReviewAction = (name: string): name is ReviewAction => (REVIEW_ACTIONS as readonly string[]).includes(name);
 /** Lectures : comptées avec « Mes retours » et les doublons. */
-export const isReviewLookup = (name: ReviewAction) => name === "review" || name === "review-ticket";
+export const isReviewLookup = (name: ReviewAction | "search") => name === "search" || name === "review" || name === "review-ticket";
 
 const target = AppTargetSchema.optional();
 /** Identifiant de l'envoi, le même quand le testeur réessaie : le commentaire n'est posté qu'une fois. */
 const requestId = z.uuid().optional();
 const Requests = {
+  search: z.object({ target, query: searchQuery }),
   review: z.object({ target }),
   "review-ticket": z.object({ target, ticketId }),
   "review-validate": z.object({ target, ticketId, requestId, message: message(5000).optional(), criteria: CheckedCriteria.optional() }),
-  "review-question": z.object({ target, ticketId, requestId, message: message(5000), criteria: CheckedCriteria.optional() }),
+  "review-question": z.object({ target, ticketId, requestId, message: message(5000), criteria: CheckedCriteria.optional(), reply: z.boolean().optional() }),
 } as const;
 
 interface ReviewRequest {
+  query?: string;
   target?: Record<string, unknown>;
   ticketId?: string;
   requestId?: string;
   message?: string;
   criteria?: z.infer<typeof CheckedCriteria>;
+  /** La question répond au dernier message de la discussion. */
+  reply?: boolean;
 }
 
-export function parseReviewRequest(name: ReviewAction, body: unknown): { ok: true; data: ReviewRequest } | { ok: false; details: unknown } {
+export function parseReviewRequest(name: ReviewAction | "search", body: unknown): { ok: true; data: ReviewRequest } | { ok: false; details: unknown } {
   const parsed = Requests[name].safeParse(body);
   return parsed.success ? { ok: true, data: parsed.data } : { ok: false, details: z.flattenError(parsed.error).fieldErrors };
 }
@@ -97,13 +101,16 @@ export async function runReview<TTarget>(
       locale: ctx.locale,
       trusted: call.identity?.verified === true,
       by: call.identity?.name ?? call.identity?.email,
-      compose: ({ mention }) =>
+      reply: request.reply,
+      compose: ({ mention, column }) =>
         renderReview(outcome, {
           locale: ctx.locale,
           reporter: call.identity,
           message: request.message,
           criteria: request.criteria,
           mention,
+          column,
+          reply: request.reply,
         }),
       onWarning: (error) => ctx.onError(error, { project: call.project, ticketId: id, action: name }),
     });

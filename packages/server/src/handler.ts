@@ -10,12 +10,13 @@ import {
   runAction,
   ticketRecord,
   type ActionContext,
+  targetOf,
   type ActionName,
 } from "./actions";
 import { checkAppTargetOption, mergeTargets, readAppTarget, type AppChoice } from "./app-target";
 import { FIND_WINDOW_MS } from "./find";
 import { attachedClientIp, ipKey, json, readLimited } from "./http";
-import { renderReview, reportTitle } from "./markdown";
+import { renderComment, renderReview, reportTitle, type RenderedImage } from "./markdown";
 import { createReportSchema, DEFAULT_MAX_CAPTURES, MAX_CAPTURES_LIMIT, type Report } from "./schema";
 import {
   createReviewCache,
@@ -27,6 +28,7 @@ import {
   type ReviewAction,
   type ReviewContext,
 } from "./review";
+import { foundTicket, MAX_FOUND, rankTickets, recordTicket } from "./search";
 import { memoryStore, type TicketStore } from "./store";
 import {
   createTranscriptionService,
@@ -34,7 +36,7 @@ import {
   WAV_SAMPLE_RATE,
   type TranscriptionOptions,
 } from "./transcribe";
-import type { Identity, Locale, ProjectConfig, Provider, Screenshot, TicketResult } from "./types";
+import type { FoundTicket, Identity, Locale, ProjectConfig, Provider, Screenshot, TicketResult } from "./types";
 
 // =============================================================================
 // Handler Fetch API : (Request) => Promise<Response>
@@ -146,6 +148,8 @@ export interface HandlerOptions<TTarget> {
 const MB = 1024 * 1024;
 /** Corps des actions JSON : quelques champs courts, jamais de capture. */
 const ACTION_BODY_BYTES = 16 * 1024;
+/** Tickets récents examinés par la recherche, quand l'outil n'est pas interrogé. */
+const SEARCH_SCAN = 1000;
 const DEDUPE_LEVELS: ReadonlyArray<NonNullable<HandlerOptions<unknown>["dedupe"]>> = ["memory", "store", "provider"];
 /**
  * Âge (report.createdAt, horloge du navigateur) à partir duquel un rapport est peut-être un renvoi.
@@ -236,6 +240,19 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
   };
   const viaJoker = (key: string) => hasJoker && !Object.hasOwn(options.projects, key);
 
+  /** Ce qui reste d'envois à cette adresse : le plus contraignant des deux compteurs. */
+  const sendLimit = (ip: string, key: string | null) => {
+    if (!limiter) return null;
+    const own = limiter.peek(`${ip}:${key ?? "*"}`);
+    const shared = jokerLimiter && key !== null && viaJoker(key) ? jokerLimiter.peek(ip) : own;
+    return shared.remaining < own.remaining ? shared : own;
+  };
+  /** 429, avec le temps à attendre : dans l'en-tête, et dans le corps (illisible en en-tête d'une autre origine). */
+  const tooMany = (error: string, key: string | null, ip: string, cors: Record<string, string> | undefined) => {
+    const retryInMs = Math.max(1000, sendLimit(ip, key)?.resetInMs ?? 60_000);
+    return json({ error, retryInMs }, 429, { ...cors, "Retry-After": String(Math.ceil(retryInMs / 1000)) });
+  };
+
   /** Compteur du projet, et compteur commun des apps de l'entrée "*". */
   const takeRate = (
     counter: ReturnType<typeof createRateLimiter> | null,
@@ -267,8 +284,9 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
 
     const params = new URL(request.url).searchParams;
     const action = params.get("action");
+    if (action === "limits") return handleLimits(request, params.get("project"), origin);
     if (action === "voice" || action === "transcribe") return handleVoice(request, action, params.get("project"), origin);
-    if (action !== null && isReviewAction(action)) return handleReview(request, action, params.get("project"), origin);
+    if (action !== null && (action === "search" || isReviewAction(action))) return handleReview(request, action, params.get("project"), origin);
     if (action !== null) return handleAction(request, action, params.get("project"), origin);
 
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { Allow: "GET, POST, OPTIONS" });
@@ -286,7 +304,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     }
 
     if (!takeRate(limiter, jokerLimiter, ipKey(getIp(request) ?? undefined), announced)) {
-      return json({ error: "Too many reports, retry later" }, 429, { ...cors, "Retry-After": "60" });
+      return tooMany("Too many reports, retry later", announced, ipKey(getIp(request) ?? undefined), cors);
     }
 
     if (inFlight >= maxConcurrent) return json({ error: "Busy, retry later" }, 503, { ...cors, "Retry-After": "5" });
@@ -343,6 +361,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     if (report.review) {
       const refused = reviewRefusal(project, app, verified);
       if (refused) return json({ error: refused.error }, refused.status, cors);
+    } else if (report.duplicateOf && !options.provider.addComment) {
+      return json({ error: "Not supported by the ticketing service" }, 501, cors);
     }
 
     const reporter: Identity | undefined = verified
@@ -439,13 +459,14 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
         by: input.reporter?.name ?? input.reporter?.email,
         screenshots: input.screenshots,
         ...((input.resent || maybeResend(report.createdAt, Date.now())) && { resentReportId: report.id }),
-        compose: ({ images, mention }) =>
+        compose: ({ images, mention, column }) =>
           renderReview("bug", {
             locale,
             reporter: input.reporter,
             message: reportTitle(bug, locale),
             criteria: review.criteria,
             mention,
+            column,
             report: { report: bug, images },
           }),
         onWarning: (error, detail) => onError(error, { ...context, ...detail }),
@@ -453,6 +474,24 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       if (!result) throw new ReviewNotFound();
       reviews.cache.forget(target);
       return { ticket: reviewResponse(result), created: true };
+    }
+
+    // Ticket choisi par le testeur : le retour entier y est ajouté, sans créer de ticket ni toucher au store.
+    if (report.duplicateOf) {
+      const { duplicateOf, ...added } = report;
+      const found = await existingTicket(duplicateOf.ticketId, report.project, input.project, input.app, input.verified);
+      if (!found) throw new ReviewNotFound();
+      const compose = (images: RenderedImage[]) =>
+        renderComment("duplicate", { locale, reporter: input.reporter, message: reportTitle(added, locale), report: { report: added, images } });
+      await options.provider.addComment!({
+        ref: found.ticket,
+        target: found.target,
+        markdown: compose([]),
+        trusted: !!input.verified,
+        locale,
+        attached: { report: added, screenshots: input.screenshots, compose, onWarning: (error, detail) => onError(error, { ...context, ...detail }) },
+      });
+      return { ticket: found.ticket, created: true };
     }
 
     // b. Store : redémarrage (fileStore), autre instance si le store est partagé. Lecture locale ou d'un
@@ -577,6 +616,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     const lookup = name === "similar" || name === "mine";
     const counter = lookup ? lookupLimiter : limiter;
     if (!takeRate(counter, lookup ? jokerLookupLimiter : jokerLimiter, ipKey(getIp(request) ?? undefined), announced)) {
+      if (!lookup) return tooMany("Too many requests, retry later", announced, ipKey(getIp(request) ?? undefined), cors);
       return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
     }
 
@@ -599,6 +639,64 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
   }
 
   /**
+   * Chercher dans tout le projet de l'outil montre des titres de tickets que Snapticket n'a pas créés : même
+   * règle que le cahier de recette. Sinon, la recherche se limite aux tickets créés par Snapticket.
+   */
+  function searchesTool(project: ProjectConfig<TTarget>, app: AppChoice<TTarget> | undefined, verified: Identity | null | undefined): boolean {
+    return !!options.provider.search && (!!verified || project.allowUnverifiedReview === true) && ownProject(project, app);
+  }
+
+  /** Le projet de l'outil est celui du serveur, ou l'un de ceux qu'il liste (appTarget.projectIds). */
+  function ownProject(project: ProjectConfig<TTarget>, app: AppChoice<TTarget> | undefined): boolean {
+    const chosen = (app?.target as { projectId?: unknown } | undefined)?.projectId;
+    const own = (project.target as { projectId?: unknown } | undefined)?.projectId;
+    const listed = typeof project.appTarget === "object" && project.appTarget.projectIds !== undefined;
+    return chosen === undefined || listed || String(chosen).toLowerCase() === String(own).toLowerCase();
+  }
+
+  /** Ticket auquel un testeur peut ajouter un retour : créé par Snapticket pour ce projet, ou trouvé par la recherche. */
+  async function existingTicket(
+    id: string,
+    name: string,
+    project: ProjectConfig<TTarget>,
+    app: AppChoice<TTarget> | undefined,
+    verified: Identity | null | undefined,
+  ): Promise<{ ticket: TicketResult; target: TTarget } | undefined> {
+    const record = store && (await store.get(name, id));
+    if (record) return { ticket: record.ticket, target: targetOf(record, project) };
+    if (!searchesTool(project, app, verified)) return undefined;
+    const target = app ? mergeTargets(project.target, app.target) : project.target;
+    const ticket = await options.provider.search!.get({ id, target });
+    return ticket && { ticket, target };
+  }
+
+  async function searchTickets(
+    query: string,
+    name: string,
+    project: ProjectConfig<TTarget>,
+    app: AppChoice<TTarget> | undefined,
+    verified: Identity | null | undefined,
+  ): Promise<{ status: number; body: unknown }> {
+    try {
+      let tickets: FoundTicket[] = [];
+      if (searchesTool(project, app, verified)) {
+        const target = app ? mergeTargets(project.target, app.target) : project.target;
+        tickets = await options.provider.search!.find({ query, target, limit: MAX_FOUND });
+      } else if (store) {
+        const records = (await store.recent(name, SEARCH_SCAN)).map((record) => ({ record, key: record.ticket.key, title: record.title }));
+        const best = rankTickets(query, records).slice(0, MAX_FOUND);
+        const infos = await Promise.all(best.map(({ record }) => actions!.statuses.get(name, record.ticket, targetOf(record, project))));
+        tickets = best.map(({ record }, i) => ({ ...recordTicket(record), status: infos[i]!.status }));
+      }
+      const open = tickets.filter(({ status }) => status !== "done" && status !== "closed");
+      return { status: 200, body: { matches: open.slice(0, MAX_FOUND).map(foundTicket) } };
+    } catch (error) {
+      onError(error, { project: name, action: "search" });
+      return { status: 502, body: { error: "The ticketing service rejected the request" } };
+    }
+  }
+
+  /**
    * Le cahier de recette montre des tickets : auteur vérifié exigé (sauf allowUnverifiedReview), et une app
    * ne choisit le projet et la colonne lus que dans les listes du serveur (appTarget.projectIds et
    * reviewStatuses). Sinon un testeur, en forgeant la cible, lirait tout ce que le jeton du serveur voit.
@@ -612,12 +710,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     const review = options.provider.review;
     if (!review) return { status: 501, error: "Not supported by the ticketing service" };
     if (!verified && project.allowUnverifiedReview !== true) return { status: 403, error: "Review requires a verified author" };
-    const chosen = (app?.target as { projectId?: unknown } | undefined)?.projectId;
-    const own = (project.target as { projectId?: unknown } | undefined)?.projectId;
-    const listed = typeof project.appTarget === "object" && project.appTarget.projectIds !== undefined;
-    if (chosen !== undefined && !listed && String(chosen).toLowerCase() !== String(own).toLowerCase()) {
-      return { status: 404, error: "Review requires appTarget.projectIds" };
-    }
+    if (!ownProject(project, app)) return { status: 404, error: "Review requires appTarget.projectIds" };
     const target = app ? mergeTargets(project.target, app.target) : project.target;
     if (!review.enabled(target)) return { status: 404, error: "Review not enabled" };
     if (app && review.column) {
@@ -628,8 +721,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     return null;
   }
 
-  /** Cahier de recette (review.ts) : mêmes contrôles que les autres actions, sans store ni clé de testeur. */
-  async function handleReview(request: Request, name: ReviewAction, announced: string | null, origin: string | null): Promise<Response> {
+  /** Cahier de recette (review.ts) et recherche (search.ts) : mêmes contrôles que les autres actions, sans clé de testeur. */
+  async function handleReview(request: Request, name: ReviewAction | "search", announced: string | null, origin: string | null): Promise<Response> {
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { Allow: "POST, OPTIONS" });
     if (announced === null) return json({ error: "Missing project" }, 400);
     const project = findProject(announced);
@@ -637,10 +730,11 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     const check = checkOrigin(project, origin, request);
     if (!check.allowed) return json({ error: "Origin not allowed" }, 403);
     const cors = check.cors;
-    if (!options.provider.review) return json({ error: "Not supported by the ticketing service" }, 501, cors);
+    if (name === "search" ? !options.provider.addComment : !options.provider.review) return json({ error: "Not supported by the ticketing service" }, 501, cors);
 
     const lookup = isReviewLookup(name);
     if (!takeRate(lookup ? lookupLimiter : limiter, lookup ? jokerLookupLimiter : jokerLimiter, ipKey(getIp(request) ?? undefined), announced)) {
+      if (!lookup) return tooMany("Too many requests, retry later", announced, ipKey(getIp(request) ?? undefined), cors);
       return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
     }
     if (!(request.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) {
@@ -668,6 +762,10 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
         if (!read.ok) return json({ error: read.error, ...(read.details && { details: read.details }) }, 400, cors);
         app = read;
       }
+      if (name === "search") {
+        const found = await searchTickets(parsed.data.query!, announced, project, app, verified);
+        return json(found.body, found.status, cors);
+      }
       const refused = reviewRefusal(project, app, verified);
       if (refused) return json({ error: refused.error }, refused.status, cors);
       const result = await runReview(
@@ -684,6 +782,21 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     } finally {
       inFlight--;
     }
+  }
+
+  /** Combien d'envois il reste au testeur, pour que le widget le dise avant qu'il n'écrive (GET, ne compte pas comme un envoi). */
+  function handleLimits(request: Request, announced: string | null, origin: string | null): Response {
+    if (request.method !== "GET") return json({ error: "Method not allowed" }, 405, { Allow: "GET, OPTIONS" });
+    if (announced === null) return json({ error: "Missing project" }, 400);
+    const project = findProject(announced);
+    if (!project) return json({ error: "Unknown project" }, 404);
+    const check = checkOrigin(project, origin, request);
+    if (!check.allowed) return json({ error: "Origin not allowed" }, 403);
+    const ip = ipKey(getIp(request) ?? undefined);
+    if (!takeRate(lookupLimiter, jokerLookupLimiter, ip, announced)) {
+      return json({ error: "Too many requests, retry later" }, 429, { ...check.cors, "Retry-After": "60" });
+    }
+    return json({ reports: sendLimit(ip, announced) }, 200, check.cors);
   }
 
   /**
@@ -903,6 +1016,13 @@ function createRateLimiter({ max, windowMs }: { max: number; windowMs: number })
   const windows = new Map<string, { count: number; resetAt: number }>();
   let nextPrune = 0;
   return {
+    /** Sans rien compter. */
+    peek(key: string): { max: number; remaining: number; windowMs: number; resetInMs: number } {
+      const now = Date.now();
+      const entry = windows.get(key);
+      const open = entry !== undefined && entry.resetAt > now;
+      return { max, remaining: open ? Math.max(0, max - entry.count) : max, windowMs, resetInMs: open ? entry.resetAt - now : 0 };
+    },
     take(key: string): boolean {
       const now = Date.now();
       let entry = windows.get(key);

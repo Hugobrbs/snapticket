@@ -56,7 +56,8 @@ function fakeMultica() {
           (!wanted.get("status") || i.status === wanted.get("status")) &&
           meta.every(([k, v]) => (i.metadata as Record<string, unknown>)[k] === v),
       );
-      return Response.json({ issues: found, total: found.length });
+      const [offset, limit] = [Number(wanted.get("offset") ?? 0), Number(wanted.get("limit") ?? 50)];
+      return Response.json({ issues: found.slice(offset, offset + limit), total: found.length });
     }
     const [, id, rest] = /^\/api\/issues\/([^/]+)(?:\/(.+))?$/.exec(url.pathname) ?? [];
     const issue = issues.find((i) => i.id === id);
@@ -130,6 +131,20 @@ describe("cahier de recette avec Multica", () => {
     t.add("4", { project_id: OTHER });
   });
 
+  it("colonne très remplie : lue par pages de 100, jusqu'à 500 tickets, sans doublon", async () => {
+    const { add, act } = setup();
+    for (let i = 0; i < 230; i++) add(`n${i}`);
+    const first = await act("review");
+    expect(first.body.tickets).toHaveLength(230);
+    expect(new Set(first.body.tickets.map((t: { id: string }) => t.id)).size).toBe(230);
+    expect(first.body.truncated).toBe(false);
+    const big = setup();
+    for (let i = 0; i < 520; i++) big.add(`n${i}`);
+    const cut = await big.act("review");
+    expect(cut.body.tickets).toHaveLength(500);
+    expect(cut.body.truncated).toBe(true);
+  });
+
   it("liste la colonne du projet, et détaille les critères d'un ticket", async () => {
     expect(await t.states()).toEqual({ 1: "pending", 2: "pending" });
     const { body } = await t.act("review-ticket", { ticketId: "1" });
@@ -185,6 +200,37 @@ describe("cahier de recette avec Multica", () => {
     await t.act("review-question", { ticketId: "1", message: "Merci, et sur tablette ?" });
     expect(t.comments["1"]!.at(-1)).toMatchObject({ parent_id: "c1" });
     expect(await t.states()).toMatchObject({ 1: "question" });
+  });
+
+  it("prévient l'agent du ticket, même pour un testeur non vérifié : assigné, sinon dernier à avoir écrit, sinon celui du projet", async () => {
+    const open = setup({ who: null, project: { allowUnverifiedReview: true } });
+    open.add("1", { assignee_type: "agent", assignee_id: OTHER });
+    open.add("2", { assignee_type: "member", assignee_id: "m1" });
+    open.add("3");
+    open.reply("2", "Livré.");
+    open.comments["2"]!.push({ id: "x", author_type: "agent", author_id: PROJECT, content: "Je m'en occupe.", created_at: "2026-01-02T00:00:00Z" });
+    for (const [ticketId, agent] of [["1", OTHER], ["2", PROJECT], ["3", AGENT]] as const) {
+      expect((await open.bug(ticketId, { id: crypto.randomUUID() })).body.agentNotified).toBe(true);
+      const { content, suppress_agent_ids } = open.comments[ticketId]!.at(-1)!;
+      expect(content).toContain(`(mention://agent/${agent}) Un testeur signale un bug`);
+      expect(content).toContain("Vérifie d'abord s'il est réel");
+      expect(content).toContain("remets ensuite le ticket dans la colonne `in_review`");
+      expect(suppress_agent_ids).toBeUndefined();
+    }
+  });
+
+  it("l'agent demande une précision sur un bug : le testeur le voit, et répond dans la même discussion", async () => {
+    await t.bug("1");
+    t.reply("1", "Sur quel navigateur ?", "c1");
+    await t.act("review-validate", { ticketId: "2" });
+    expect(await t.states()).toMatchObject({ 1: "answered" });
+    await t.act("review-question", { ticketId: "1", message: "Firefox", reply: true });
+    const sent = t.comments["1"]!.at(-1)!;
+    expect(sent.parent_id).toBe("c1");
+    expect(sent.content).toContain("Le testeur te répond");
+    const { body } = await t.act("review-ticket", { ticketId: "1" });
+    expect(body.ticket.messages.at(-1)).toMatchObject({ author: "tester", outcome: "question", text: "Firefox" });
+    expect(body.ticket.state).toBe("question");
   });
 
   it("bug : le rapport devient un commentaire du ticket, qui repart puis revient à retester", async () => {
@@ -290,7 +336,7 @@ describe("cahier de recette avec Multica", () => {
 });
 
 describe("accès au cahier de recette", () => {
-  it("auteur non vérifié : refusé, sauf option du serveur ; jamais d'agent appelé", async () => {
+  it("auteur non vérifié : refusé, sauf option du serveur ; agent pas appelé si le serveur l'interdit", async () => {
     const closed = setup({ who: null });
     closed.add("1");
     for (const action of ["review", "review-ticket", "review-validate"]) {
@@ -299,7 +345,7 @@ describe("accès au cahier de recette", () => {
     expect((await closed.bug("1")).status).toBe(403);
     expect(closed.calls).toEqual([]);
 
-    const open = setup({ who: null, project: { allowUnverifiedReview: true } });
+    const open = setup({ who: null, project: { allowUnverifiedReview: true, target: { ...target, allowUnverifiedAgent: false } } });
     open.add("1", { assignee_type: "squad", assignee_id: OTHER });
     expect((await open.act("review-question", { ticketId: "1", message: "Alors ?" })).body.agentNotified).toBe(false);
     const comment = open.comments["1"]![0]!;

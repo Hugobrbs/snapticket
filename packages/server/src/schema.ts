@@ -234,6 +234,8 @@ const ReportObject = z.object({
       criteria: CheckedCriteria.optional(),
     })
     .optional(),
+  /** Ticket existant choisi par le testeur : le rapport devient un commentaire, au lieu d'un nouveau ticket. */
+  duplicateOf: z.object({ ticketId: z.string().min(1).max(200) }).optional(),
   createdAt: isoDate,
 });
 
@@ -310,6 +312,9 @@ export type Dictation = z.infer<typeof DictationSchema>;
 
 /** TicketResult.id renvoyé à la création : comparé tel quel aux tickets du store, jamais interprété. */
 export const ticketId = z.string().min(1).max(200);
+
+/** Recherche d'un ticket : un numéro, ou des mots de son titre. */
+export const searchQuery = line(200).pipe(z.string().min(1));
 
 /** Texte libre non vide (un message fait d'espaces ne vaut rien). */
 export const message = (max: number) => multiline(max).pipe(z.string().regex(/\S/, "Message requis"));

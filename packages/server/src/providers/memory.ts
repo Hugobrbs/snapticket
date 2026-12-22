@@ -2,6 +2,7 @@ import { z } from "zod";
 import { findSince, mentionsReport } from "../find";
 import { renderMarkdown, reviewText, ticketTitle, type ReviewOutcome } from "../markdown";
 import type { Report } from "../schema";
+import { rankTickets } from "../search";
 import { imagesOf, type Identity, type Provider, type ReviewProvider, type ReviewState, type ReviewTicket, type Screenshot, type TicketStatus, type TicketStatusInfo } from "../types";
 
 // Fournisseur en mémoire : démo, développement local et tests. Aucun outil externe.
@@ -11,6 +12,8 @@ export interface StoredComment {
   /** Auteur vérifié : un vrai outil pourrait alors réveiller un agent. */
   trusted: boolean;
   createdAt: string;
+  /** Images d'un retour ajouté au ticket. */
+  screenshots?: Screenshot[];
   /** Cahier de recette : auteur affiché. Absent : écrit depuis le widget. */
   author?: "agent" | "team";
   name?: string;
@@ -72,7 +75,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
       ? "pending"
       : review.outcome === "question"
         ? answered ? "answered" : "question"
-        : ticket.status === "to_validate" ? "retest" : review.outcome;
+        : ticket.status === "to_validate" ? "retest" : review.outcome === "bug" && answered ? "answered" : review.outcome;
     return {
       ...result(ticket),
       title: ticket.title,
@@ -109,7 +112,8 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
     async record(input) {
       const ticket = find(input.id);
       if (!inReview(ticket)) return undefined;
-      const notify = input.trusted && input.outcome !== "validated";
+      const allowed = (input.target as { allowUnverifiedAgent?: unknown } | undefined)?.allowUnverifiedAgent !== false;
+      const notify = (input.trusted || allowed) && input.outcome !== "validated";
       const repeated = input.requestId !== undefined && ticket.review?.request === input.requestId;
       if (!repeated && (!input.resentReportId || !ticket.comments.some((c) => mentionsReport(c.markdown, input.resentReportId!)))) {
         const at = new Date().toISOString();
@@ -177,10 +181,26 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
       return { status: find(ref.id)?.status ?? "unknown", label: "" };
     },
 
-    async addComment({ ref, markdown, trusted }) {
+    search: {
+      async find({ query, limit: max }) {
+        const open = tickets.filter(({ status }) => status !== "done" && status !== "closed").reverse();
+        return rankTickets(query, open).slice(0, max).map((t) => ({ ...result(t), title: t.title, status: t.status, createdAt: t.createdAt }));
+      },
+      async get({ id }) {
+        const ticket = find(id);
+        return ticket && result(ticket);
+      },
+    },
+
+    async addComment({ ref, markdown, trusted, attached }) {
       const ticket = find(ref.id);
       if (!ticket) throw new Error(`Ticket ${ref.id} introuvable`);
-      ticket.comments.push({ markdown, trusted, createdAt: new Date().toISOString() });
+      ticket.comments.push({
+        markdown: attached ? attached.compose(attached.screenshots.map(() => ({}))) : markdown,
+        trusted,
+        createdAt: new Date().toISOString(),
+        ...(attached?.screenshots.length && { screenshots: attached.screenshots }),
+      });
       if (ticket.comments.length > commentLimit) ticket.comments.splice(0, ticket.comments.length - commentLimit);
     },
 
