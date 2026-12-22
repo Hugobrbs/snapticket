@@ -28,6 +28,9 @@ test("se connecte une fois, puis signale sous son compte Multica", async ({ page
   await page.getByRole("button", { name: "Page entière" }).click();
   const form = page.getByRole("dialog", { name: "Nouveau retour" });
   await expect(form.getByText("Envoyé par Camille Martin")).toBeVisible();
+  // Le compte dit déjà qui envoie : ni nom ni e-mail à remplir.
+  await expect(form.getByLabel("Votre nom")).toHaveCount(0);
+  await expect(form.getByLabel("Votre e-mail")).toHaveCount(0);
   await form.getByRole("textbox", { name: "Titre" }).fill("Export vide");
   await form.getByRole("button", { name: "Envoyer" }).click();
   await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();

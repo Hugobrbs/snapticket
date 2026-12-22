@@ -38,15 +38,36 @@ Scénario: Liste vide
 seed(42, "Le total du panier inclut la TVA", "## Critères d'acceptation\n- [ ] Le total affiché est TTC\n- [ ] Le détail de la TVA est visible au survol");
 seed(43, "Rechercher une commande par numéro", "## Critères d'acceptation\n- [ ] La recherche accepte `#1042` et `1042`");
 
+const camille = { id: "u1", name: "Camille Martin", email: "camille@example.com" };
 const reports = createSnapticketHandler({
   provider,
   store: memoryStore(),
-  projects: { boutique: { target: {}, appTarget: true } },
+  projects: { boutique: { target: {}, appTarget: true, login: { callbackUrl: "http://127.0.0.1/api/snapticket" } } },
   locale: "fr",
-  identify: async () => ({ name: "Camille Martin", email: "camille@example.com", verified: true, via: "SSO" }),
+  login: {
+    provider: {
+      name: "Multica",
+      authorizeUrl: async () => "http://127.0.0.1/",
+      exchange: async () => camille,
+      member: async () => camille,
+    },
+  },
 });
+/** Testeur déjà connecté : la session que le widget garderait après « Se connecter avec Multica ». */
+async function signIn(origin) {
+  const post = async (action, body) => {
+    const request = new Request(`${origin}/api/snapticket?project=boutique&action=${action}`, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return (await reports(request)).json();
+  };
+  const { state } = await post("login", {});
+  return (await post("login-finish", { state, code: "demo" })).session;
+}
 const config = {
-  project: "boutique", locale: "fr", theme: "light",
+  project: "boutique", locale: "fr", theme: "light", login: true,
   target: { review: { status: "in_review" } },
 };
 /** Le ticket dans un outil de tickets fictif : juste assez de Markdown pour ce que Snapticket écrit. */
@@ -99,7 +120,9 @@ const server = createServer(
 await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
 
 const browser = await chromium.launch();
-const context = await browser.newContext({ baseURL: `http://127.0.0.1:${server.address().port}`, viewport: { width: 1280, height: 760 }, deviceScaleFactor: 1.5, locale: "fr-FR", userAgent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${parseInt(browser.version())}.0.0.0 Safari/537.36` });
+const origin = `http://127.0.0.1:${server.address().port}`;
+const context = await browser.newContext({ baseURL: origin, viewport: { width: 1280, height: 760 }, deviceScaleFactor: 1.5, locale: "fr-FR", userAgent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${parseInt(browser.version())}.0.0.0 Safari/537.36` });
+await context.addInitScript((session) => localStorage.setItem("snapticket:session:/api/snapticket\nboutique", session), await signIn(origin));
 // Reconnaissance vocale simulée : le navigateur sans écran n'a pas de micro.
 await context.addInitScript(() => {
   window.SpeechRecognition = class {
@@ -141,8 +164,7 @@ try {
     await form.getByRole("textbox", { name: "Titre" }).fill("Le panier moyen affiche « NaN € »");
     await form.getByRole("textbox", { name: "Description" }).fill("Il s'affichait bien hier. Attendu : un montant en euros.");
     await form.getByText("Majeur", { exact: true }).click();
-    await form.getByLabel("Votre nom").fill("Camille Martin");
-    await form.getByLabel("Votre e-mail").fill("camille@example.com");
+    await form.getByText("Envoyé par Camille Martin").waitFor();
   };
   await shoot("formulaire", fillForm);
 
