@@ -2,6 +2,8 @@
 
 Les retours de recette, directement en tickets.
 
+![Le formulaire de retour, ouvert sur une app en recette : la capture à gauche, le type, le titre et la description à droite](docs/images/formulaire.png)
+
 Sur une app en recette, le testeur clique sur **Signaler**, puis sur un élément, ou dessine une zone. Il choisit le type de retour (bug, amélioration, idée, question), écrit deux lignes et envoie. Le ticket arrive dans **Multica, GitHub, GitLab, Jira ou Linear** avec tout le contexte :
 - la capture, que le testeur peut annoter (flèche, cadre, texte, flou) ;
 - les **étapes qui ont mené au problème** (clics, champs, navigations, sans aucune valeur saisie) ;
@@ -19,15 +21,24 @@ Côté testeur :
 - **Limites visibles** : le testeur voit combien d'envois il lui reste (30 par heure par défaut), et quand reprendre.
 - Le widget reste utilisable dans les modales, menus, popovers et en plein écran de l'app.
 
-```
-Widget ──▶ back de l'app ──(réseau interne)──▶ Hub Snapticket ──(jeton)──▶ Multica, GitHub, GitLab, Jira, Linear
-```
+## En images
+
+L'app et les données sont fictives.
+
+| | |
+|---|---|
+| **1. Choisir l'élément**, ou dessiner une zone<br><br>![Une carte de l'app entourée en bleu, avec son fichier source](docs/images/selection.png) | **2. Ou le dire à voix haute**, en continuant d'utiliser l'app<br><br>![Le panneau de dictée affiche le texte entendu](docs/images/dictee.png) |
+| **3. Le ticket arrive complet** : capture, fichier source, étapes, navigateur<br><br>![Le ticket créé, avec sa capture et son contexte](docs/images/ticket.png) | **4. Recetter les tickets livrés**, critère par critère (Multica)<br><br>![Le cahier de recette à côté de l'app](docs/images/recette.png) |
+
+## Qui parle à qui
+
+![Le navigateur du testeur passe par le back de l'app, qui relaie au hub sur le réseau interne. Le hub crée le ticket avec son jeton. Internet ne peut pas joindre le hub.](docs/images/infra.svg)
 
 **Le hub n'est jamais sur Internet** : il ne répond qu'au réseau interne, et refuse le reste. Seuls ceux qui peuvent ouvrir l'app en recette l'atteignent, par elle.
 
 Marche avec n'importe quel front : React, Next.js, Vue, Nuxt, Angular, Svelte, Solid, Astro, ou une simple page HTML.
 
-**Sommaire** : [Déployer le hub](#1-déployer-le-hub) · [Relier l'app au hub](#relier-lapp-au-hub) · [Ajouter le widget](#2-ajouter-le-widget) · [Config dans le projet](#config-dans-le-projet) · [Activer en préprod](#3-activer-seulement-en-préprod) · [Agent, identité et sécurité](#4-agent-multica-identité-et-sécurité) · [Config du hub](#5-configuration-complète-du-hub) · [Dictée](#6-dictée-transcrite-par-le-hub)
+**Sommaire** : [En images](#en-images) · [Qui parle à qui](#qui-parle-à-qui) · [Déployer le hub](#1-déployer-le-hub) · [Relier l'app au hub](#relier-lapp-au-hub) · [Ajouter le widget](#2-ajouter-le-widget) · [Config dans le projet](#config-dans-le-projet) · [Activer en préprod](#3-activer-seulement-en-préprod) · [Agent, identité et sécurité](#4-agent-multica-identité-et-sécurité) · [Config du hub](#5-configuration-complète-du-hub) · [Dictée](#6-dictée-transcrite-par-le-hub)
 
 ### Qui règle quoi
 
@@ -79,7 +90,13 @@ docker run --name snapticket-hub --network mon-reseau -v snapticket-data:/data \
 
 - **La première version de l'image n'est pas encore publiée.** D'ici là, construisez-la depuis le dépôt, puis lancez `snapticket-hub` à la place de `ghcr.io/hugobrbs/snapticket-hub:0.1` : `docker build -f apps/hub/Dockerfile -t snapticket-hub .`
 - Le volume `/data` garde la mémoire des tickets (doublons, « Mes retours ») entre deux redémarrages.
-- **Kubernetes** : un Deployment d'une seule réplique, le jeton dans un Secret, la config dans une ConfigMap montée en fichier (`SNAPTICKET_CONFIG=/config/snapticket.json`), un volume persistant sur `/data` et un Service `ClusterIP`. **Pas d'Ingress.** Le hub peut appeler l'API Multica par son adresse interne au cluster.
+- **Kubernetes** : le chart [`deploy/helm/snapticket-hub`](deploy/helm/snapticket-hub/values.yaml) installe le hub et whisper.cpp dans le même pod. Le Service est interne, sans Ingress, et une `NetworkPolicy` n'ouvre le hub qu'au back des apps listées dans `clients` (le réseau du cluster doit appliquer les NetworkPolicy). Créez d'abord le Secret des jetons :
+
+  ```bash
+  kubectl create namespace snapticket
+  kubectl -n snapticket create secret generic snapticket-hub --from-env-file=hub.env   # MULTICA_TOKEN, SNAPTICKET_JWT_SECRET_<CLÉ>…
+  helm install snapticket-hub deploy/helm/snapticket-hub -n snapticket -f mes-valeurs.yaml
+  ```
 
 **Viser le bon Multica :**
 
@@ -87,7 +104,7 @@ docker run --name snapticket-hub --network mon-reseau -v snapticket-data:/data \
 |---|---|
 | `multica.apiUrl` | L'URL de l'API de votre instance Multica. |
 | `multica.workspace` | Le slug du workspace, visible dans l'URL de Multica. |
-| `multica.webUrl` | L'URL de l'interface, pour le lien renvoyé au testeur. |
+| `multica.webUrl` | L'adresse du site Multica, celle que vous voyez dans votre navigateur. Sert au lien des tickets, et obligatoire pour [se connecter avec Multica](#se-connecter-avec-multica) si elle diffère de `apiUrl`. |
 | `MULTICA_TOKEN` | Un jeton personnel (**Settings → Tokens**) du compte qui créera les tickets. Il se passe dans l'environnement, jamais dans le fichier. |
 | `projectId`, `agentId` | Les UUID du projet et de l'agent dans Multica (dans l'URL de leur page). |
 
@@ -227,6 +244,7 @@ Voici **toutes les options**. Seul `project` est obligatoire : le reste a une va
   },
 
   // Formulaire
+  "login": false,                  // true : se connecter avec Multica avant tout retour (avec projects.<clé>.login dans le hub)
   "askReporter": true,             // demande nom et e-mail quand l'app ne passe pas l'utilisateur
   "types": [                       // l'id sert au routage ; vos propres types sont permis
     { "id": "bug", "label": "Bug", "severity": true }, // severity : affiche le champ gravité
@@ -403,6 +421,66 @@ init({
 
 Le secret ne va jamais dans le front : il permettrait à n'importe qui de signer des jetons.
 
+**Le relais est une route du back ?** Encore plus simple : la route signe elle-même le jeton et l'ajoute dans `Authorization` en transmettant au hub. Rien à changer dans le front, et le navigateur ne voit aucun jeton.
+
+### Plusieurs apps sur un même hub
+
+Donnez à chaque app son entrée dans `projects`, avec **son propre secret**. Sans cela, le back d'une app pourrait écrire et lire dans les tickets d'une autre.
+
+```json
+"projects": {
+  "app-a": {
+    "origins": ["https://preprod.app-a.fr"],
+    "jwt": { "audience": "snapticket" },
+    "appTarget": { "projectIds": ["<projet Multica de A>"], "reviewStatuses": ["in_review"] }
+  },
+  "app-b": {
+    "origins": ["https://preprod.app-b.fr"],
+    "jwt": { "audience": "snapticket" },
+    "appTarget": { "projectIds": ["<projet Multica de B>"], "reviewStatuses": ["in_review"] }
+  }
+}
+```
+
+- Le secret de chaque app est dans `SNAPTICKET_JWT_SECRET_<CLÉ>`, ici `SNAPTICKET_JWT_SECRET_APP_A` et `SNAPTICKET_JWT_SECRET_APP_B`. Le hub refuse de démarrer si deux apps ont le même.
+- Une entrée qui a son `jwt` n'accepte que lui, et l'auteur y est toujours exigé.
+- N'ajoutez pas d'entrée `"*"` : elle accueillerait aussi les apps que vous n'avez pas déclarées.
+
+### Se connecter avec Multica
+
+Avec Multica, vous pouvez exiger en plus que chaque testeur soit **membre de votre workspace**. Avoir accès à la préproduction ne suffit alors plus : au premier retour, le widget ouvre Multica, qui demande de se connecter (sauf si on l'est déjà), puis d'autoriser. Les tickets portent le nom de ce compte.
+
+1. Dans le hub, **les deux adresses de Multica**, une fois pour toutes les apps. Beaucoup d'installations en ont une pour l'API et une pour le site :
+
+```json
+"multica": {
+  "apiUrl": "https://api.multica.example.com",
+  "webUrl": "https://multica.example.com",
+  "workspace": "mon-equipe"
+}
+```
+
+`webUrl` est l'adresse que vous voyez dans votre navigateur quand vous utilisez Multica. Sans elle, Multica affiche « Impossible d'autoriser le client : resource origin does not match this Multica server ». Une seule adresse pour les deux : `apiUrl` suffit.
+
+2. Toujours dans le hub, sur l'entrée du projet, l'adresse de `/v1/reports` **vue du navigateur** (celle du relais dans le back de l'app) :
+
+```json
+"app-a": {
+  "origins": ["https://preprod.app-a.fr"],
+  "jwt": { "audience": "snapticket" },
+  "login": { "callbackUrl": "https://api.preprod.app-a.fr/snapticket/v1/reports" }
+}
+```
+
+3. Dans le `snapticket.config.json` de l'app : `"login": true`.
+
+- Rien à créer dans Multica : le hub s'y enregistre à la première connexion, sous le nom « Snapticket ».
+- L'autorisation demandée est en lecture seule. Elle sert à savoir qui se connecte, puis elle est révoquée aussitôt.
+- Une connexion dure 30 jours et se prolonge tant qu'on s'en sert, comme sur Multica. Si votre Multica a un autre `AUTH_TOKEN_TTL`, reportez-le dans `login.sessionHours`. Une personne retirée du workspace perd l'accès en 5 minutes environ. Se déconnecter de Multica ne ferme pas la connexion à Snapticket : le formulaire a son propre « Se déconnecter ».
+- Il faut un Multica qui propose OAuth : `https://<api multica>/.well-known/oauth-authorization-server` doit répondre.
+- `createRelay` transmet tout ce qu'il faut. Un relais écrit à la main doit aussi passer l'en-tête `X-Snapticket-Session`, et le retour de Multica ([détail](docs/reference.md#relais)).
+- Le hub garde les applications enregistrées dans Multica dans `/data/login-clients.json`. Si votre Multica repart de zéro, supprimez ce fichier et relancez le hub.
+
 ## 5. Configuration complète du hub
 
 Toutes les options du fichier, avec leurs valeurs par défaut. Les commentaires et les virgules finales sont permis, comme dans un `tsconfig.json`. Seuls `projects` et la section de l'outil choisi sont obligatoires.
@@ -423,7 +501,7 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
   "multica": {
     "apiUrl": "https://api.multica.example.com", // ou l'adresse interne du cluster si le hub tourne à côté de Multica
     "workspace": "mon-equipe",                    // slug du workspace, visible dans l'URL de Multica
-    "webUrl": "https://multica.example.com",      // pour le lien renvoyé au testeur
+    "webUrl": "https://multica.example.com",      // le site, vu du navigateur : lien des tickets, et connexion avec Multica
   },
 
   // Les autres outils : seule la section désignée par "provider" est lue.
@@ -476,6 +554,12 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
       // Cahier de recette ouvert à tous ceux qui ont accès à l'app. false : auteur vérifié exigé.
       // Défaut : true, ou false avec "origins": ["*"]
       "allowUnverifiedReview": true,
+      // Jeton signé propre à cette app, à la place de "jwt" plus bas : le back d'une autre app ne peut pas écrire
+      // ici. Auteur toujours exigé. Secret dans SNAPTICKET_JWT_SECRET_<CLÉ>. Défaut : absent.
+      // "jwt": { "audience": "snapticket" },
+      // Connexion obligatoire avec un compte Multica du workspace, en plus du jeton : adresse de /v1/reports vue du
+      // navigateur. Incompatible avec "origins": ["*"].
+      // "login": { "callbackUrl": "https://api.preprod.mon-app.fr/snapticket/v1/reports" },
     },
 
     // Toute app sans entrée à son nom : un seul hub pour toute l'organisation, chaque app réglée par son
@@ -504,6 +588,8 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
   },
   // true : refuse toute requête sans auteur vérifié. Défaut : false
   "requireIdentity": true,
+  // Durée d'une connexion avec Multica (projects.<clé>.login), prolongée à l'usage. Défaut : 720 (30 jours).
+  "login": { "sessionHours": 720 },
 
   // Retours par IP et par projet. false : pas de limite. Défaut : 30 par heure.
   "rateLimit": { "max": 30, "windowMs": 3600000 },
@@ -671,6 +757,7 @@ La vitesse dépend du CPU : mesurez-la sur votre propre cluster. Un passage doit
 ```bash
 pnpm install && pnpm build && pnpm test
 pnpm demo   # http://localhost:4848
+node apps/e2e/captures.mjs   # refait les captures de ce README
 ```
 
 ## Licence

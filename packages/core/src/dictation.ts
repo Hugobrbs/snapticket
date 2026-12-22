@@ -118,9 +118,12 @@ export interface DictationHost {
   voice(): Promise<{ maxChunkMs: number; live?: boolean } | null>;
   /**
    * Un morceau WAV transcrit par le serveur. Ne rejette pas : retry pour une panne passagère (serveur occupé,
-   * réseau), lost pour un refus qui ne passera pas mieux la fois suivante. live : passage encore en cours.
+   * réseau), lost pour un refus qui ne passera pas mieux la fois suivante, login si le testeur doit se reconnecter :
+   * le son attend. live : passage encore en cours.
    */
-  transcribe(wav: Uint8Array, signal: AbortSignal, live?: boolean): Promise<{ text: string } | { error: "retry" | "lost" }>;
+  transcribe(wav: Uint8Array, signal: AbortSignal, live?: boolean): Promise<{ text: string } | { error: "retry" | "lost" | "login" }>;
+  /** Connexion demandée au testeur, à l'écran en ce moment. */
+  askingLogin?(): boolean;
   /** Captures déjà prises. */
   captures(): number;
   canCapture(): boolean;
@@ -191,6 +194,8 @@ const RESTARTS = { max: 5, windowMs: 10_000 };
 const MAX_SENDS = 2;
 /** Nouvelles tentatives après un refus passager (503, réseau), espacées de 1, 2 puis 4 s. */
 const RETRIES = 3;
+/** Session expirée pendant la dictée : délai entre deux essais. */
+const LOGIN_WAIT_MS = 1000;
 const BACKOFF_MS = 1000;
 /** Texte en direct : pause entre deux aperçus du passage en cours, et pause la plus longue si le serveur peine. */
 const LIVE = { pauseMs: 350, maxPauseMs: 8000 };
@@ -687,7 +692,16 @@ export function dictate(host: DictationHost): DictationSession {
         piece.state = "done";
         break;
       }
-      if (result.error === "lost" || attempt >= RETRIES) {
+      if (result.error === "login") {
+        // Le son est gardé : il part dès la reconnexion. Refusée une fois la dictée finie, on n'attend plus.
+        if (!finishing || host.askingLogin?.()) {
+          attempt = -1;
+          await pause(LOGIN_WAIT_MS);
+          if (signal.aborted) return;
+          continue;
+        }
+      }
+      if (result.error !== "retry" || attempt >= RETRIES) {
         piece.state = "lost";
         lost++;
         break;

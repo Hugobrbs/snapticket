@@ -302,4 +302,15 @@ export interface ProjectConfig<TTarget = unknown> {
    * les commentaires des tickets de la colonne : à réserver à un serveur que seule l'équipe peut joindre.
    */
   allowUnverifiedReview?: boolean;
+  /**
+   * Vérification de l'auteur propre à ce projet, à la place de celle du handler, jamais en plus : une preuve
+   * valable pour un autre projet (ou pour tout le serveur) ne vaut rien ici. Elle rend l'auteur obligatoire :
+   * sans elle, il suffirait de ne rien prouver pour écrire dans ce projet.
+   */
+  identify?: (request: Request) => Identity | null | undefined | Promise<Identity | null | undefined>;
+  /**
+   * Connexion obligatoire avec le compte de l'outil de tickets (option login du handler), en plus de identify s'il
+   * est là. callbackUrl : adresse de l'endpoint vue du navigateur (celle du relais, ou du hub), où l'outil renvoie.
+   */
+  login?: { callbackUrl: string };
 }

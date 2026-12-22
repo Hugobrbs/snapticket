@@ -27,7 +27,7 @@ export interface MinePanelOptions {
   onNew: () => void;
 }
 
-export function minePanel(o: MinePanelOptions): { backdrop: HTMLElement; focus(): void } {
+export function minePanel(o: MinePanelOptions): { backdrop: HTMLElement; refresh(): void; focus(): void } {
   const { t } = o;
   applyStyles(o.root, styles, o.nonce);
   const headingId = "snapticket-mine-heading";
@@ -193,5 +193,5 @@ export function minePanel(o: MinePanelOptions): { backdrop: HTMLElement; focus()
 
   void refresh();
   const backdrop = h("div", { class: "backdrop" }, dialog);
-  return { backdrop, focus: () => heading.focus({ preventScroll: true }) };
+  return { backdrop, refresh: () => void refresh(), focus: () => heading.focus({ preventScroll: true }) };
 }

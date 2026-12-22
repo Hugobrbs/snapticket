@@ -112,7 +112,7 @@ function unanswered(d: ReviewDetail): string[] {
   return texts;
 }
 
-export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focus(): void; destroy(): void } {
+export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; refresh(): void; focus(): void; destroy(): void } {
   const { t } = o;
   const r = t.review;
   applyStyles(o.root, styles, o.nonce);
@@ -1019,6 +1019,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
 
   return {
     element,
+    refresh: () => void (sending || refresh()),
     focus: () => heading.focus({ preventScroll: true }),
     destroy() {
       closed = true;

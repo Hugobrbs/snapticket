@@ -3,6 +3,7 @@
 // /config-cross : la même, mais le fichier est demandé sur une autre origine (refusé par le widget).
 // /voice : la démo branchée sur /api/voice, un handler qui transcrit la dictée (whisper-server simulé).
 // /recette : une app dont le fichier demande le cahier de recette (target.review), auteur vérifié simulé.
+// /connexion : une app qui demande de se connecter avec Multica (simulé sur une autre origine, /__multica).
 // Routes de contrôle réservées aux tests (jamais dans un vrai serveur) :
 //   GET  /__tickets            tickets créés (statut, commentaires, Markdown, captures et images, dictée)
 //   GET  /__voice              morceaux de son reçus par la transcription simulée (mesures seulement, pas le son)
@@ -37,6 +38,27 @@ const appConfig = {
   },
 };
 const reviewConfig = { project: "recette", locale: "fr", target: { review: { status: "in_review" } } };
+const loginConfig = { project: "connexion", locale: "fr", login: true, dictation: false };
+/** Page de Multica simulée : se connecter si besoin, puis autoriser ou refuser. */
+const multicaPage = (url) => {
+  const back = new URL(url.searchParams.get("redirect_uri"));
+  back.searchParams.set("state", url.searchParams.get("state"));
+  const go = (name, value) => {
+    const to = new URL(back);
+    to.searchParams.set(name, value);
+    return to.href.replace(/&/g, "&amp;");
+  };
+  return `<!doctype html><html lang="fr"><title>Multica</title><body><h1>Multica</h1>
+    <a href="${go("code", "membre")}">Autoriser</a> <a href="${go("code", "autre")}">Autoriser Louis</a> <a href="${go("code", "inconnu")}">Autoriser sans accès</a> <a href="${go("error", "access_denied")}">Refuser</a></body></html>`;
+};
+let members;
+const fakeMultica = {
+  name: "Multica",
+  authorizeUrl: async ({ callbackUrl, state, challenge }) =>
+    `http://localhost:${port}/__multica?${new URLSearchParams({ redirect_uri: callbackUrl, state, code_challenge: challenge })}`,
+  exchange: async ({ code }) => (members.get({ membre: "u1", autre: "u2" }[code]) ?? null),
+  member: async (id) => members.get(id) ?? null,
+};
 /** Description d'un ticket à recetter, telle que l'équipe l'écrit. */
 const reviewSeeds = [
   {
@@ -62,6 +84,8 @@ let reports;
 let voice;
 /** Handler du cahier de recette : mêmes tickets, testeur vérifié. */
 let review;
+/** Handler qui demande la connexion. */
+let connected;
 /** Morceaux entendus : langue, durée et niveau, pour vérifier la capture du micro. Jamais le son. */
 let heard = [];
 
@@ -109,6 +133,14 @@ function rebuild() {
     transcription: { transcribe: fakeWhisper },
     identify: async () => ({ name: "Zoé", email: "zoe@example.com", verified: true, via: "SSO" }),
   });
+  connected = createSnapticketHandler({
+    provider,
+    store,
+    projects: { connexion: { target: {}, login: { callbackUrl: `http://127.0.0.1:${port}/api/connexion` } } },
+    login: { provider: fakeMultica },
+    locale: "fr",
+    rateLimit: false,
+  });
   voice = createSnapticketHandler({
     provider,
     store,
@@ -121,6 +153,10 @@ function rebuild() {
 function reset() {
   provider = memoryProvider({ baseUrl: `http://localhost:${port}`, prefix: "DEMO" });
   attempts.clear();
+  members = new Map([
+    ["u1", { id: "u1", name: "Camille Martin", email: "camille@example.com" }],
+    ["u2", { id: "u2", name: "Louis Bernard", email: "louis@example.com" }],
+  ]);
   heard = [];
   store = memoryStore();
   rebuild();
@@ -143,6 +179,11 @@ async function app(request) {
   if (url.pathname === "/recette") return new Response(configPage("/recette.config.json", "/api/recette"), { headers: html });
   if (url.pathname === "/recette.config.json") return Response.json(reviewConfig);
   if (url.pathname === "/api/recette") return review(request);
+  if (url.pathname === "/connexion") return new Response(configPage("/connexion.config.json", "/api/connexion"), { headers: html });
+  if (url.pathname === "/connexion.config.json") return Response.json(loginConfig);
+  if (url.pathname === "/api/connexion") return connected(request);
+  if (url.pathname === "/__multica") return new Response(multicaPage(url), { headers: html });
+  if (url.pathname === "/__retirer") return members.delete("u1"), Response.json({ ok: true });
   if (url.pathname === "/snapticket.config.json") {
     return Response.json(appConfig, { headers: { "Access-Control-Allow-Origin": "*" } });
   }

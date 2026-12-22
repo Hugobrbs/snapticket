@@ -234,6 +234,11 @@ export interface SnapticketOptions {
   user?: Reporter;
   /** Demande nom et e-mail quand user est absent (mémorisés dans le navigateur). Défaut : true. */
   askReporter?: boolean;
+  /**
+   * Demande de se connecter avec Multica avant tout retour. À activer avec projects.<clé>.login dans le hub, qui
+   * refuse les retours sans connexion quoi que dise cette option. Défaut : false.
+   */
+  login?: boolean;
   /** Types proposés. Défaut : bug, improvement, idea, question. */
   types?: FeedbackType[];
   /** Langue de l'interface. Défaut : langue du navigateur (fr ou en). */

@@ -20,6 +20,7 @@ import {
 } from "@snapticket/server";
 import { fileStore } from "@snapticket/server/file-store";
 import type { HubConfig } from "./config";
+import { loginOptions } from "./login";
 import { viewer } from "./viewer";
 
 /** Outil de tickets choisi par la configuration. Le secret vient de l'environnement (config.token). */
@@ -47,14 +48,24 @@ function createProvider(config: HubConfig): Provider<unknown> {
   }
 }
 
+const signedToken = ({ audience, issuer, jwksUrl }: NonNullable<HubConfig["jwt"]>, secret: string | undefined) =>
+  jwksUrl ? jwtIdentity({ audience, issuer: issuer!, jwksUrl }) : jwtIdentity({ audience, issuer, secret: secret! });
+
+/** Projets du handler : celui qui a son propre jeton ne reconnaît que lui. */
+function projectsOf(config: HubConfig) {
+  return Object.fromEntries(
+    Object.entries(config.projects).map(([key, { jwt, ...project }]) => [
+      key,
+      { ...project, ...(jwt && { identify: signedToken(jwt, config.projectJwtSecrets[key]) }) },
+    ]),
+  ) as Record<string, ProjectConfig<unknown>>;
+}
+
 /** Vérification de l'auteur : Cloudflare Access, jeton signé, ou les deux (le premier qui le reconnaît). */
 function identification({ cloudflareAccess: access, jwt, jwtSecret }: HubConfig) {
   const checks: ((request: Request) => Promise<Identity | null>)[] = [];
   if (access) checks.push(cloudflareAccess(access));
-  if (jwt) {
-    const { audience, issuer, jwksUrl } = jwt;
-    checks.push(jwksUrl ? jwtIdentity({ audience, issuer: issuer!, jwksUrl }) : jwtIdentity({ audience, issuer, secret: jwtSecret! }));
-  }
+  if (jwt) checks.push(signedToken(jwt, jwtSecret));
   if (!checks.length) return {};
   return {
     async identify(request: Request) {
@@ -88,7 +99,7 @@ export function createHub(config: HubConfig, provider?: Provider<unknown>) {
   // avec les options de dictée du projet (consigne pour l'agent, libellé).
   const reports = createSnapticketHandler<unknown>({
     provider,
-    projects: config.projects as Record<string, ProjectConfig<unknown>>,
+    projects: projectsOf(config),
     locale: config.locale,
     requireIdentity: config.requireIdentity,
     ...(config.rateLimit !== undefined && { rateLimit: config.rateLimit }),
@@ -101,6 +112,7 @@ export function createHub(config: HubConfig, provider?: Provider<unknown>) {
     ...(config.dataDir && config.provider !== "memory" && { store: fileStore(join(config.dataDir, "tickets.jsonl")) }),
     // L'adaptateur Node pose l'IP (socket, saut du proxy de confiance ou ipHeader) : c'est elle qui compte.
     ...identification(config),
+    ...loginOptions(config),
     // Dictée transcrite par whisper-server, à côté du hub : le son n'y passe que le temps de la requête.
     ...(config.transcription && { transcription: transcriptionOptions(config.transcription) }),
   });

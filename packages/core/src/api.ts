@@ -50,7 +50,7 @@ export function generateKey(): string | undefined {
   }
 }
 
-export type Action = "search" | "limits" | "mine" | "validate" | "reopen" | "voice" | "transcribe" | "transcribe-live" | "review" | "review-ticket" | "review-validate" | "review-question";
+export type Action = "login" | "login-finish" | "logout" | "search" | "limits" | "mine" | "validate" | "reopen" | "voice" | "transcribe" | "transcribe-live" | "review" | "review-ticket" | "review-validate" | "review-question";
 
 export function actionUrl(endpoint: string, project: string, action: Action): string {
   const base = reportUrl(endpoint, project);
@@ -112,7 +112,15 @@ export interface ApiContext {
   /** En-têtes de l'option headers, réévalués à chaque appel (jeton frais). */
   headers: () => Promise<HeadersInit | undefined>;
   credentials?: RequestCredentials;
+  /**
+   * Le serveur demande de se connecter : la session que portait la requête (sent) est absente ou expirée. true : une
+   * autre l'a remplacée, l'appel repart une fois.
+   */
+  onLoginRequired?: (sent: string | null) => boolean;
 }
+
+/** Réponse d'un projet qui demande la connexion, à distinguer d'une session de l'app expirée. */
+export const LOGIN_REQUIRED = "Login required";
 
 interface CallOptions {
   method?: "GET" | "POST";
@@ -127,7 +135,9 @@ interface CallOptions {
   timeoutMs?: number;
 }
 
-export async function call(ctx: ApiContext, action: Action, options: CallOptions): Promise<unknown> {
+export const SESSION_HEADER = "X-Snapticket-Session";
+
+export async function call(ctx: ApiContext, action: Action, options: CallOptions, again = true): Promise<unknown> {
   const headers = new Headers(await ctx.headers());
   if (options.body !== undefined) headers.set("content-type", "application/json");
   if (options.audio) headers.set("content-type", "audio/wav");
@@ -140,6 +150,7 @@ export async function call(ctx: ApiContext, action: Action, options: CallOptions
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), options.timeoutMs ?? ACTION_TIMEOUT_MS);
   const onAbort = () => abort.abort();
+  let repeat = false;
   options.signal?.addEventListener("abort", onAbort, { once: true });
   if (options.signal?.aborted) abort.abort();
   try {
@@ -154,13 +165,14 @@ export async function call(ctx: ApiContext, action: Action, options: CallOptions
     const payload: unknown = await res.json().catch(() => null);
     if (!res.ok) {
       const error = (payload as { error?: unknown } | null)?.error;
-      throw new ApiError(typeof error === "string" ? error : `HTTP ${res.status}`, res.status, retryDelayOf(payload), quotaOf(payload));
-    }
-    return payload;
+      repeat = res.status === 401 && error === LOGIN_REQUIRED && !!ctx.onLoginRequired?.(headers.get(SESSION_HEADER)) && again;
+      if (!repeat) throw new ApiError(typeof error === "string" ? error : `HTTP ${res.status}`, res.status, retryDelayOf(payload), quotaOf(payload));
+    } else return payload;
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);
   }
+  return call(ctx, action, options, false);
 }
 
 // -----------------------------------------------------------------------------

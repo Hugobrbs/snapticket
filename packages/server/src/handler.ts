@@ -29,6 +29,7 @@ import {
 } from "./review";
 import { createDiscussionGuard, createRateLimiter, type DiscussionLimits } from "./rate-limit";
 import { foundTicket, MAX_FOUND, rankTickets, recordTicket } from "./search";
+import { createLogin, LoginUnavailable, type LoginOptions } from "./login";
 import { memoryStore, type TicketStore } from "./store";
 import {
   createTranscriptionService,
@@ -150,6 +151,8 @@ export interface HandlerOptions<TTarget> {
    * Le son n'est jamais gardé ni journalisé. Voir TranscriptionOptions pour les limites.
    */
   transcription?: TranscriptionOptions;
+  /** Connexion des testeurs avec le compte de l'outil de tickets, pour les projets qui ont login. Voir multicaLogin(). */
+  login?: LoginOptions;
 }
 
 const MB = 1024 * 1024;
@@ -227,6 +230,10 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
   const reviews: ReviewContext<TTarget> = { provider: options.provider, locale, cache: createReviewCache(), onError };
   const discussionLimits = options.discussion ?? (options.rateLimit === false ? false : {});
   const discussions = discussionLimits === false ? null : createDiscussionGuard(discussionLimits, JOKER_RATE_FACTOR);
+  const login = options.login ? createLogin({ onError: (error) => onError(error, { action: "login" }), ...options.login }) : null;
+  if (!login && Object.values(options.projects).some((project) => project.login)) {
+    throw new Error("[snapticket] projects.<clé>.login demande l'option login du serveur");
+  }
   const allOrigins = Object.values(options.projects).flatMap((p) => p.origins ?? []);
   let inFlight = 0;
   // Transcription : ses propres places et son propre compteur de débit, jamais ceux des rapports.
@@ -242,9 +249,23 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
 
   // Une origine "*" accepte n'importe quel site : jamais avec des cookies ni une identité vérifiée,
   // sinon n'importe quelle page visitée par un testeur pourrait envoyer des tickets en son nom.
-  if (options.identify && allOrigins.includes("*")) {
-    throw new Error('[snapticket] origins: ["*"] est incompatible avec identify : listez les origines de recette');
+  if (allOrigins.includes("*") && (options.identify || Object.values(options.projects).some((p) => (p.identify || p.login) && p.origins?.includes("*")))) {
+    throw new Error('[snapticket] origins: ["*"] est incompatible avec identify et login : listez les origines de recette');
   }
+
+  // Un projet qui a sa propre vérification n'accepte qu'elle : le back d'une autre app ne peut pas écrire chez lui.
+  const vouchedFor = (request: Request, project: ProjectConfig<TTarget>) => (project.identify ?? options.identify)?.(request);
+  // login s'ajoute à la preuve de l'app quand il y en a une, il ne la remplace pas.
+  const needsVoucher = (project: ProjectConfig<TTarget>) => !!(project.identify || options.requireIdentity || (project.login && options.identify));
+  // Avec login, l'auteur est le compte de l'outil : l'app se porte garante (si elle le doit), puis la session dit qui.
+  const authorOf = async (request: Request, project: ProjectConfig<TTarget>, name: string) => {
+    if (!project.login) return vouchedFor(request, project);
+    if (needsVoucher(project) && !(await vouchedFor(request, project))) return null;
+    return login!.userOf(request, name);
+  };
+  const needsAuthor = (project: ProjectConfig<TTarget>) => !!project.login || needsVoucher(project);
+  const unauthorized = (project: ProjectConfig<TTarget>, cors: Record<string, string> | undefined) =>
+    json({ error: project.login ? "Login required" : "Authentication required" }, 401, cors);
 
   /** Entrée nommée, sinon l'entrée "*" pour une clé bien formée. La clé "*" elle-même n'est pas un projet. */
   const findProject = (key: string): ProjectConfig<TTarget> | undefined => {
@@ -286,6 +307,17 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
   };
 
   return async function handler(request: Request): Promise<Response> {
+    try {
+      return await handle(request);
+    } catch (error) {
+      // L'outil ne dit pas qui est connecté : personne n'entre, et le widget réessaiera.
+      if (!(error instanceof LoginUnavailable)) throw error;
+      onError(error.cause, { action: "login" });
+      return json({ error: "Login service unavailable" }, 503, { "Retry-After": "30" });
+    }
+  };
+
+  async function handle(request: Request): Promise<Response> {
     const origin = request.headers.get("origin");
 
     if (request.method === "OPTIONS") {
@@ -298,6 +330,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
 
     const params = new URL(request.url).searchParams;
     const action = params.get("action");
+    if (action !== null && isLoginAction(action)) return handleLogin(request, action, params, origin);
     if (action === "limits") return handleLimits(request, params.get("project"), origin);
     if (action === "voice" || action === "transcribe" || action === "transcribe-live") return handleVoice(request, action, params.get("project"), origin);
     if (action !== null && (action === "search" || isReviewAction(action))) return handleReview(request, action, params.get("project"), origin);
@@ -328,7 +361,58 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     } finally {
       inFlight--;
     }
-  };
+  }
+
+  /** Connexion avec le compte de l'outil (login.ts). login en GET : qui est connecté, et s'il faut l'être. */
+  async function handleLogin(request: Request, name: LoginAction, params: URLSearchParams, origin: string | null): Promise<Response> {
+    const methods = name === "login" ? ["GET", "POST"] : name === "login-callback" ? ["GET"] : ["POST"];
+    if (!methods.includes(request.method)) return json({ error: "Method not allowed" }, 405, { Allow: [...methods, "OPTIONS"].join(", ") });
+    // Ouverte par l'outil de tickets, sans en-tête Origin : la page ne parle qu'à celle qui a lancé la connexion.
+    if (name === "login-callback") return login ? login.callback(params) : json({ error: "Not found" }, 404);
+
+    const key = params.get("project");
+    if (key === null) return json({ error: "Missing project" }, 400);
+    const project = findProject(key);
+    if (!project) return json({ error: "Unknown project" }, 404);
+    const check = checkOrigin(project, origin, request);
+    if (!check.allowed) return json({ error: "Origin not allowed" }, 403);
+    const cors = check.cors;
+    if (!login || !project.login) return name === "login" && request.method === "GET" ? json({ required: false }, 200, cors) : json({ error: "Not found" }, 404, cors);
+    const ip = ipKey(getIp(request) ?? undefined);
+    if (!takeRate(lookupLimiter, jokerLookupLimiter, ip, key)) {
+      return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
+    }
+    if (needsVoucher(project) && !(await vouchedFor(request, project))) return json({ error: "Authentication required" }, 401, cors);
+    if (request.method === "GET") return json({ required: true, provider: login.name, user: await login.userOf(request, key) }, 200, cors);
+    if (name === "logout") {
+      await login.logout(request);
+      return json({ ok: true }, 200, cors);
+    }
+
+    const page = origin ?? new URL(request.url).origin;
+    try {
+      if (name === "login") {
+        const callbackUrl = new URL(project.login.callbackUrl);
+        callbackUrl.searchParams.set("action", "login-callback");
+        return json(await login.start({ callbackUrl: callbackUrl.href, origin: page, project: key, ip }), 200, cors);
+      }
+      const raw = await readLimited(request, 4096);
+      let body: { state?: unknown; code?: unknown } | null = null;
+      try {
+        if (raw) body = JSON.parse(new TextDecoder().decode(raw)) as { state?: unknown; code?: unknown } | null;
+      } catch {
+        // Corps illisible : même réponse qu'un code invalide.
+      }
+      const result = body && (await login.finish({ state: body.state, code: body.code, origin: page, project: key }));
+      if (!result) return json({ error: "Invalid login" }, 400, cors);
+      if (result === "forbidden") return json({ error: "Not a member" }, 403, cors);
+      const { name: userName, email } = result.user;
+      return json({ session: result.session, user: { name: userName, email } }, 200, cors);
+    } catch (error) {
+      onError(error, { project: key, action: "login" });
+      return json({ error: "The ticketing service rejected the login" }, 502, cors);
+    }
+  }
 
   async function processReport(
     request: Request,
@@ -364,8 +448,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       if (!takeRate(limiter, jokerLimiter, ip, report.project)) return tooMany("Too many reports, retry later", report.project, ip, cors);
     }
 
-    const verified = await options.identify?.(request);
-    if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
+    const verified = await authorOf(request, project, report.project);
+    if (!verified && needsAuthor(project)) return unauthorized(project, cors);
 
     // Cible choisie par l'app : autorisée par le projet, validée par le fournisseur (liste blanche).
     let app: AppChoice<TTarget> | undefined;
@@ -778,8 +862,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       } catch {
         return json({ error: "Malformed body" }, 400, cors);
       }
-      const verified = await options.identify?.(request);
-      if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
+      const verified = await authorOf(request, project, announced);
+      if (!verified && needsAuthor(project)) return unauthorized(project, cors);
       const parsed = parseReviewRequest(name, body);
       if (!parsed.ok) return json({ error: "Invalid request", details: parsed.details }, 400, cors);
 
@@ -875,8 +959,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     if (!(isLive ? takeRate(liveLimiter, jokerLiveLimiter, ip, announced) : takeRate(transcribeLimiter, jokerTranscribeLimiter, ip, announced))) {
       return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
     }
-    const verified = await options.identify?.(request);
-    if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
+    const verified = await authorOf(request, project, announced);
+    if (!verified && needsAuthor(project)) return unauthorized(project, cors);
     return voice.handle(request, announced, cors, isLive);
   }
 
@@ -900,8 +984,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       }
     }
 
-    const verified = await options.identify?.(request);
-    if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
+    const verified = await authorOf(request, project, announced);
+    if (!verified && needsAuthor(project)) return unauthorized(project, cors);
 
     const result = await runAction(
       context,
@@ -1049,6 +1133,10 @@ function corsHeaders(origin: string, credentials: boolean, requestedHeaders?: st
     Vary: requestedHeaders === undefined ? "Origin" : "Origin, Access-Control-Request-Headers",
   };
 }
+
+const LOGIN_ACTIONS = ["login", "login-callback", "login-finish", "logout"] as const;
+type LoginAction = (typeof LOGIN_ACTIONS)[number];
+const isLoginAction = (name: string): name is LoginAction => (LOGIN_ACTIONS as readonly string[]).includes(name);
 
 /** Le rapport a-t-il été créé dans le navigateur il y a RESEND_AGE_MS ou plus (date illisible : oui) ? */
 export function maybeResend(createdAt: string, now: number): boolean {

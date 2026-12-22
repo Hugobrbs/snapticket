@@ -52,6 +52,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Chart Helm
+        run: |
+          helm lint deploy/helm/snapticket-hub -f deploy/helm/snapticket-hub/ci/exemple.yaml
+          helm template deploy/helm/snapticket-hub -f deploy/helm/snapticket-hub/ci/exemple.yaml > /dev/null
       - name: Construire l'image
         run: docker build -f apps/hub/Dockerfile -t snapticket-hub:ci .
       - name: Démarrer le hub et vérifier /health

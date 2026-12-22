@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" role="img" aria-labelledby="titre desc">
+<title id="titre">Snapticket : qui parle à qui</title>
+<desc id="desc">Le navigateur du testeur envoie son retour au back de l'app, qui le relaie au hub sur le réseau interne. Le hub, sans adresse publique, crée le ticket avec son jeton. Internet ne peut pas joindre le hub.</desc>
+<defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#2b86c5"/></marker><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#7a7a8c"/></marker><marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#c5303c"/></marker></defs>
+<rect width="1200" height="600" rx="20" fill="#f6f7fa"/>
+<rect x="30" y="150" width="230" height="220" rx="14" fill="#fff" stroke="#d9dbe5" stroke-width="1.5"/>
+<text x="50" y="182" font-size="15" font-weight="650" fill="#1c1c28" text-anchor="start">Navigateur du testeur</text>
+<rect x="50" y="202" width="190" height="62" rx="14" fill="#fff3e6" stroke="#f3cfa5" stroke-width="1.5"/>
+<text x="66" y="228" font-size="14" font-weight="600" fill="#8a3d06" text-anchor="start">App en préprod</text>
+<text x="66" y="248" font-size="12.5" font-weight="400" fill="#8a3d06" text-anchor="start">derrière sa connexion</text>
+<rect x="50" y="280" width="190" height="70" rx="14" fill="#e6f3fc" stroke="#a9d3f0" stroke-width="1.5"/>
+<text x="66" y="307" font-size="14" font-weight="600" fill="#0b5a91" text-anchor="start">Widget Snapticket</text>
+<text x="66" y="328" font-size="12.5" font-weight="400" fill="#0b5a91" text-anchor="start">capture, dictée, recette</text>
+<rect x="360" y="70" width="560" height="420" rx="14" fill="#fff" stroke="#8fa3b8" stroke-width="1.5" stroke-dasharray="8 6"/>
+<text x="384" y="102" font-size="15" font-weight="650" fill="#1c1c28" text-anchor="start">Réseau interne : cluster ou serveur de préprod</text>
+<rect x="384" y="150" width="200" height="110" rx="14" fill="#fff3e6" stroke="#f3cfa5" stroke-width="1.5"/>
+<text x="400" y="180" font-size="14.5" font-weight="650" fill="#8a3d06" text-anchor="start">Back de l'app A</text>
+<text x="400" y="204" font-size="13" font-weight="400" fill="#8a3d06" text-anchor="start">vérifie la session,</text>
+<text x="400" y="223" font-size="13" font-weight="400" fill="#8a3d06" text-anchor="start">signe avec son secret,</text>
+<text x="400" y="242" font-size="13" font-weight="400" fill="#8a3d06" text-anchor="start">relaie</text>
+<rect x="384" y="310" width="200" height="90" rx="14" fill="#fff3e6" stroke="#f3cfa5" stroke-width="1.5"/>
+<text x="400" y="340" font-size="14.5" font-weight="650" fill="#8a3d06" text-anchor="start">Back de l'app B</text>
+<text x="400" y="364" font-size="13" font-weight="400" fill="#8a3d06" text-anchor="start">un autre secret,</text>
+<text x="400" y="383" font-size="13" font-weight="400" fill="#8a3d06" text-anchor="start">un autre projet</text>
+<rect x="690" y="170" width="206" height="140" rx="14" fill="#e6f3fc" stroke="#5fb0e3" stroke-width="1.5"/>
+<text x="706" y="202" font-size="15.5" font-weight="700" fill="#0b5a91" text-anchor="start">Hub Snapticket</text>
+<text x="706" y="227" font-size="13" font-weight="400" fill="#0b5a91" text-anchor="start">aucune adresse publique</text>
+<text x="706" y="247" font-size="13" font-weight="400" fill="#0b5a91" text-anchor="start">garde le jeton</text>
+<text x="706" y="267" font-size="13" font-weight="400" fill="#0b5a91" text-anchor="start">contrôle projet, auteur</text>
+<text x="706" y="287" font-size="13" font-weight="400" fill="#0b5a91" text-anchor="start">et limites d'envoi</text>
+<rect x="690" y="390" width="206" height="72" rx="14" fill="#f1f2f6" stroke="#cfd2de" stroke-width="1.5"/>
+<text x="706" y="419" font-size="14" font-weight="600" fill="#1c1c28" text-anchor="start">Whisper (facultatif)</text>
+<text x="706" y="441" font-size="13" font-weight="400" fill="#5b5b6e" text-anchor="start">transcrit la dictée</text>
+<rect x="1000" y="170" width="172" height="140" rx="14" fill="#fff" stroke="#d9dbe5" stroke-width="1.5"/>
+<text x="1018" y="202" font-size="15" font-weight="650" fill="#1c1c28" text-anchor="start">Outil de tickets</text>
+<text x="1018" y="227" font-size="13" font-weight="400" fill="#5b5b6e" text-anchor="start">Multica</text>
+<text x="1018" y="247" font-size="13" font-weight="400" fill="#5b5b6e" text-anchor="start">GitHub, GitLab</text>
+<text x="1018" y="267" font-size="13" font-weight="400" fill="#5b5b6e" text-anchor="start">Jira, Linear</text>
+<path d="M260 230 H380" fill="none" stroke="#2b86c5" stroke-width="2" marker-end="url(#b)"/>
+<text x="320" y="218" font-size="12.5" font-weight="600" fill="#1f6a9e" text-anchor="middle">HTTPS</text>
+<path d="M584 212 H686" fill="none" stroke="#2b86c5" stroke-width="2" marker-end="url(#b)"/>
+<text x="635" y="200" font-size="12.5" font-weight="600" fill="#1f6a9e" text-anchor="middle">interne</text>
+<path d="M584 350 H630 Q640 350 640 340 V290 Q640 280 650 280 H686" fill="none" stroke="#2b86c5" stroke-width="2" marker-end="url(#b)"/>
+<path d="M793 310 V386" fill="none" stroke="#7a7a8c" stroke-width="2" marker-end="url(#g)"/>
+<path d="M896 240 H996" fill="none" stroke="#2b86c5" stroke-width="2" marker-end="url(#b)"/>
+<text x="958" y="228" font-size="12.5" font-weight="600" fill="#1f6a9e" text-anchor="middle">jeton</text>
+<path d="M145 150 V42 Q145 30 157 30 H1074 Q1086 30 1086 42 V166" fill="none" stroke="#7a7a8c" stroke-width="2" marker-end="url(#g)" stroke-dasharray="6 5"/>
+<text x="615" y="51" font-size="13" font-weight="500" fill="#5b5b6e" text-anchor="middle">facultatif : le testeur se connecte avec son compte Multica</text>
+<rect x="690" y="524" width="206" height="48" rx="14" fill="#fdeced" stroke="#eeb3b8" stroke-width="1.5"/>
+<text x="793" y="554" font-size="14.5" font-weight="650" fill="#a3222d" text-anchor="middle">Internet</text>
+<path d="M690 548 H655 Q643 548 643 536 V500" fill="none" stroke="#c5303c" stroke-width="2" marker-end="url(#r)" stroke-dasharray="6 5"/>
+<g stroke="#c5303c" stroke-width="3.5" stroke-linecap="round"><path d="m634 482 18 18M652 482l-18 18"/></g>
+<text x="620" y="540" font-size="13" font-weight="600" fill="#a3222d" text-anchor="end">ne peut pas joindre le hub</text>
+</svg>

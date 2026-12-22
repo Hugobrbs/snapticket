@@ -10,7 +10,7 @@ import { parseJsonc } from "./jsonc";
 // Commentaires et virgules finales y sont permis, comme dans un tsconfig.json, ainsi que des variables
 // d'environnement dans les chaînes : "${MULTICA_WORKSPACE}", "${APP_ORIGIN:-http://localhost:5173}".
 // Les secrets restent dans l'environnement (MULTICA_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, JIRA_TOKEN,
-// LINEAR_API_KEY, SNAPTICKET_JWT_SECRET), jamais dans le fichier.
+// LINEAR_API_KEY, SNAPTICKET_JWT_SECRET, SNAPTICKET_JWT_SECRET_<CLÉ>), jamais dans le fichier.
 
 const RateLimit = z.union([
   z.literal(false),
@@ -82,6 +82,17 @@ const TARGETS = {
 
 export type ProviderName = keyof typeof TARGETS;
 
+/** Adresse d'écoute joignable depuis cette machine seulement. */
+const isLoopback = (host: string) => host === "localhost" || host === "::1" || /^127\./.test(host);
+
+const Jwt = z
+  .strictObject({
+    audience: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
+    issuer: z.string().min(1).optional(),
+    jwksUrl: z.url({ protocol: /^https?$/ }).optional(),
+  })
+  .refine((jwt) => !jwt.jwksUrl || jwt.issuer, "issuer est requis avec jwksUrl");
+
 const Project = z.object({
   origins: z.array(z.string()).optional(),
   /** Validée ensuite selon le fournisseur choisi. Avec appTarget : les défauts, précisés par chaque app. */
@@ -113,11 +124,32 @@ const Project = z.object({
    * interne lirait les tickets depuis son navigateur. false : auteur vérifié exigé.
    */
   allowUnverifiedReview: z.boolean().optional(),
+  /**
+   * Jeton signé propre à ce projet, à la place de jwt et cloudflareAccess à la racine : le back d'une autre app
+   * ne peut pas écrire ici. L'auteur devient obligatoire. Sans jwksUrl, le secret est lu dans
+   * SNAPTICKET_JWT_SECRET_<CLÉ> (mon-app : SNAPTICKET_JWT_SECRET_MON_APP).
+   */
+  jwt: Jwt.optional(),
+  /**
+   * Connexion obligatoire avec un compte Multica, membre du workspace : l'auteur est alors ce compte. En plus de
+   * jwt et cloudflareAccess s'ils sont là. callbackUrl : l'adresse de /v1/reports vue du navigateur (celle du
+   * relais dans le back de l'app), où Multica renvoie après la connexion.
+   */
+  login: z
+    .strictObject({
+      callbackUrl: z.url().refine((url) => {
+        const { protocol, hostname, hash } = new URL(url);
+        return !hash && (protocol === "https:" || (protocol === "http:" && isLoopback(hostname.replace(/^\[|\]$/g, ""))));
+      }, "https obligatoire, sauf sur localhost"),
+    })
+    .optional(),
 });
 
 const Config = z
   .object({
     locale: z.enum(["fr", "en"]).default("en"),
+    /** Connexion des testeurs avec Multica (projects.<clé>.login). sessionHours : durée d'une session, 30 jours par défaut (comme Multica). */
+    login: z.strictObject({ sessionHours: z.number().positive().max(24 * 365).optional() }).optional(),
     /** Outil de tickets. memory : tickets gardés en mémoire et visibles sur /tickets (essais locaux). */
     provider: z.enum(["multica", "github", "gitlab", "jira", "linear", "memory"]).default("multica"),
     multica: z.object({ apiUrl: z.url(), workspace: z.string().min(1), webUrl: z.url().optional() }).optional(),
@@ -145,14 +177,7 @@ const Config = z
      * Avec jwksUrl : jetons d'un SSO (OIDC). Sans : jetons HS256 signés par le back de l'app avec le secret
      * partagé SNAPTICKET_JWT_SECRET, lu dans l'environnement seulement.
      */
-    jwt: z
-      .strictObject({
-        audience: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
-        issuer: z.string().min(1).optional(),
-        jwksUrl: z.url({ protocol: /^https?$/ }).optional(),
-      })
-      .refine((jwt) => !jwt.jwksUrl || jwt.issuer, "issuer est requis avec jwksUrl")
-      .optional(),
+    jwt: Jwt.optional(),
     requireIdentity: z.boolean().default(false),
     /** Retours par IP et par projet. Défaut : 30 par heure. */
     rateLimit: RateLimit.optional(),
@@ -237,26 +262,41 @@ export type HubConfig = z.infer<typeof Config> & {
   host: string;
   /** Secret partagé avec le back de l'app (jwt sans jwksUrl). */
   jwtSecret?: string;
+  /** Secrets des projets qui ont leur propre jwt, par clé de projet. */
+  projectJwtSecrets: Record<string, string>;
   /** Secret de l'outil de tickets, lu dans l'environnement. Absent en mode memory. */
   token?: string;
   /** En-têtes ajoutés aux appels à l'outil (service token Cloudflare Access devant Multica). */
   providerHeaders: Record<string, string>;
 };
 
-/** Adresse d'écoute joignable depuis cette machine seulement. */
-const isLoopback = (host: string) => host === "localhost" || host === "::1" || /^127\./.test(host);
-
 /** appTarget sans liste de projets : l'app vise tout ce que le jeton atteint. */
 const targetsAnyProject = (appTarget: HubConfig["projects"][string]["appTarget"]) =>
   appTarget === true || (typeof appTarget === "object" && !appTarget.projectIds);
 
+/** Auteur exigé pour ce projet : partout, ou parce qu'il a son propre jeton. */
+const needsAuthor = (config: Pick<HubConfig, "requireIdentity">, project: HubConfig["projects"][string]) =>
+  config.requireIdentity || !!project.jwt || !!project.login;
+
+/** Variable d'environnement du secret d'un projet : mon-app → SNAPTICKET_JWT_SECRET_MON_APP. */
+const projectSecretEnv = (key: string) => `SNAPTICKET_JWT_SECRET_${key.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`;
+
+/** Secret HS256 lu dans l'environnement, assez long pour ne pas se deviner. */
+function readJwtSecret(env: NodeJS.ProcessEnv, name: string, where: string): string {
+  const secret = env[name] ?? "";
+  if (Buffer.byteLength(secret) < MIN_JWT_SECRET_BYTES) {
+    throw new Error(`${name} est requis avec ${where} sans jwksUrl : ${MIN_JWT_SECRET_BYTES} caractères aléatoires au moins`);
+  }
+  return secret;
+}
+
 /** Avertissements de configuration affichés au démarrage. */
 export function configWarnings(config: HubConfig): string[] {
   const warnings: string[] = [];
-  const verified = Boolean(config.cloudflareAccess || config.jwt);
+  const open = Object.values(config.projects).some((project) => !needsAuthor(config, project));
   // Internet est toujours refusé (internal.ts). Sur le réseau interne, une origine se falsifie hors d'un
   // navigateur : seul un auteur vérifié prouve qui écrit.
-  if (!config.requireIdentity && !isLoopback(config.host)) {
+  if (open && !isLoopback(config.host)) {
     warnings.push(
       "requireIdentity désactivé : quiconque joint le hub depuis le réseau interne peut créer des tickets",
     );
@@ -265,7 +305,15 @@ export function configWarnings(config: HubConfig): string[] {
   if (!config.dataDir && config.provider !== "memory") {
     warnings.push("pas de dataDir : doublons et « Mes retours » sont oubliés à chaque redémarrage");
   }
+  if (config.multica && !config.multica.webUrl && Object.values(config.projects).some((project) => project.login)) {
+    warnings.push("login sans multica.webUrl : si le site de Multica n'a pas la même adresse que son API, la connexion y sera refusée");
+  }
+  const guarded = Object.keys(config.projects).filter((name) => config.projects[name]!.jwt);
   for (const [name, project] of Object.entries(config.projects)) {
+    if (guarded.some((other) => other !== name) && targetsAnyProject(project.appTarget)) {
+      warnings.push(`${name} : appTarget sans projectIds : cette app peut créer des tickets dans les projets des autres`);
+    }
+    const verified = Boolean(project.jwt || project.login || config.cloudflareAccess || config.jwt);
     if (project.origins?.includes("*")) {
       warnings.push(
         name === "*"
@@ -273,13 +321,13 @@ export function configWarnings(config: HubConfig): string[] {
           : `${name} : origins ["*"] accepte les rapports de n'importe quel site`,
       );
     }
-    if (project.appTarget && !config.requireIdentity) {
+    if (project.appTarget && !needsAuthor(config, project)) {
       const reach = targetsAnyProject(project.appTarget)
         ? "n'importe quel projet du workspace"
         : "n'importe lequel des projets de appTarget.projectIds";
       warnings.push(`${name} : appTarget sans requireIdentity : quiconque joint le hub peut viser ${reach}`);
     }
-    if (project.allowUnverifiedReview && !config.requireIdentity && project.origins?.includes("*")) {
+    if (project.allowUnverifiedReview && !needsAuthor(config, project) && project.origins?.includes("*")) {
       warnings.push(`${name} : allowUnverifiedReview avec origins ["*"] : tout site ouvert depuis le réseau interne peut lire les tickets de la colonne`);
     }
     if (config.provider !== "multica") continue;
@@ -335,19 +383,52 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
   }
 
   // Exiger un auteur vérifié sans moyen de le vérifier refuserait tous les retours.
-  if (config.requireIdentity && !config.jwt && !config.cloudflareAccess) {
+  if (config.requireIdentity && !config.jwt && !config.cloudflareAccess && Object.values(config.projects).some((project) => !project.jwt)) {
     throw new Error("requireIdentity demande jwt ou cloudflareAccess, pour vérifier l'auteur");
   }
-  const jwtSecret = config.jwt && !config.jwt.jwksUrl ? env.SNAPTICKET_JWT_SECRET : undefined;
-  if (config.jwt && !config.jwt.jwksUrl && Buffer.byteLength(jwtSecret ?? "") < MIN_JWT_SECRET_BYTES) {
-    throw new Error(`SNAPTICKET_JWT_SECRET est requis avec jwt sans jwksUrl : ${MIN_JWT_SECRET_BYTES} caractères aléatoires au moins`);
+  const jwtSecret = config.jwt && !config.jwt.jwksUrl ? readJwtSecret(env, "SNAPTICKET_JWT_SECRET", "jwt") : undefined;
+
+  for (const [name, project] of Object.entries(config.projects)) {
+    if (!project.login) continue;
+    if (config.provider !== "multica") throw new Error(`projects.${name}.login : la connexion ne marche qu'avec Multica`);
+    if (project.origins?.includes("*")) throw new Error(`projects.${name}.login est incompatible avec origins ["*"] : listez les adresses de recette`);
+  }
+
+  // Un secret par projet. Deux projets au même secret n'en font qu'un : chacun pourrait signer pour l'autre.
+  const projectJwtSecrets: Record<string, string> = {};
+  const owners = new Map(jwtSecret ? [[jwtSecret, "SNAPTICKET_JWT_SECRET"]] : []);
+  // Même chose avec un SSO : à audience égale, le jeton d'une app ouvrirait l'autre.
+  const audiences = new Map<string, string>();
+  const claim = (jwt: NonNullable<HubConfig["jwt"]>, where: string) => {
+    for (const audience of [jwt.audience].flat()) {
+      const key = `${jwt.jwksUrl}\n${audience}`;
+      const other = audiences.get(key);
+      if (other) throw new Error(`${where} et ${other} acceptent les mêmes jetons (audience "${audience}") : donnez la sienne à chaque projet`);
+      audiences.set(key, where);
+    }
+  };
+  if (config.jwt?.jwksUrl) claim(config.jwt, "jwt");
+  for (const [name, project] of Object.entries(config.projects)) {
+    if (!project.jwt) continue;
+    if (name === "*") throw new Error(`projects."*".jwt : cette entrée sert à plusieurs apps, écrivez jwt à la racine`);
+    if (project.origins?.includes("*")) throw new Error(`projects.${name}.jwt est incompatible avec origins ["*"] : listez les adresses de recette`);
+    if (project.jwt.jwksUrl) {
+      claim(project.jwt, `projects.${name}.jwt`);
+      continue;
+    }
+    const variable = projectSecretEnv(name);
+    const secret = readJwtSecret(env, variable, `projects.${name}.jwt`);
+    const owner = owners.get(secret);
+    if (owner) throw new Error(`${variable} et ${owner} ont le même secret : donnez le sien à chaque projet`);
+    owners.set(secret, variable);
+    projectJwtSecrets[name] = secret;
   }
 
   // Refus de démarrer : hub joignable du réseau, auteur non vérifié, et une app libre de viser n'importe quel
   // projet. Le navigateur choisit alors la destination, donc quiconque joint le hub écrit partout. Hors
   // Multica, une app ne choisit jamais la destination.
-  if (config.provider === "multica" && !config.requireIdentity && !isLoopback(host)) {
-    const open = Object.entries(config.projects).find(([, project]) => targetsAnyProject(project.appTarget));
+  if (config.provider === "multica" && !isLoopback(host)) {
+    const open = Object.entries(config.projects).find(([, project]) => targetsAnyProject(project.appTarget) && !needsAuthor(config, project));
     if (open) {
       throw new Error(
         `projects.${open[0]}.appTarget : quiconque joint le hub pourrait créer des tickets dans n'importe quel projet Multica. ` +
@@ -371,6 +452,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
     host,
     ...(token && { token }),
     ...(jwtSecret && { jwtSecret }),
+    projectJwtSecrets,
     providerHeaders,
   };
 }

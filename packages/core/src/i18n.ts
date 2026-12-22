@@ -123,6 +123,20 @@ export interface Messages {
     refused: (minutes: number) => string;
   };
   commented: (key?: string) => string;
+  login: {
+    title: string;
+    text: string;
+    button: string;
+    waiting: string;
+    reopen: string;
+    denied: string;
+    forbidden: string;
+    blocked: string;
+    failed: string;
+    expired: string;
+    as: (name: string) => string;
+    logout: string;
+  };
   // Mes retours
   mine: string;
   mineSubtitle: string;
@@ -331,6 +345,20 @@ const fr: Messages = {
     full: (minutes) => `Limite atteinte, ${span(minutes)}`,
     queued: (minutes) => `Limite d'envois atteinte : votre retour est gardé, il partira tout seul dans ${span(minutes)} environ.`,
     refused: (minutes) => `Limite d'envois atteinte. Réessayez dans ${span(minutes)}.`,
+  },
+  login: {
+    title: "Connectez-vous avec Multica",
+    text: "Vos retours partent sous votre compte. Déjà connecté à Multica ? Il suffit d'autoriser.",
+    button: "Se connecter avec Multica",
+    waiting: "En attente de Multica…",
+    reopen: "Rouvrir la fenêtre",
+    denied: "Vous avez refusé l'autorisation dans Multica.",
+    forbidden: "Votre compte Multica n'a pas accès à cet espace de travail. Demandez une invitation à votre équipe.",
+    blocked: "Votre navigateur a bloqué la fenêtre de Multica. Autorisez les fenêtres pour ce site, puis réessayez.",
+    failed: "La connexion a échoué. Réessayez.",
+    expired: "Votre connexion a expiré. Reconnectez-vous, puis renvoyez : votre retour est toujours là.",
+    as: (name) => `Envoyé par ${name}`,
+    logout: "Se déconnecter",
   },
   commented: (key) => (key ? `Ajouté au ticket ${key}` : "Ajouté au ticket existant"),
   mine: "Mes retours",
@@ -561,6 +589,20 @@ const en: Messages = {
     full: (minutes) => `Limit reached, ${span(minutes)}`,
     queued: (minutes) => `Report limit reached: your feedback is kept and will be sent by itself in about ${span(minutes)}.`,
     refused: (minutes) => `Report limit reached. Try again in ${span(minutes)}.`,
+  },
+  login: {
+    title: "Sign in with Multica",
+    text: "Your feedback is sent under your account. Already signed in to Multica? Just authorize.",
+    button: "Sign in with Multica",
+    waiting: "Waiting for Multica…",
+    reopen: "Reopen the window",
+    denied: "You declined the authorization in Multica.",
+    forbidden: "Your Multica account has no access to this workspace. Ask your team for an invitation.",
+    blocked: "Your browser blocked the Multica window. Allow pop-ups for this site, then try again.",
+    failed: "Sign-in failed. Try again.",
+    expired: "Your session has expired. Sign in again, then resend: your feedback is still here.",
+    as: (name) => `Sent by ${name}`,
+    logout: "Sign out",
   },
   commented: (key) => (key ? `Added to ticket ${key}` : "Added to the existing ticket"),
   mine: "My feedback",

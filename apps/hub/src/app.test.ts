@@ -231,6 +231,77 @@ describe("config dans le projet : entrée \"*\" et appTarget", () => {
     expect(createTicket.mock.calls[0]![0]).toMatchObject({ reporter: { email: "camille@acme.test", name: "Camille", verified: true } });
   });
 
+  describe("un secret par projet", () => {
+    const secrets = {
+      SNAPTICKET_JWT_SECRET: "secret-commun-d-au-moins-32-octets-0",
+      SNAPTICKET_JWT_SECRET_APP_A: "secret-de-app-a-d-au-moins-32-octets",
+      SNAPTICKET_JWT_SECRET_APP_B: "secret-de-app-b-d-au-moins-32-octets",
+    };
+    const own = (name: string) => ({ origins: [`https://${name}.example.com`], jwt: { audience: "snapticket" } });
+    const both = { "app-a": own("a"), "app-b": own("b") };
+
+    it("le back d'une app ne peut ni écrire, ni lire, ni dicter dans une autre, même avec l'origine de celle-ci", async () => {
+      const createTicket = vi.fn(async (_input: unknown) => ({ id: "1", key: "APP-1" }));
+      const list = vi.fn(async () => ({ tickets: [], truncated: false }));
+      const provider = { name: "fake", createTicket, parseAppTarget: vi.fn(), review: { enabled: () => true, list, get: vi.fn(), record: vi.fn() } } as unknown as Provider<unknown>;
+      // Le jeton commun, à la racine, ne sert qu'aux projets sans le leur.
+      const config = hubConfig({ jwt: { audience: "snapticket" }, transcription: { url: "http://127.0.0.1:9" } }, both, secrets);
+      const hub = createHub(config, provider);
+      const b64 = (value: object | Buffer) => (Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value))).toString("base64url");
+      const sign = (key: string) => {
+        const body = `${b64({ alg: "HS256" })}.${b64({ aud: "snapticket", name: "Camille", exp: Math.floor(Date.now() / 1000) + 60 })}`;
+        return `${body}.${b64(createHmac("sha256", key).update(body).digest())}`;
+      };
+      const send = (query: string, body: object, token?: string, type = "application/json") =>
+        hub(
+          new Request(`http://hub.test/v1/reports${query}`, {
+            method: "POST",
+            headers: { "content-type": type, origin: "https://a.example.com", ...(token && { authorization: `Bearer ${token}` }) },
+            body: JSON.stringify(body),
+          }),
+        );
+      const app = { ...report, project: "app-a", page: { url: "https://a.example.com/", title: "A" } };
+
+      for (const token of [undefined, sign(secrets.SNAPTICKET_JWT_SECRET_APP_B), sign(secrets.SNAPTICKET_JWT_SECRET)]) {
+        expect((await send("", app, token)).status).toBe(401);
+        expect((await send("?project=app-a", app, token)).status).toBe(401);
+        expect((await send("?project=app-a&action=review", {}, token)).status).toBe(401);
+        expect((await send("?project=app-a&action=similar", { type: "bug", page: { url: app.page.url } }, token)).status).toBe(401);
+        expect((await send("?project=app-a&action=transcribe", {}, token, "audio/wav")).status).toBe(401);
+      }
+      expect(createTicket).not.toHaveBeenCalled();
+      expect(list).not.toHaveBeenCalled();
+      expect((await send("", app, sign(secrets.SNAPTICKET_JWT_SECRET_APP_A))).status).toBe(201);
+      expect(createTicket.mock.calls[0]![0]).toMatchObject({ reporter: { name: "Camille", verified: true } });
+    });
+
+    it("refuse un secret absent, trop court ou partagé, et l'entrée joker", () => {
+      expect(() => hubConfig({}, both)).toThrow(/SNAPTICKET_JWT_SECRET_APP_A est requis avec projects\.app-a\.jwt/);
+      expect(() => hubConfig({}, both, { ...secrets, SNAPTICKET_JWT_SECRET_APP_B: "court" })).toThrow(/APP_B .*32 caractères/);
+      expect(() => hubConfig({}, both, { ...secrets, SNAPTICKET_JWT_SECRET_APP_B: secrets.SNAPTICKET_JWT_SECRET_APP_A })).toThrow(/APP_B et SNAPTICKET_JWT_SECRET_APP_A ont le même secret/);
+      const shared = { ...secrets, SNAPTICKET_JWT_SECRET_APP_A: secrets.SNAPTICKET_JWT_SECRET };
+      expect(() => hubConfig({ jwt: { audience: "snapticket" } }, both, shared)).toThrow(/même secret/);
+      expect(() => hubConfig({}, { "*": own("a") }, secrets)).toThrow(/à la racine/);
+      expect(() => hubConfig({}, { "app-a": { ...own("a"), origins: ["*"] } }, secrets)).toThrow(/incompatible avec origins/);
+    });
+
+    it("compte comme un auteur exigé : appTarget sans liste permis, requireIdentity sans jwt commun", () => {
+      const only = (extra: object = {}) =>
+        loadConfig({
+          ...secrets,
+          MULTICA_TOKEN: "mul_test",
+          SNAPTICKET_DATA_DIR: "/data",
+          SNAPTICKET_CONFIG_JSON: JSON.stringify({
+            multica: { apiUrl: "https://api.multica.test", workspace: "acme" },
+            projects: { "app-a": { ...own("a"), appTarget: true, target: { agentId: PROJECT } }, "app-b": own("b") },
+            ...extra,
+          }),
+        });
+      expect(configWarnings(only())).toEqual([expect.stringContaining("app-a : appTarget sans projectIds")]);
+      expect(() => only({ requireIdentity: true })).not.toThrow();
+    });
+  });
+
   it("cahier de recette : ouvert sur le réseau interne, sauf refus écrit ou origine joker", async () => {
     const list = vi.fn(async () => ({ tickets: [], truncated: false }));
     const provider = { name: "fake", createTicket: vi.fn(), parseAppTarget: vi.fn(), review: { enabled: () => true, list, get: vi.fn(), record: vi.fn() } } as unknown as Provider<unknown>;
@@ -537,5 +608,80 @@ describe("dictée transcrite par le hub", () => {
     expect(await checkTranscription("http://whisper:8080")).toBeNull(); // il répond : c'est ce qui compte
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("fetch failed"))));
     expect(await checkTranscription("http://whisper:8080")).toMatch(/injoignable sur whisper:8080/);
+  });
+});
+
+describe("connexion avec Multica (projects.<clé>.login)", () => {
+  const config = (login: unknown, extra: Record<string, unknown> = {}, project: Record<string, unknown> = {}) =>
+    loadConfig({
+      MULTICA_TOKEN: "mul_test",
+      GITHUB_TOKEN: "t",
+      SNAPTICKET_CONFIG_JSON: JSON.stringify({
+        multica: { apiUrl: "https://api.multica.test", workspace: "acme" },
+        projects: { app: { origins: ["https://recette.test"], target: { projectId: PROJECT }, login, ...project } },
+        ...extra,
+      }),
+    });
+
+  it("exige la connexion, sur tous les appels", async () => {
+    const hub = createHub(config({ callbackUrl: "https://api.test/v1/reports" }), memoryProvider({ baseUrl: "http://localhost" }) as Provider<unknown>);
+    const send = (query: string, init: RequestInit = {}) =>
+      hub(new Request(`https://hub.test/v1/reports?project=app${query}`, { ...init, headers: { origin: "https://recette.test", "content-type": "application/json" } }));
+    expect(await (await send("&action=login")).json()).toEqual({ required: true, provider: "Multica", user: null });
+    const refused = await send("", { method: "POST", body: JSON.stringify({ ...report, project: "app" }) });
+    expect([refused.status, await refused.json()]).toEqual([401, { error: "Login required" }]);
+  });
+
+  it("prévient quand l'adresse du site de Multica manque", () => {
+    const login = { callbackUrl: "https://api.test/v1/reports" };
+    const multica = { apiUrl: "https://api.multica.test", workspace: "acme" };
+    expect(configWarnings(config(login)).join("\n")).toContain("login sans multica.webUrl");
+    expect(configWarnings(config(login, { multica: { ...multica, webUrl: "https://multica.test" } })).join("\n")).not.toContain("webUrl");
+    expect(configWarnings(config(undefined)).join("\n")).not.toContain("webUrl");
+  });
+
+  it("prévient quand une app sans projectIds peut écrire chez une autre", () => {
+    const jwt = { SNAPTICKET_JWT_SECRET: "x".repeat(40), SNAPTICKET_JWT_SECRET_A: "a".repeat(40) };
+    const warnings = (appTarget: unknown) =>
+      configWarnings(
+        loadConfig({
+          MULTICA_TOKEN: "t",
+          ...jwt,
+          SNAPTICKET_CONFIG_JSON: JSON.stringify({
+            multica: { apiUrl: "https://api.multica.test", workspace: "acme" },
+            jwt: { audience: "snapticket" },
+            requireIdentity: true,
+            projects: {
+              a: { origins: ["https://a.test"], jwt: { audience: "snapticket" }, appTarget: { projectIds: [PROJECT] } },
+              b: { origins: ["https://b.test"], appTarget },
+            },
+          }),
+        }),
+      ).join("\n");
+    expect(warnings(true)).toContain("b : appTarget sans projectIds");
+    expect(warnings({ projectIds: [PROJECT] })).not.toContain("projets des autres");
+  });
+
+  it("refuse deux projets qui acceptent les mêmes jetons d'un SSO", () => {
+    const jwt = (audience: string) => ({ audience, issuer: "https://sso.test", jwksUrl: "https://sso.test/keys" });
+    const load = (a: string, b: string) =>
+      loadConfig({
+        MULTICA_TOKEN: "t",
+        SNAPTICKET_CONFIG_JSON: JSON.stringify({
+          multica: { apiUrl: "https://api.multica.test", workspace: "acme" },
+          projects: Object.fromEntries([["a", a], ["b", b]].map(([key, audience]) => [key, { origins: [`https://${key}.test`], target: { projectId: PROJECT }, jwt: jwt(audience!) }])),
+        }),
+      });
+    expect(() => load("a", "b")).not.toThrow();
+    expect(() => load("meme", "meme")).toThrow(/acceptent les mêmes jetons/);
+  });
+
+  it("refuse une configuration dangereuse", () => {
+    const ok = { callbackUrl: "https://api.test/v1/reports" };
+    expect(() => config(ok)).not.toThrow();
+    expect(() => config({ callbackUrl: "http://localhost:8080/v1/reports" })).not.toThrow();
+    expect(() => config({ callbackUrl: "http://api.test/v1/reports" })).toThrow(/https obligatoire/);
+    expect(() => config(ok, {}, { origins: ["*"] })).toThrow(/incompatible avec origins/);
+    expect(() => config(ok, { provider: "github" }, { target: { owner: "a", repo: "b" } })).toThrow(/qu'avec Multica/);
   });
 });

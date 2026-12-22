@@ -41,14 +41,18 @@ export interface RelayOptions {
   fetch?: typeof fetch;
 }
 
-/** Actions du hub lues en GET : « Mes retours », et ce que le hub sait transcrire. */
-const GET_ACTIONS = new Set(["mine", "voice", "limits"]);
+/** Actions du hub lues en GET : « Mes retours », ce que le hub sait transcrire, et qui est connecté. */
+const GET_ACTIONS = new Set(["mine", "voice", "limits", "login"]);
+/** Retour de l'outil de tickets après une connexion : ce qu'il ajoute à l'adresse. */
+const LOGIN_CALLBACK = "login-callback";
+const CALLBACK_PARAMS = ["state", "code", "error"];
 // x-snapticket-key : clé du testeur (Mes retours, validation) ; le hub ne garde que son empreinte.
 // x-snapticket-attempt : numéro d'essai du widget (renvoi) ; le hub ignore une valeur invalide.
 // x-snapticket-lang : langue d'un passage dicté.
+// x-snapticket-session : connexion du testeur avec l'outil de tickets (login), vérifiée par le hub.
 // Le corps part tel quel (multipart compris : toutes les parts "screenshot", avec la frontière du content-type).
-const REQUEST_HEADERS = ["content-type", "origin", "x-snapticket-key", "x-snapticket-attempt", "x-snapticket-lang"];
-const RESPONSE_HEADERS = ["content-type", "cache-control", "etag", "retry-after"];
+const REQUEST_HEADERS = ["content-type", "origin", "x-snapticket-key", "x-snapticket-session", "x-snapticket-attempt", "x-snapticket-lang"];
+const RESPONSE_HEADERS = ["content-type", "content-security-policy", "referrer-policy", "cache-control", "etag", "retry-after"];
 
 function refererOrigin(request: Request): string | undefined {
   const referer = request.headers.get("referer") ?? "";
@@ -90,11 +94,14 @@ export function createRelay(options: RelayOptions) {
     }
 
     const action = params.get("action");
-    const isGet = request.method === "GET" && GET_ACTIONS.has(action ?? "");
+    // Navigation venue de l'outil de tickets : elle ne porte ni le jeton de l'app ni un cookie SameSite=Strict.
+    // Servie sans authorize : la page ne fait que rendre le code au widget qui a lancé la connexion.
+    const isCallback = request.method === "GET" && action === LOGIN_CALLBACK;
+    const isGet = isCallback || (request.method === "GET" && GET_ACTIONS.has(action ?? ""));
     if (request.method !== "POST" && !isGet) {
       return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
     }
-    if ((await options.authorize(request)) !== true) return json({ error: "Authentication required" }, 401);
+    if (!isCallback && (await options.authorize(request)) !== true) return json({ error: "Authentication required" }, 401);
 
     const headers = new Headers(options.headers);
     for (const name of [...REQUEST_HEADERS, ...(options.forwardHeaders ?? [])]) {
@@ -109,7 +116,7 @@ export function createRelay(options: RelayOptions) {
     else headers.delete(CLIENT_IP_HEADER);
     // Un GET de même origine part sans en-tête Origin : le relais indique la sienne, que le hub contrôle
     // comme pour un POST (un navigateur envoie toujours Origin en cross-origin, donc rien n'est contourné).
-    if (isGet && !headers.has("origin")) headers.set("origin", options.origin ? new URL(options.origin).origin : (refererOrigin(request) ?? origin));
+    if (isGet && !isCallback && !headers.has("origin")) headers.set("origin", options.origin ? new URL(options.origin).origin : (refererOrigin(request) ?? origin));
 
     const body = isGet ? undefined : await readLimited(request, maxBody);
     if (body === null) return json({ error: "Payload too large" }, 413);
@@ -119,6 +126,10 @@ export function createRelay(options: RelayOptions) {
     const project = params.get("project");
     if (project !== null) target.searchParams.set("project", project);
     if (action !== null) target.searchParams.set("action", action);
+    for (const name of isCallback ? CALLBACK_PARAMS : []) {
+      const value = params.get(name);
+      if (value !== null) target.searchParams.set(name, value);
+    }
     return send(target, { method: isGet ? "GET" : "POST", headers, ...(body && { body: body as BodyInit }) });
   };
 }
