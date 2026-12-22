@@ -157,10 +157,13 @@ export const DictationSchema = z.object({
  * contenu n'est validé qu'ensuite, par le fournisseur (parseAppTarget), et seulement si le projet l'autorise.
  * L'objet reçu est gardé tel quel (pas recopié) : une clé « __proto__ » reste une clé, refusée plus loin.
  */
-const AppTargetSchema = z.custom<Record<string, unknown>>(
+export const AppTargetSchema = z.custom<Record<string, unknown>>(
   (value) => isPlainObject(value) && jsonBytes(value) <= MAX_APP_TARGET_BYTES,
   `Objet JSON de ${MAX_APP_TARGET_BYTES / 1024} Ko au plus attendu`,
 );
+
+/** Critères d'acceptation jugés par le testeur (cahier de recette) : texte affiché, conforme ou non. */
+export const CheckedCriteria = z.array(z.object({ text: line(500), ok: z.boolean() })).max(50);
 
 const ReportObject = z.object({
   version: z.literal(1),
@@ -221,6 +224,16 @@ const ReportObject = z.object({
     .optional(),
   dictation: DictationSchema.optional(),
   target: AppTargetSchema.optional(),
+  /**
+   * Bug constaté en recette sur un ticket existant : le rapport devient un commentaire de ce ticket, au lieu
+   * d'en créer un. criteria : critères d'acceptation jugés par le testeur.
+   */
+  review: z
+    .object({
+      ticketId: z.string().min(1).max(200),
+      criteria: CheckedCriteria.optional(),
+    })
+    .optional(),
   createdAt: isoDate,
 });
 
@@ -296,10 +309,10 @@ export type Dictation = z.infer<typeof DictationSchema>;
 // -----------------------------------------------------------------------------
 
 /** TicketResult.id renvoyé à la création : comparé tel quel aux tickets du store, jamais interprété. */
-const ticketId = z.string().min(1).max(200);
+export const ticketId = z.string().min(1).max(200);
 
 /** Texte libre non vide (un message fait d'espaces ne vaut rien). */
-const message = (max: number) => multiline(max).pipe(z.string().regex(/\S/, "Message requis"));
+export const message = (max: number) => multiline(max).pipe(z.string().regex(/\S/, "Message requis"));
 
 /** « Déjà signalé ? » : ce que le widget sait avant l'envoi. */
 export const SimilarRequestSchema = z.object({

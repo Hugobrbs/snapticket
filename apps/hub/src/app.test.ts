@@ -231,6 +231,33 @@ describe("config dans le projet : entrée \"*\" et appTarget", () => {
     expect(createTicket.mock.calls[0]![0]).toMatchObject({ reporter: { email: "camille@acme.test", name: "Camille", verified: true } });
   });
 
+  it("cahier de recette : fermé sans auteur vérifié, et le démarrage le dit", async () => {
+    const list = vi.fn(async () => ({ tickets: [], truncated: false }));
+    const provider = { name: "fake", createTicket: vi.fn(), parseAppTarget: vi.fn(), review: { enabled: () => true, list, get: vi.fn(), record: vi.fn() } } as unknown as Provider<unknown>;
+    const target = { projectId: PROJECT, review: { status: "in_review", validatedStatus: false } };
+    const read = async (project: object) => {
+      const config = hubConfig({}, { recette: { target, origins: ["https://recette.example.com"], ...project } });
+      const res = await createHub(config, provider)(
+        new Request("https://hub.test/v1/reports?project=recette&action=review", {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: "https://recette.example.com" },
+          body: "{}",
+        }),
+      );
+      return { status: res.status, warnings: configWarnings(config).join("\n") };
+    };
+    const closed = await read({});
+    expect(closed.status).toBe(403);
+    expect(closed.warnings).toMatch(/recette : cahier de recette .* il reste fermé/);
+    expect(list).not.toHaveBeenCalled();
+    const open = await read({ allowUnverifiedReview: true });
+    expect(open.status).toBe(200);
+    expect(open.warnings).toMatch(/allowUnverifiedReview montre les tickets/);
+    expect(() => hubConfig({}, { recette: { target: { review: { statut: "x" } } } })).toThrow(/review/);
+    const limits = { projectIds: [APP_PROJECT], reviewStatuses: ["in_review"] };
+    expect(hubConfig({}, { recette: { target, appTarget: limits } }).projects.recette!.appTarget).toEqual(limits);
+  });
+
   it("un retour d'une app non listée passe par \"*\" avec la cible de son snapticket.config.json", async () => {
     const createTicket = vi.fn(async () => ({ id: "1", key: "APP-1" }));
     const hub = createHub(hubConfig(), { name: "fake", createTicket, parseAppTarget: (raw: unknown) => raw as object });

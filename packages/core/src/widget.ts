@@ -30,9 +30,12 @@ import { isRetryable, startOutbox, type OutboxRunner } from "./outbox";
 import { shieldEvents } from "./shield";
 import { styles } from "./styles";
 import { SubmitError, sendReport, uuid } from "./submit";
+import { fingerprint, listReview, getReview, sendReview, type ReviewTicket } from "./review-api";
+import type { ReviewMemory } from "./review";
 import { busy, similarBox, type SimilarBox } from "./tickets";
 import type {
   CaptureEntry,
+  CheckedCriterion,
   Dictation,
   ElementInfo,
   Environment,
@@ -48,6 +51,7 @@ import type {
   SimilarTicket,
   SnapReport,
   SnapticketOptions,
+  SubmitResult,
 } from "./types";
 
 /** Captures par retour : 5 par défaut, 20 au plus (plafond du serveur). */
@@ -64,6 +68,8 @@ export const DEFAULT_TYPES: FeedbackType[] = [
 ];
 
 const SEVERITIES: Severity[] = ["blocking", "major", "minor"];
+/** Panneau de recette : ticket ouvert et critères jugés, gardés le temps de l'onglet (navigation entre pages). */
+const REVIEW_STORAGE_KEY = "snapticket:review";
 const REPORTER_STORAGE_KEY = "snapticket:reporter";
 const CLICK_TOLERANCE = 5;
 const MIN_AREA = 8;
@@ -97,7 +103,7 @@ const HOST_EVENTS = [
 // Touches qui font défiler la page : bloquées pendant la capture, pour que les masques restent en place.
 const SCROLL_KEYS = new Set([" ", "PageDown", "PageUp", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"]);
 
-type State = "idle" | "selecting" | "delayed" | "capturing" | "editing" | "sending" | "mine" | "dictating";
+type State = "idle" | "selecting" | "delayed" | "capturing" | "editing" | "sending" | "mine" | "dictating" | "review";
 
 /** Décompte de la capture différée, en secondes : 3 par défaut, entre 1 et 10. */
 export function captureDelay(value: unknown): number {
@@ -153,6 +159,8 @@ interface Draft {
   dictation?: DraftDictation;
   /** Envois déjà tentés (X-Snapticket-Attempt). */
   attempts: number;
+  /** Bug constaté en recette : le retour part en commentaire de ce ticket. */
+  review?: { ticket: ReviewTicket; criteria: CheckedCriterion[] };
 }
 
 /**
@@ -190,6 +198,10 @@ export class Widget {
   private readonly launcherCount: HTMLElement;
   private readonly dock: HTMLElement | null = null;
   private readonly dictateButton: HTMLButtonElement | null = null;
+  private readonly reviewButton: HTMLButtonElement | null = null;
+  /** Panneau « Recette » ouvert. */
+  private review: { destroy(): void } | null = null;
+  private readonly reviewMemory: ReviewMemory & { open?: boolean };
   /** Sélecteur des zones sensibles : masquées sur la capture, texte jamais envoyé. */
   private readonly mask: string;
   private readonly locale: Locale;
@@ -252,6 +264,7 @@ export class Widget {
     this.matchesHotkey = options.hotkey === false ? null : parseHotkey(options.hotkey ?? "alt+shift+s");
     this.delay = captureDelay(options.captureDelay);
     this.maxCaptures = maxCaptures(options.maxCaptures);
+    this.reviewMemory = this.canReview ? loadReviewMemory(options.project) : { checks: {} };
 
     this.host = document.createElement("snapticket-widget");
     this.host.setAttribute("data-snapticket", "");
@@ -306,7 +319,23 @@ export class Widget {
               icon(ICONS.mic),
               h("span", {}, this.t.dictate),
             );
-      this.dock = h("div", { class: `dock pos-${this.position}` }, this.dictateButton, this.launcher);
+      this.reviewButton = this.canReview
+        ? h(
+            "button",
+            {
+              class: "dictate review-open",
+              type: "button",
+              "aria-label": this.t.review.title,
+              title: this.t.review.hint,
+              onclick: () => this.open("review"),
+              onmousedown: keepFocus,
+            },
+            icon(ICONS.checklist),
+            h("span", {}, this.t.review.title),
+            h("b", { class: "review-count", hidden: true, "aria-hidden": "true" }),
+          )
+        : null;
+      this.dock = h("div", { class: `dock pos-${this.position}` }, this.reviewButton, this.dictateButton, this.launcher);
       this.root.append(this.dock);
     }
 
@@ -370,12 +399,28 @@ export class Widget {
       send: (report, screenshots, attempt) => this.sendQueued(report, screenshots, attempt),
       onSent: (result, report) => {
         if (this.destroyed) return;
-        if (!this.isBusy()) this.showToast(this.t.sent(result.key), { url: result.url });
+        if (!this.isBusy() || this.state === "review") this.showToast(this.sentMessage(result, report), { url: result.url });
         this.options.onSubmitted?.(result, report);
       },
-      onFailed: (error) => this.options.onError?.(error),
+      onFailed: (error) => {
+        if (!this.destroyed && (!this.isBusy() || this.state === "review")) this.showToast(this.t.queuedFailed, { tone: "pending" });
+        this.options.onError?.(error);
+      },
     });
-    if (this.launcher) this.mineTimer = setTimeout(() => void this.refreshBadge(), MINE_CHECK_DELAY_MS);
+    if (this.launcher) {
+      this.mineTimer = setTimeout(() => {
+        void this.refreshBadge();
+        void this.refreshReviewCount();
+      }, MINE_CHECK_DELAY_MS);
+    }
+    if (this.canReview) this.claimReview();
+    // Recette en cours avant un changement de page : le panneau revient là où il en était, sans prendre le focus.
+    if (this.reviewMemory.open) void this.showReview(false);
+  }
+
+  /** Cahier de recette demandé par l'app : la colonne est dans target.review. */
+  private get canReview(): boolean {
+    return this.options.review !== false && !!this.options.target?.review && typeof this.options.target.review === "object";
   }
 
   private get position() {
@@ -399,6 +444,10 @@ export class Widget {
     this.returnFocus = active === this.host ? this.launcher : active instanceof HTMLElement ? active : null;
     if (mode === "mine") {
       void this.showMine();
+      return;
+    }
+    if (mode === "review") {
+      if (this.canReview) void this.showReview();
       return;
     }
     // Un retour mis de côté passe avant tout : le testeur le reprend là où il l'avait laissé.
@@ -434,6 +483,11 @@ export class Widget {
     this.cleanupSelection = null;
     this.removeCaptureUi();
     this.removeDialog(true);
+    if (this.review && !this.destroyed) {
+      this.reviewMemory.open = false;
+      this.saveReviewMemory();
+    }
+    this.closeReview();
     if (this.panel) leave(this.panel, true);
     this.panel = null;
     releaseDraft(this.draft);
@@ -449,6 +503,10 @@ export class Widget {
     const before = identityOf(this.user);
     this.user = user;
     const after = identityOf(user);
+    // Autre testeur : ni les tickets affichés ni les critères jugés ne sont les siens.
+    if (this.canReview) this.claimReview(!!before && before !== after);
+    // Un retour en attente d'une identité (session expirée) peut repartir.
+    if (after && after !== before) void this.outbox.flush(true);
     // Déconnexion ou changement de compte (poste partagé) : le retour mis de côté, captures comprises, part avec
     // son auteur. Un widget remonté apprend son utilisateur après coup : le même testeur le garde.
     if (this.parked && after !== this.parkedOwner && (after || before)) {
@@ -511,6 +569,7 @@ export class Widget {
     const mine =
       !this.unsupported.has("mine") &&
       !this.adding &&
+      !this.draft?.review &&
       !this.dictation &&
       h(
         "button",
@@ -673,7 +732,14 @@ export class Widget {
     } else if (this.adding && this.draft) {
       this.adding = false;
       this.renderDialog();
-    } else this.close();
+    } else this.abandon();
+  }
+
+  /** Formulaire ou sélection abandonnés : un bug de recette ramène à son ticket. */
+  private abandon() {
+    const review = this.draft?.review;
+    this.close();
+    if (review && !this.destroyed) void this.showReview();
   }
 
   /** « Ajouter une capture » : le formulaire s'efface (le brouillon garde tout) le temps de la sélection. */
@@ -693,6 +759,10 @@ export class Widget {
     this.stopSimilar();
     this.parked = this.draft;
     this.parkedOwner = identityOf(this.user);
+    if (this.draft.review) {
+      this.reviewMemory.open = false;
+      this.saveReviewMemory();
+    }
     this.draft = null;
     this.removeDialog(true);
     this.state = "idle";
@@ -996,7 +1066,7 @@ export class Widget {
         h(
           "div",
           { class: "fields" },
-          typeField,
+          !draft.review && typeField,
           h("label", { class: "field" }, h("span", {}, t.title), title),
           similar.element,
           dictation,
@@ -1011,7 +1081,7 @@ export class Widget {
         // Dans le pied de la fenêtre, toujours visible : l'erreur ne se cache pas sous le défilement.
         error,
         h("label", { class: "check", title: t.technical }, technical, h("span", {}, attached ? t.attach(attached) : t.technical)),
-        h("button", { class: "btn", type: "button", onclick: () => this.close() }, t.cancel),
+        h("button", { class: "btn", type: "button", onclick: () => this.abandon() }, t.cancel),
         sendButton,
       ),
       similar.announcer,
@@ -1036,18 +1106,19 @@ export class Widget {
         h(
           "div",
           { class: "heading" },
-          h("h2", { id: headingId }, t.dialogTitle),
-          h("p", { class: "subtitle" }, t.dialogSubtitle(location.pathname)),
+          h("h2", { id: headingId }, draft.review ? t.review.bugTitle(draft.review.ticket.key) : t.dialogTitle),
+          h("p", { class: "subtitle" }, draft.review?.ticket.title ?? t.dialogSubtitle(location.pathname)),
         ),
-        // Réduire : le retour attend dans le lanceur, le temps d'aller capturer une autre page de l'app.
-        h(
+        // Réduire : le retour attend dans le lanceur, le temps d'aller capturer une autre page de l'app. Un seul
+        // retour à la fois : pas de bouton si un autre attend déjà (bug signalé depuis la recette).
+        !this.parked && h(
           "button",
           { class: "icon-btn", type: "button", "aria-label": t.minimize, title: t.minimizeHint, onclick: () => this.park() },
           icon(ICONS.minimize),
         ),
         h(
           "button",
-          { class: "icon-btn", type: "button", "aria-label": t.close, title: t.close, onclick: () => this.close() },
+          { class: "icon-btn", type: "button", "aria-label": t.close, title: t.close, onclick: () => this.abandon() },
           icon(ICONS.close),
         ),
       ),
@@ -1062,7 +1133,7 @@ export class Widget {
         const key = e as KeyboardEvent;
         if (key.key === "Escape") {
           key.preventDefault();
-          if (this.state !== "sending") this.close(); // pas d'annulation accidentelle d'un envoi
+          if (this.state !== "sending") this.abandon(); // pas d'annulation accidentelle d'un envoi
         } else if (key.key === "Enter" && (key.metaKey || key.ctrlKey)) {
           key.preventDefault();
           void this.submit();
@@ -1464,7 +1535,7 @@ export class Widget {
   private async querySimilar() {
     const draft = this.draft;
     const dialog = this.dialog;
-    if (!draft || !dialog || this.state !== "editing" || this.unsupported.has("similar")) return;
+    if (!draft || draft.review || !dialog || this.state !== "editing" || this.unsupported.has("similar")) return;
     this.stopSimilar(); // la requête précédente est annulée
     const abort = new AbortController();
     this.similarAbort = abort;
@@ -1636,6 +1707,124 @@ export class Widget {
     if (this.dictateButton) this.dictateButton.hidden = !!parked;
   }
 
+  private sentMessage(result: SubmitResult, report: SnapReport): string {
+    return report.review ? this.t.review.bugSent(result.key, result.agentNotified === true) : this.t.sent(result.key);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Recette : les tickets d'une colonne, vérifiés par le testeur
+  // ---------------------------------------------------------------------------
+
+  /** Panneau « Recette », chargé à la demande. L'app reste utilisable à côté. */
+  private async showReview(focus = true) {
+    this.state = "review";
+    this.setLauncherVisible(false);
+    const generation = this.generation;
+    let reviewPanel: typeof import("./review").reviewPanel;
+    try {
+      ({ reviewPanel } = await import("./review"));
+    } catch (error) {
+      console.debug?.("[snapticket] recette indisponible", error);
+      if (generation === this.generation && this.state === "review") {
+        this.close();
+        this.showToast(this.t.review.loadError, { tone: "pending" });
+      }
+      return;
+    }
+    if (generation !== this.generation || this.state !== "review" || this.destroyed) return; // fermé entre-temps
+    const target = this.options.target;
+    this.reviewMemory.open = true;
+    this.saveReviewMemory();
+    const panel = reviewPanel({
+      t: this.t,
+      locale: this.locale,
+      root: this.root,
+      nonce: this.nonce,
+      side: this.position.endsWith("left") ? "left" : "right",
+      memory: this.reviewMemory,
+      remember: () => this.saveReviewMemory(),
+      load: (signal) => listReview(this.api, target, signal),
+      detail: (id, signal) => getReview(this.api, target, id, signal),
+      send: (action, input) => sendReview(this.api, target, action, input),
+      onLoaded: (tickets) => this.setReviewCount(tickets),
+      onBug: (ticket, criteria) => this.reportReviewBug(ticket, criteria),
+      explain: (error, ticket) => {
+        const { needsIdentity, unavailable, gone, loadError } = this.t.review;
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return needsIdentity;
+        if (!isUnsupported(error)) return loadError;
+        return ticket ? gone : unavailable;
+      },
+      onClose: () => this.close(),
+    });
+    this.review = panel;
+    this.host.toggleAttribute("data-reviewing", true); // les notifications se posent à côté du panneau
+    this.panel = panel.element;
+    this.root.append(panel.element);
+    if (focus) panel.focus();
+  }
+
+  private closeReview() {
+    this.review?.destroy();
+    this.review = null;
+    this.host.removeAttribute("data-reviewing");
+  }
+
+  /** « Bug » depuis la recette : même parcours qu'un retour, mais il part en commentaire du ticket. */
+  private reportReviewBug(ticket: ReviewTicket, criteria: CheckedCriterion[]) {
+    if (this.state !== "review") return;
+    this.closeReview();
+    if (this.panel) leave(this.panel, false);
+    this.panel = null;
+    const type = this.types.find((item) => item.id === "bug") ?? this.types.find((item) => item.severity) ?? this.types[0]!;
+    this.draft = { ...this.newDraft(), type: type.id, review: { ticket, criteria } };
+    if (this.options.screenshot !== false) void preloadCapture();
+    this.startSelection();
+  }
+
+  /** Compteur du bouton « Recette ». Silencieux en cas d'échec : le panneau, lui, explique. */
+  private async refreshReviewCount() {
+    if (!this.reviewButton || this.destroyed || this.state === "review") return;
+    try {
+      const { tickets } = await listReview(this.api, this.options.target);
+      if (!this.destroyed) this.setReviewCount(tickets);
+    } catch {
+      // Rien à afficher.
+    }
+  }
+
+  private setReviewCount(tickets: ReviewTicket[]) {
+    const waiting = tickets.filter(({ state }) => state === "pending" || state === "retest" || state === "answered").length;
+    const count = this.reviewButton?.querySelector<HTMLElement>(".review-count");
+    if (!count) return;
+    count.textContent = waiting > 99 ? "99+" : String(waiting);
+    count.hidden = waiting === 0;
+    const { title, toTest } = this.t.review;
+    this.reviewButton!.setAttribute("aria-label", waiting ? `${title} (${toTest(waiting)})` : title);
+  }
+
+  /**
+   * La mémoire de la recette appartient à un testeur, même après un rechargement : un autre repart de zéro. Un
+   * utilisateur pas encore connu ne prouve rien : elle attend le nom suivant.
+   */
+  private claimReview(changed = false) {
+    const user = identityOf(this.user);
+    const owner = user ? fingerprint(user) : undefined;
+    const memory = this.reviewMemory;
+    if (changed || (owner && memory.owner && memory.owner !== owner)) {
+      if (this.state === "review") this.close();
+      Object.assign(memory, { checks: {}, ticket: undefined, open: false, owner });
+      this.saveReviewMemory();
+    } else if (owner && !memory.owner) memory.owner = owner;
+  }
+
+  private saveReviewMemory() {
+    try {
+      sessionStorage.setItem(`${REVIEW_STORAGE_KEY}:${this.options.project}`, JSON.stringify(this.reviewMemory));
+    } catch {
+      // Stockage indisponible : la mémoire vit le temps de la page.
+    }
+  }
+
   private removeCaptureUi() {
     for (const el of this.captureUi.splice(0)) el.remove();
   }
@@ -1709,8 +1898,10 @@ export class Widget {
       });
       if (!stillSending()) return;
       saveReporter(draft.reporter);
-      this.close();
-      this.showToast(t.sent(result.key), { url: result.url });
+      // Bug de recette : retour au ticket, où le commentaire apparaît.
+      if (draft.review) delete this.reviewMemory.checks[draft.review.ticket.id];
+      this.abandon();
+      this.showToast(this.sentMessage(result, report), { url: result.url });
       this.options.onSubmitted?.(result, report);
     } catch (err) {
       if (!stillSending()) return; // fermé entre-temps
@@ -1718,7 +1909,7 @@ export class Widget {
       if (sent && isRetryable(err) && (await this.outbox.add(sent, screenshots, draft.attempts))) {
         if (!stillSending()) return;
         saveReporter(draft.reporter);
-        this.close();
+        this.abandon();
         this.showToast(t.queued, { tone: "pending" });
         return;
       }
@@ -1726,7 +1917,8 @@ export class Widget {
       this.state = "editing";
       setSending(false);
       const status = err instanceof SubmitError && err.status ? ` (${err.status})` : "";
-      showError(error, `${t.error}${status}`);
+      const gone = draft.review && err instanceof SubmitError && err.status === 404;
+      showError(error, gone ? t.review.gone : `${t.error}${status}`);
       this.options.onError?.(err);
     } finally {
       clearTimeout(timer);
@@ -1782,6 +1974,10 @@ export class Widget {
     const metadata = cleanMetadata(this.options.metadata?.());
     if (metadata) report.metadata = metadata;
     if (this.options.target) report.target = this.options.target;
+    if (draft.review) {
+      const { ticket, criteria } = draft.review;
+      report.review = { ticketId: ticket.id, ...(criteria.length && { criteria }) };
+    }
     return report;
   }
 
@@ -1860,14 +2056,14 @@ export class Widget {
       return true;
     }
     // L'éditeur d'annotations traite Échap lui-même (abandon du texte en cours, puis fermeture de l'éditeur).
-    // Pendant la dictée, l'app reste utilisable : son Échap lui appartient.
-    if (e.key === "Escape" && (this.annotating || this.state === "dictating")) return false;
+    // Pendant la dictée et la recette, l'app reste utilisable : son Échap lui appartient.
+    if (e.key === "Escape" && (this.annotating || this.state === "dictating" || this.state === "review")) return false;
     if (e.key === "Escape" && this.state !== "idle" && this.state !== "sending") {
       e.preventDefault();
       e.stopPropagation();
       // Ajout d'une capture (depuis le formulaire ou la dictée) : retour à ce qui l'a lancé.
       if ((this.adding || this.dictation) && /^(selecting|delayed|capturing)$/.test(this.state)) this.cancelSelection();
-      else this.close();
+      else this.abandon();
       return true;
     }
     if (this.state === "capturing" && SCROLL_KEYS.has(e.key)) e.preventDefault();
@@ -1948,6 +2144,22 @@ function loadReporter(): Reporter {
     };
   } catch {
     return {};
+  }
+}
+
+/** Mémoire du panneau de recette, revalidée comme tout ce qui vient d'un stockage. */
+function loadReviewMemory(project: string): ReviewMemory & { open?: boolean } {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(`${REVIEW_STORAGE_KEY}:${project}`) ?? "null") as Record<string, unknown> | null;
+    const checks = Object.entries(value?.checks ?? {}).filter(([, marks]) => typeof marks === "string" && /^[0-9a-z]{1,7}:[01-]{1,50}$/.test(marks));
+    return {
+      checks: Object.fromEntries(checks.slice(-200)) as Record<string, string>,
+      ...(typeof value?.ticket === "string" && { ticket: value.ticket }),
+      ...(typeof value?.owner === "string" && { owner: value.owner }),
+      ...(value?.open === true && { open: true }),
+    };
+  } catch {
+    return { checks: {} };
   }
 }
 

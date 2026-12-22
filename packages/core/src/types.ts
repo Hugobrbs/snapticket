@@ -149,9 +149,17 @@ export interface SnapReport {
   /** Les 30 dernières étapes, de la plus ancienne à la plus récente. */
   steps?: StepEntry[];
   metadata?: Metadata;
+  /** Bug constaté en recette : le rapport devient un commentaire de ce ticket. */
+  review?: { ticketId: string; criteria?: CheckedCriterion[] };
   /** Cible choisie par l'app (option target), telle quelle. */
   target?: Record<string, unknown>;
   createdAt: string;
+}
+
+/** Critère d'acceptation jugé par le testeur. */
+export interface CheckedCriterion {
+  text: string;
+  ok: boolean;
 }
 
 /** Réponse du serveur après création du ticket. */
@@ -160,6 +168,8 @@ export interface SubmitResult {
   /** Identifiant lisible (ex. APP-142). */
   key?: string;
   url?: string;
+  /** Bug de recette (report.review) : l'agent du ticket a été appelé. */
+  agentNotified?: boolean;
 }
 
 /** Statut d'un ticket, ramené à un vocabulaire commun par le serveur. */
@@ -185,9 +195,9 @@ export interface MyTicket extends SimilarTicket {
 /**
  * select : sélection d'une zone · page : formulaire sur toute la page · mine : « Mes retours » ·
  * delayed : capture de la page après un décompte (captureDelay), le temps d'ouvrir un menu ou de survoler une info-bulle ·
- * dictate : dictée vocale.
+ * dictate : dictée vocale · review : « Recette », les tickets à vérifier (option target.review).
  */
-export type OpenMode = "select" | "page" | "mine" | "delayed" | "dictate";
+export type OpenMode = "select" | "page" | "mine" | "delayed" | "dictate" | "review";
 
 /** Dictée vocale. La reconnaissance se fait sur l'appareil ; rien n'est envoyé à un service vocal sans cloud: true. */
 export interface DictationOptions {
@@ -254,6 +264,11 @@ export interface SnapticketOptions {
   captureDelay?: number;
   /** Captures par retour. Défaut : 5, entre 1 et 20 (le serveur doit en accepter autant : option maxScreenshots). */
   maxCaptures?: number;
+  /**
+   * Bouton « Recette » : les tickets de la colonne target.review à vérifier, leurs critères d'acceptation, valider,
+   * poser une question à l'agent ou signaler un bug dans le ticket. Défaut : affiché dès que target.review existe.
+   */
+  review?: boolean;
   /** Bouton « Dicter » et dictée vocale. false pour les retirer. Défaut : activée, sur l'appareil seulement. */
   dictation?: DictationOptions | false;
   /**

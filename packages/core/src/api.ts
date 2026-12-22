@@ -50,7 +50,7 @@ export function generateKey(): string | undefined {
   }
 }
 
-export type Action = "similar" | "comment" | "mine" | "validate" | "reopen" | "voice" | "transcribe";
+export type Action = "similar" | "comment" | "mine" | "validate" | "reopen" | "voice" | "transcribe" | "review" | "review-ticket" | "review-validate" | "review-question";
 
 export function actionUrl(endpoint: string, project: string, action: Action): string {
   const base = reportUrl(endpoint, project);
@@ -102,7 +102,7 @@ interface CallOptions {
   timeoutMs?: number;
 }
 
-async function call(ctx: ApiContext, action: Action, options: CallOptions): Promise<unknown> {
+export async function call(ctx: ApiContext, action: Action, options: CallOptions): Promise<unknown> {
   const headers = new Headers(await ctx.headers());
   if (options.body !== undefined) headers.set("content-type", "application/json");
   if (options.audio) headers.set("content-type", "audio/wav");
@@ -212,9 +212,9 @@ const STATUSES = new Set<TicketStatus>(["open", "in_progress", "to_validate", "d
 /** Seuls les liens http(s) deviennent des liens cliquables (jamais javascript: ou data:). */
 export const safeUrl = (value: unknown): value is string => typeof value === "string" && /^https?:\/\//i.test(value);
 
-const text = (value: unknown, max: number) => (typeof value === "string" ? clip(value.replace(/\s+/g, " ").trim(), max) : "");
+export const text = (value: unknown, max: number) => (typeof value === "string" ? clip(value.replace(/\s+/g, " ").trim(), max) : "");
 
-function list<T>(payload: unknown, field: string, max: number, parse: (value: unknown) => T | null): T[] {
+export function list<T>(payload: unknown, field: string, max: number, parse: (value: unknown) => T | null): T[] {
   const items = (payload as Record<string, unknown> | null)?.[field];
   if (!Array.isArray(items)) throw new ApiError("Réponse inattendue", 200);
   return items

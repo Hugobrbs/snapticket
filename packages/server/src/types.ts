@@ -1,3 +1,5 @@
+import type { AppTargetLimits } from "./app-target";
+import type { RenderedImage } from "./markdown";
 import type { Report } from "./schema";
 
 export type Locale = "fr" | "en";
@@ -118,6 +120,85 @@ export interface FindByReportInput<TTarget> {
 }
 
 /**
+ * État d'un ticket dans le cahier de recette :
+ * pending (à tester), question (question posée, sans réponse), answered (réponse reçue), bug (bug signalé),
+ * retest (revenu dans la colonne après un bug ou une validation), validated (validé par un testeur).
+ */
+export type ReviewState = "pending" | "question" | "answered" | "bug" | "retest" | "validated";
+
+export interface ReviewTicket extends TicketResult {
+  title: string;
+  state: ReviewState;
+  /** Statut dans l'outil (« In Review »). */
+  statusLabel: string;
+  updatedAt: string;
+  /** Dernier testeur à s'être prononcé. */
+  by?: string;
+}
+
+export interface ReviewMessage {
+  id: string;
+  /** tester : écrit depuis le widget ; agent ; team : un humain, dans l'outil de tickets. */
+  author: "tester" | "agent" | "team";
+  name?: string;
+  /** Verdict porté par un commentaire du testeur. */
+  outcome?: "validated" | "bug" | "question";
+  /** Texte simple pour tester, Markdown sinon. */
+  text: string;
+  createdAt: string;
+}
+
+export interface ReviewDetail extends ReviewTicket {
+  /** Description Markdown du ticket. */
+  description: string;
+  /** Derniers commentaires, du plus ancien au plus récent. */
+  messages: ReviewMessage[];
+}
+
+export interface ReviewRecordInput<TTarget> {
+  id: string;
+  target: TTarget;
+  outcome: "validated" | "bug" | "question";
+  /** Markdown du commentaire. mention : syntaxe de l'outil pour appeler l'agent, absente si rien ne l'appelle. */
+  compose(parts: { images: RenderedImage[]; mention?: string }): string;
+  locale: Locale;
+  /** Captures d'un bug. */
+  screenshots?: Screenshot[];
+  /** Auteur vérifié. Sinon, aucun agent ne doit être appelé ni réveillé. */
+  trusted: boolean;
+  /** Nom du testeur, gardé avec l'état. */
+  by?: string;
+  /** Identifiant de l'envoi (pour un bug : du rapport), gardé d'un essai à l'autre : un seul commentaire par identifiant. */
+  requestId?: string;
+  /** Renvoi d'un même rapport (file hors ligne) : ne pas reposter si un commentaire porte déjà cet identifiant, mais finir le travail. */
+  resentReportId?: string;
+  onWarning?: (error: unknown, detail?: { action: "screenshot"; capture?: number }) => void;
+}
+
+export interface ReviewResult {
+  ticket: TicketResult;
+  /** L'agent a été appelé par ce commentaire. */
+  agentNotified: boolean;
+  /** Commentaire posté, mais la colonne ou l'état n'a pas pu être changé. */
+  incomplete?: boolean;
+}
+
+/** Cahier de recette d'un outil de tickets. */
+export interface ReviewProvider<TTarget> {
+  /** La cible désigne-t-elle une colonne à recetter ? Sinon : 404 Review not enabled. */
+  enabled(target: TTarget): boolean;
+  /**
+   * Colonne désignée par la cible. Une app ne peut choisir que celle du projet, ou une colonne de
+   * appTarget.reviewStatuses. Absent : la colonne ne dépend pas de la cible.
+   */
+  column?(target: TTarget): string;
+  list(input: { target: TTarget; locale: Locale }): Promise<{ tickets: ReviewTicket[]; truncated: boolean }>;
+  /** undefined : ticket inconnu, d'un autre projet, ou hors de la recette. */
+  get(input: { id: string; target: TTarget; locale: Locale }): Promise<ReviewDetail | undefined>;
+  record(input: ReviewRecordInput<TTarget>): Promise<ReviewResult | undefined>;
+}
+
+/**
  * Un outil de tickets : Multica, GitHub, GitLab, Jira, Linear…
  * Seul createTicket est obligatoire ; les autres méthodes activent « Mes retours » (statut, validation,
  * réouverture), l'ajout à un ticket existant (doublons) et l'anti-doublon des renvois entre instances.
@@ -147,6 +228,8 @@ export interface Provider<TTarget = unknown> {
    * Absente : toute cible venue d'une app est refusée (400 Target not allowed).
    */
   parseAppTarget?(raw: unknown): Partial<TTarget>;
+  /** Cahier de recette (?action=review…). Absent : 501. */
+  review?: ReviewProvider<TTarget>;
 }
 
 export interface ProjectConfig<TTarget = unknown> {
@@ -156,11 +239,13 @@ export interface ProjectConfig<TTarget = unknown> {
    * L'app peut-elle préciser la cible elle-même (report.target, champ target de son snapticket.config.json) ?
    * - false (défaut) : un rapport qui en porte une est refusé (400 Target not allowed) ;
    * - true : tout ce que le fournisseur permet (Provider.parseAppTarget), fusionné sur target ;
-   * - { projectIds } : idem, mais un projectId hors de la liste est refusé (400 Target not allowed).
+   * - { projectIds } : idem, mais un projectId hors de la liste est refusé (400 Target not allowed) ;
+   * - { reviewStatuses } : colonnes dont l'app peut montrer les tickets (cahier de recette). Sans elle, seule la
+   *   colonne de target.review du projet est lisible.
    * La cible de l'app passe par le navigateur : quiconque joint le serveur depuis une origine permise peut
    * l'écrire. À réserver à un serveur dont les auteurs sont vérifiés (identify, requireIdentity).
    */
-  appTarget?: boolean | { projectIds?: string[] };
+  appTarget?: boolean | AppTargetLimits;
   /**
    * Origines autorisées à appeler directement le serveur (mode hub, CORS), ex. "https://recette.client.fr"
    * ou "https://*.recette.client.fr". Absent : seules les requêtes de même origine sont acceptées.
@@ -181,4 +266,9 @@ export interface ProjectConfig<TTarget = unknown> {
    * ou "dictation" (en). false : aucun. L'app peut le remplacer (target.dictationLabel) si appTarget l'autorise.
    */
   dictationLabel?: string | false;
+  /**
+   * Ouvre le cahier de recette aux auteurs non vérifiés. Défaut : false (403). Il montre la description et
+   * les commentaires des tickets de la colonne : à réserver à un serveur que seule l'équipe peut joindre.
+   */
+  allowUnverifiedReview?: boolean;
 }

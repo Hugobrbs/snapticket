@@ -59,6 +59,11 @@ export const ICONS = {
   trash: "M3 6h18|M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2|M19 6l-1 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1L5 6|M10 11v6|M14 11v6",
   // Œil barré : l'image ne part pas, la capture reste.
   eyeOff: "M10.6 5.1A10.4 10.4 0 0 1 12 5c5 0 9 4 10 7a13 13 0 0 1-1.7 2.9|M6.6 6.6A13.5 13.5 0 0 0 2 12c1 3 5 7 10 7a9.7 9.7 0 0 0 5.4-1.6|M9.9 9.9a3 3 0 0 0 4.2 4.2|M3 3l18 18",
+  check: "M20 6 9 17l-5-5",
+  back: "M19 12H5|M12 19l-7-7 7-7",
+  expand: "M6 9l6 6 6-6",
+  // Liste cochée : le cahier de recette.
+  checklist: "M11 6h10|M11 12h10|M11 18h10|M3 6l1.5 1.5L7.5 4.5|M3 12l1.5 1.5 3-3|M3 18l1.5 1.5 3-3",
   target: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   camera: "M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z|M12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
 };

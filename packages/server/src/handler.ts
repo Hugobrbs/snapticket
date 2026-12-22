@@ -15,7 +15,18 @@ import {
 import { checkAppTargetOption, mergeTargets, readAppTarget, type AppChoice } from "./app-target";
 import { FIND_WINDOW_MS } from "./find";
 import { attachedClientIp, ipKey, json, readLimited } from "./http";
+import { renderReview, reportTitle } from "./markdown";
 import { createReportSchema, DEFAULT_MAX_CAPTURES, MAX_CAPTURES_LIMIT, type Report } from "./schema";
+import {
+  createReviewCache,
+  isReviewAction,
+  isReviewLookup,
+  parseReviewRequest,
+  reviewResponse,
+  runReview,
+  type ReviewAction,
+  type ReviewContext,
+} from "./review";
 import { memoryStore, type TicketStore } from "./store";
 import {
   createTranscriptionService,
@@ -150,6 +161,10 @@ const MAX_LABEL_CHARS = 50;
 const DEFAULT_DICTATION_LABEL: Record<Locale, string> = { fr: "dictée", en: "dictation" };
 /** Entrée de projects qui sert à tout projet non listé. */
 const ANY_PROJECT = "*";
+/** Corps d'une action de recette : message, critères jugés et cible de l'app. */
+const REVIEW_BODY_BYTES = 128 * 1024;
+/** Bug signalé sur un ticket inconnu, d'un autre projet ou sorti de la recette : 404. */
+class ReviewNotFound extends Error {}
 /** Clé de projet acceptée par l'entrée "*" : celle du schéma du rapport (report.project). */
 const PROJECT_KEY = /^[\w.-]{1,100}$/;
 /**
@@ -197,6 +212,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     locale,
     onError,
   };
+  const reviews: ReviewContext<TTarget> = { provider: options.provider, locale, cache: createReviewCache(), onError };
   const allOrigins = Object.values(options.projects).flatMap((p) => p.origins ?? []);
   let inFlight = 0;
   // Transcription : ses propres places et son propre compteur de débit, jamais ceux des rapports.
@@ -252,6 +268,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     const params = new URL(request.url).searchParams;
     const action = params.get("action");
     if (action === "voice" || action === "transcribe") return handleVoice(request, action, params.get("project"), origin);
+    if (action !== null && isReviewAction(action)) return handleReview(request, action, params.get("project"), origin);
     if (action !== null) return handleAction(request, action, params.get("project"), origin);
 
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { Allow: "GET, POST, OPTIONS" });
@@ -323,6 +340,11 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       app = read;
     }
 
+    if (report.review) {
+      const refused = reviewRefusal(project, app, verified);
+      if (refused) return json({ error: refused.error }, refused.status, cors);
+    }
+
     const reporter: Identity | undefined = verified
       ? { ...verified, verified: true }
       : report.reporter && (report.reporter.name || report.reporter.email)
@@ -375,6 +397,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       resolved = await outcome;
     } catch (error) {
       idempotency.delete(key, ticket);
+      if (error instanceof ReviewNotFound) return json({ error: "Ticket not found" }, 404, cors);
       onError(error, { project: report.project, reportId: report.id });
       return json({ error: "The ticketing service rejected the report" }, 502, cors);
     }
@@ -402,6 +425,35 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     const context = { project: report.project, reportId: report.id };
     // Cible effective : celle du projet, précisée par l'app. Elle sert aussi à la recherche dans l'outil.
     const target = input.app ? mergeTargets(input.project.target, input.app.target) : input.project.target;
+
+    // Bug de recette : commentaire sur le ticket existant, qui n'entre ni dans « Mes retours » ni dans les doublons.
+    if (report.review) {
+      const { review, ...bug } = report;
+      const result = await options.provider.review!.record({
+        id: review.ticketId,
+        target,
+        locale,
+        outcome: "bug",
+        requestId: report.id,
+        trusted: !!input.verified,
+        by: input.reporter?.name ?? input.reporter?.email,
+        screenshots: input.screenshots,
+        ...((input.resent || maybeResend(report.createdAt, Date.now())) && { resentReportId: report.id }),
+        compose: ({ images, mention }) =>
+          renderReview("bug", {
+            locale,
+            reporter: input.reporter,
+            message: reportTitle(bug, locale),
+            criteria: review.criteria,
+            mention,
+            report: { report: bug, images },
+          }),
+        onWarning: (error, detail) => onError(error, { ...context, ...detail }),
+      });
+      if (!result) throw new ReviewNotFound();
+      reviews.cache.forget(target);
+      return { ticket: reviewResponse(result), created: true };
+    }
 
     // b. Store : redémarrage (fileStore), autre instance si le store est partagé. Lecture locale ou d'un
     // aller-retour : faite à chaque envoi.
@@ -541,6 +593,94 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     inFlight++;
     try {
       return await processAction(request, name, announced, project, rawKey, actions, cors);
+    } finally {
+      inFlight--;
+    }
+  }
+
+  /**
+   * Le cahier de recette montre des tickets : auteur vérifié exigé (sauf allowUnverifiedReview), et une app
+   * ne choisit le projet et la colonne lus que dans les listes du serveur (appTarget.projectIds et
+   * reviewStatuses). Sinon un testeur, en forgeant la cible, lirait tout ce que le jeton du serveur voit.
+   * 403 : l'auteur. 404 : la config du serveur.
+   */
+  function reviewRefusal(
+    project: ProjectConfig<TTarget>,
+    app: AppChoice<TTarget> | undefined,
+    verified: Identity | null | undefined,
+  ): { status: number; error: string } | null {
+    const review = options.provider.review;
+    if (!review) return { status: 501, error: "Not supported by the ticketing service" };
+    if (!verified && project.allowUnverifiedReview !== true) return { status: 403, error: "Review requires a verified author" };
+    const chosen = (app?.target as { projectId?: unknown } | undefined)?.projectId;
+    const own = (project.target as { projectId?: unknown } | undefined)?.projectId;
+    const listed = typeof project.appTarget === "object" && project.appTarget.projectIds !== undefined;
+    if (chosen !== undefined && !listed && String(chosen).toLowerCase() !== String(own).toLowerCase()) {
+      return { status: 404, error: "Review requires appTarget.projectIds" };
+    }
+    const target = app ? mergeTargets(project.target, app.target) : project.target;
+    if (!review.enabled(target)) return { status: 404, error: "Review not enabled" };
+    if (app && review.column) {
+      const allowed = typeof project.appTarget === "object" ? [...(project.appTarget.reviewStatuses ?? [])] : [];
+      if ((project.target as { review?: unknown } | undefined)?.review) allowed.push(review.column(project.target));
+      if (!allowed.includes(review.column(target))) return { status: 404, error: "Review requires appTarget.reviewStatuses" };
+    }
+    return null;
+  }
+
+  /** Cahier de recette (review.ts) : mêmes contrôles que les autres actions, sans store ni clé de testeur. */
+  async function handleReview(request: Request, name: ReviewAction, announced: string | null, origin: string | null): Promise<Response> {
+    if (request.method !== "POST") return json({ error: "Method not allowed" }, 405, { Allow: "POST, OPTIONS" });
+    if (announced === null) return json({ error: "Missing project" }, 400);
+    const project = findProject(announced);
+    if (!project) return json({ error: "Unknown project" }, 404);
+    const check = checkOrigin(project, origin, request);
+    if (!check.allowed) return json({ error: "Origin not allowed" }, 403);
+    const cors = check.cors;
+    if (!options.provider.review) return json({ error: "Not supported by the ticketing service" }, 501, cors);
+
+    const lookup = isReviewLookup(name);
+    if (!takeRate(lookup ? lookupLimiter : limiter, lookup ? jokerLookupLimiter : jokerLimiter, ipKey(getIp(request) ?? undefined), announced)) {
+      return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
+    }
+    if (!(request.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) {
+      return json({ error: "Content-Type must be application/json" }, 415, cors);
+    }
+    if (inFlight >= maxConcurrent) return json({ error: "Busy, retry later" }, 503, { ...cors, "Retry-After": "5" });
+    inFlight++;
+    try {
+      const raw = await readLimited(request, REVIEW_BODY_BYTES);
+      if (!raw) return json({ error: "Payload too large" }, 413, cors);
+      let body: unknown;
+      try {
+        body = JSON.parse(new TextDecoder().decode(raw));
+      } catch {
+        return json({ error: "Malformed body" }, 400, cors);
+      }
+      const verified = await options.identify?.(request);
+      if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
+      const parsed = parseReviewRequest(name, body);
+      if (!parsed.ok) return json({ error: "Invalid request", details: parsed.details }, 400, cors);
+
+      let app: AppChoice<TTarget> | undefined;
+      if (parsed.data.target !== undefined) {
+        const read = readAppTarget<TTarget>(parsed.data.target, project.appTarget, options.provider.parseAppTarget?.bind(options.provider));
+        if (!read.ok) return json({ error: read.error, ...(read.details && { details: read.details }) }, 400, cors);
+        app = read;
+      }
+      const refused = reviewRefusal(project, app, verified);
+      if (refused) return json({ error: refused.error }, refused.status, cors);
+      const result = await runReview(
+        reviews,
+        name,
+        {
+          project: announced,
+          target: app ? mergeTargets(project.target, app.target) : project.target,
+          ...(verified && { identity: { ...verified, verified: true } }),
+        },
+        parsed.data,
+      );
+      return json(result.body, result.status, cors);
     } finally {
       inFlight--;
     }

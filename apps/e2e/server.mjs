@@ -2,10 +2,13 @@
 // /config : une app réglée par son snapticket.config.json (data-config), servie par l'entrée "*" du serveur ;
 // /config-cross : la même, mais le fichier est demandé sur une autre origine (refusé par le widget).
 // /voice : la démo branchée sur /api/voice, un handler qui transcrit la dictée (whisper-server simulé).
+// /recette : une app dont le fichier demande le cahier de recette (target.review), auteur vérifié simulé.
 // Routes de contrôle réservées aux tests (jamais dans un vrai serveur) :
 //   GET  /__tickets            tickets créés (statut, commentaires, Markdown, captures et images, dictée)
 //   GET  /__voice              morceaux de son reçus par la transcription simulée (mesures seulement, pas le son)
 //   POST /__status/:id?s=…     simule l'équipe qui change le statut d'un ticket
+//   POST /__seed               trois tickets à recetter, avec critères d'acceptation
+//   POST /__reply/:id          l'agent répond dans le ticket (corps : Markdown)
 //   POST /__reset              repart de zéro entre deux tests
 
 import { createServer } from "node:http";
@@ -33,12 +36,22 @@ const appConfig = {
     reopenStatus: "todo",
   },
 };
-const configPage = (configUrl) => `<!doctype html>
+const reviewConfig = { project: "recette", locale: "fr", target: { review: { status: "in_review" } } };
+/** Description d'un ticket à recetter, telle que l'équipe l'écrit. */
+const reviewSeeds = [
+  {
+    title: "Exporter les commandes filtrées en CSV",
+    markdown: `## Contexte\nLes gestionnaires recopient les commandes **à la main**. Voir la [maquette](https://example.com/maquette).\n\n## Critères d'acceptation\n\n\`\`\`gherkin\nScénario: Export de la liste filtrée\n  Étant donné une liste filtrée sur « Payées »\n  Quand je clique sur Exporter\n  Alors un fichier CSV est téléchargé avec les seules lignes filtrées\n\nScénario: Liste vide\n  Étant donné une liste sans résultat\n  Alors le bouton Exporter est désactivé\n\`\`\`\n\n## Technique\n- Route \`GET /orders.csv\`\n  - séparateur \`;\``,
+  },
+  { title: "Le total du panier inclut la TVA", markdown: "## Critères d'acceptation\n- [ ] Le total affiché est TTC\n- [ ] Le détail de la TVA est visible au survol" },
+  { title: "Raccourci clavier pour la recherche", markdown: "Appuyer sur \`/\` place le curseur dans la recherche." },
+];
+const configPage = (configUrl, endpoint = "/api/snapticket") => `<!doctype html>
 <html lang="fr">
   <head><meta charset="utf-8" /><title>App réglée par fichier</title></head>
   <body>
     <main><h1>Factures</h1><button type="button" data-testid="export">Exporter en CSV</button></main>
-    <script src="/snapticket.global.js" data-endpoint="/api/snapticket" data-config="${configUrl}" data-env="recette" defer></script>
+    <script src="/snapticket.global.js" data-endpoint="${endpoint}" data-config="${configUrl}" data-env="recette" defer></script>
   </body>
 </html>`;
 
@@ -47,6 +60,8 @@ let store;
 let reports;
 /** Handler qui transcrit la dictée : mêmes tickets, transcription simulée. */
 let voice;
+/** Handler du cahier de recette : mêmes tickets, testeur vérifié. */
+let review;
 /** Morceaux entendus : langue, durée et niveau, pour vérifier la capture du micro. Jamais le son. */
 let heard = [];
 
@@ -83,6 +98,14 @@ function rebuild() {
     locale: "fr",
     rateLimit: false,
   });
+  review = createSnapticketHandler({
+    provider,
+    store,
+    projects: { recette: { target: {}, appTarget: true } },
+    locale: "fr",
+    rateLimit: false,
+    identify: async () => ({ name: "Zoé", email: "zoe@example.com", verified: true, via: "SSO" }),
+  });
   voice = createSnapticketHandler({
     provider,
     store,
@@ -114,6 +137,9 @@ async function app(request) {
   if (url.pathname === "/config") return new Response(configPage("/snapticket.config.json"), { headers: html });
   // Le test ouvre la page sur 127.0.0.1 : localhost est une autre origine.
   if (url.pathname === "/config-cross") return new Response(configPage(`http://localhost:${port}/snapticket.config.json`), { headers: html });
+  if (url.pathname === "/recette") return new Response(configPage("/recette.config.json", "/api/recette"), { headers: html });
+  if (url.pathname === "/recette.config.json") return Response.json(reviewConfig);
+  if (url.pathname === "/api/recette") return review(request);
   if (url.pathname === "/snapticket.config.json") {
     return Response.json(appConfig, { headers: { "Access-Control-Allow-Origin": "*" } });
   }
@@ -131,6 +157,22 @@ async function app(request) {
 
   if (url.pathname === "/__reset" && request.method === "POST") {
     reset();
+    return new Response(null, { status: 204 });
+  }
+  if (url.pathname === "/__seed" && request.method === "POST") {
+    const at = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+    reviewSeeds.forEach((seed, i) => {
+      const id = `r${i + 1}`;
+      const report = { id, project: "recette", type: "improvement" };
+      provider.tickets.push({ id, key: `DEMO-${i + 41}`, status: "to_validate", comments: [], report, createdAt: at(90 * (i + 1)), ...seed });
+    });
+    return new Response(null, { status: 204 });
+  }
+  const reply = url.pathname.match(/^\/__reply\/(\w+)$/);
+  if (reply && request.method === "POST") {
+    const ticket = provider.tickets.find((t) => t.id === reply[1]);
+    ticket.comments.push({ markdown: await request.text(), trusted: true, author: "agent", name: "Agent Dev", createdAt: new Date().toISOString() });
+    rebuild(); // la liste du cahier de recette est gardée 10 s
     return new Response(null, { status: 204 });
   }
   if (url.pathname === "/__tickets") {

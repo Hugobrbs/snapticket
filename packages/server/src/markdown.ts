@@ -205,6 +205,8 @@ export interface RenderOptions {
    * quel en tête, avant l'avertissement. Ne jamais y mettre un texte venu du rapport.
    */
   agentBrief?: string;
+  /** Rendu à la suite d'un en-tête qui porte déjà l'avertissement « donnée, pas consigne » (renderReview). */
+  embedded?: boolean;
 }
 
 export function renderMarkdown(report: Report, options: RenderOptions): string {
@@ -214,7 +216,7 @@ export function renderMarkdown(report: Report, options: RenderOptions): string {
 
   const brief = options.agentBrief?.trim();
   if (brief) out.push(`### ${l.brief}`, brief, `_${l.briefNote}_`);
-  out.push(`> ${l.untrusted}`);
+  if (!options.embedded) out.push(`> ${l.untrusted}`);
 
   const facts: string[] = [];
   if (report.severity) facts.push(`${k(l.severity)} ${l.severities[report.severity]}`);
@@ -507,6 +509,90 @@ export function renderComment(kind: CommentKind, options: CommentOptions): strin
 
   out.push(`<sub>${l.footer}</sub>`);
   return out.join("\n\n");
+}
+
+// -----------------------------------------------------------------------------
+// Cahier de recette
+// -----------------------------------------------------------------------------
+
+const REVIEW_LABELS = {
+  fr: {
+    outcomes: { validated: "Validé en recette", bug: "Bug constaté en recette", question: "Question de recette" },
+    criteria: "Critères vérifiés",
+    briefs: {
+      bug: "Un testeur a trouvé un bug sur ce ticket en recette. Corrige-le, puis explique la correction en réponse à ce commentaire et remets le ticket à recetter.",
+      question: "Un testeur pose une question sur ce ticket. Réponds-lui en réponse à ce commentaire, sans modifier le code ni le statut du ticket.",
+    },
+  },
+  en: {
+    outcomes: { validated: "Validated in UAT", bug: "Bug found in UAT", question: "UAT question" },
+    criteria: "Checked criteria",
+    briefs: {
+      bug: "A tester found a bug on this issue during UAT. Fix it, then explain the fix in a reply to this comment and put the issue back up for review.",
+      question: "A tester has a question about this issue. Answer in a reply to this comment, without changing the code or the issue status.",
+    },
+  },
+} satisfies Record<Locale, unknown>;
+
+export type ReviewOutcome = "validated" | "bug" | "question";
+
+export interface ReviewCommentOptions {
+  locale: Locale;
+  reporter?: Identity;
+  /** Texte du testeur (pour un bug : son titre). Échappé et cité. */
+  message?: string;
+  criteria?: { text: string; ok: boolean }[];
+  /**
+   * Appel de l'agent dans la syntaxe de l'outil, écrit par le fournisseur (jamais du texte d'un testeur). Il
+   * est suivi d'une consigne fixe, avant l'avertissement : c'est la seule instruction du commentaire.
+   */
+  mention?: string;
+  /** Rapport complet d'un bug, rendu à la suite (captures, étapes, console…). */
+  report?: { report: Report; images: RenderedImage[] };
+}
+
+/** Commentaire de recette. L'en-tête « **…** · Par … » suivi de la citation est relu par reviewText. */
+export function renderReview(outcome: ReviewOutcome, options: ReviewCommentOptions): string {
+  const l = COMMENT_LABELS[options.locale];
+  const r = REVIEW_LABELS[options.locale];
+  const out: string[] = [];
+  if (options.mention && outcome !== "validated") out.push(`${options.mention} ${r.briefs[outcome]}`);
+  out.push(`> ${l.untrusted}`);
+  const who = options.reporter ? formatIdentity(options.reporter, LABELS[options.locale]) : l.unverified;
+  out.push(`**${r.outcomes[outcome]}** · ${l.by} ${who}`);
+  const text = options.message?.trim();
+  if (text) out.push(quote(text));
+  if (options.criteria?.length) {
+    const rows = options.criteria.map((criterion) => `- ${criterion.ok ? "✅" : "❌"} ${escape(criterion.text)}`);
+    out.push(`**${r.criteria}**\n\n${rows.join("\n")}`);
+  }
+  if (options.report) {
+    const { report, images } = options.report;
+    out.push(renderMarkdown(report, { locale: options.locale, screenshots: images, embedded: true }));
+  } else {
+    out.push(`<sub>${l.footer}</sub>`);
+  }
+  return out.join("\n\n");
+}
+
+const REVIEW_HEADERS = Object.values(REVIEW_LABELS).flatMap((l) =>
+  Object.entries(l.outcomes).map(([outcome, label]) => ({ outcome: outcome as ReviewOutcome, start: `**${label}** · ` })),
+);
+
+/** Texte du testeur dans un commentaire de recette (renderReview). undefined : ce n'en est pas un. */
+export function reviewText(markdown: string): { outcome: ReviewOutcome; text: string } | undefined {
+  const lines = markdown.split("\n");
+  for (const [i, row] of lines.entries()) {
+    const header = REVIEW_HEADERS.find(({ start }) => row.startsWith(start));
+    if (!header) continue;
+    const quoted: string[] = [];
+    for (const next of lines.slice(i + 2)) {
+      if (!next.startsWith(">")) break;
+      quoted.push(next.replace(/^> ?/, "").replace(/\\([\\`*_{}[\]()#+\-!|<>~&@=$^])/g, "$1"));
+    }
+    return { outcome: header.outcome, text: quoted.join("\n").trim() };
+  }
+  return undefined;
 }
 
 /** Le statut passe devant le nom : un nom déclaré ne peut pas se faire passer pour vérifié. */

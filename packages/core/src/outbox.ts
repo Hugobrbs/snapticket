@@ -63,6 +63,13 @@ export function isRetryable(error: unknown): boolean {
   return error instanceof TypeError || name === "TimeoutError" || name === "NetworkError";
 }
 
+/**
+ * Échec que le testeur peut lever sans refaire son retour : session expirée (401), ou recette réservée aux
+ * testeurs identifiés (403). Au renvoi, l'élément attend une prochaine connexion au lieu d'être perdu.
+ */
+const awaitsIdentity = (error: unknown, item: OutboxItem) =>
+  error instanceof SubmitError && (error.status === 401 || (error.status === 403 && !!item.report.review));
+
 /** Délai avant l'essai suivant : 1 min, 2, 4… plafonné à 1 h. */
 export function retryDelay(attempts: number): number {
   return Math.min(OUTBOX.retryMs * 2 ** Math.max(0, attempts - 1), OUTBOX.maxRetryMs);
@@ -115,7 +122,12 @@ export async function flush(store: OutboxStore, options: FlushOptions): Promise<
       await store.delete(item.id);
       outcome.sent.push({ item, result });
     } catch (error) {
-      if (isRetryable(error)) {
+      if (item.report.review && error instanceof SubmitError && error.status === 404) {
+        // Le ticket n'est plus à recetter (déplacé, supprimé) : le bug part en ticket normal plutôt que perdu.
+        const { review: _review, ...report } = item.report;
+        await store.put({ ...item, report, nextAt: options.now });
+        outcome.remaining++;
+      } else if (isRetryable(error) || awaitsIdentity(error, item)) {
         const attempts = item.attempts + 1;
         await store.put({ ...item, attempts, nextAt: options.now + retryDelay(attempts) });
         outcome.remaining++;

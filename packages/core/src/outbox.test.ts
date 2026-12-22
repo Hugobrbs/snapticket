@@ -114,6 +114,25 @@ describe("file : règles", () => {
     expect(outcome.remaining).toBe(3);
   });
 
+  it("session expirée : le retour attend la prochaine connexion ; ticket sorti de la recette : il part en ticket normal", async () => {
+    const review = { ticketId: "t1" };
+    const store = memoryStore([
+      item("401"),
+      item("403"),
+      item("403-recette", { report: { ...report("403-recette"), review } }),
+      item("404-recette", { report: { ...report("404-recette"), review } }),
+    ]);
+    const send = vi.fn(async (sent: OutboxItem) => {
+      if (sent.id === "404-recette" && !sent.report.review) return { id: "9", key: "APP-9" };
+      throw new SubmitError("non", Number(sent.id.slice(0, 3)));
+    });
+    const first = await flush(store, { endpoint: "/api", project: "demo", now: 1000, send });
+    expect(first.failed.map((f) => f.item.id)).toEqual(["403"]);
+    expect([...store.data.keys()].sort()).toEqual(["401", "403-recette", "404-recette"]);
+    const second = await flush(store, { endpoint: "/api", project: "demo", now: 2000, send });
+    expect(second.sent.map((s) => s.item.id)).toEqual(["404-recette"]);
+  });
+
   it("un élément de plus de 7 jours est retiré sans envoi", async () => {
     const store = memoryStore([item("vieux", { queuedAt: 0 })]);
     const send = vi.fn();

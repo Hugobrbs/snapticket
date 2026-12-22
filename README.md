@@ -12,6 +12,7 @@ Sur une app en recette, le testeur clique sur **Signaler**, puis sur un élémen
 Côté testeur :
 - **« Déjà signalé ? »** : le widget propose les tickets proches, pour commenter au lieu de créer un doublon.
 - **« Mes retours »** : le testeur suit ses tickets, et valide ou rouvre ceux qui sont à revalider.
+- **« Recette »** (Multica) : les tickets d'une colonne à vérifier, avec leurs critères d'acceptation, à côté de l'app. Le testeur valide, pose une question à l'agent et lit sa réponse, ou signale un bug, le tout dans le ticket existant (voir [Cahier de recette](#cahier-de-recette)).
 - **Plusieurs captures par retour** : jusqu'à 5 zones, sur plusieurs pages, chacune avec sa légende.
 - **Dictée** : le testeur décrit le problème à voix haute en utilisant l'app, ajoute des captures s'il le veut, et l'agent Multica rédige le ticket. Avec whisper.cpp à côté du hub, c'est le hub qui transcrit : Chrome, Edge, Firefox et Safari, sous Windows, macOS et Linux, sans rien à installer chez le testeur (voir [Dictée transcrite par le hub](#6-dictée-transcrite-par-le-hub)). Sans lui, la reconnaissance tourne sur l'appareil (Chrome récent) ; ailleurs, un message conseille Chrome.
 - **Hors ligne** : un retour envoyé sans réseau part dès que la connexion revient.
@@ -183,6 +184,7 @@ Voici **toutes les options**. Seul `project` est obligatoire : le reste a une va
   // Captures et contexte joint
   "screenshot": true,
   "maxCaptures": 5,                // de 1 à 20 ; le hub doit en accepter autant (maxScreenshots)
+  "review": true,                  // bouton « Recette » (colonne dans target.review). false : pas de bouton
   "captureDelay": 3,               // décompte de « Dans 3 s », de 1 à 10
   "mask": [".salaire"],            // sélecteurs masqués, en plus des mots de passe, cartes et [data-snap-mask]
   "console": true,                 // erreurs console
@@ -212,6 +214,9 @@ Voici **toutes les options**. Seul `project` est obligatoire : le reste a une va
       "question": { "status": "backlog", "priority": "none", "labels": ["question"], "assignAgent": false }
     },
     "reopenStatus": "todo",        // colonne d'un ticket rouvert (« Toujours KO »)
+
+    // Cahier de recette : la colonne à faire vérifier, puis où va le ticket. false : il ne bouge pas.
+    "review": { "status": "in_review", "validatedStatus": "done", "bugStatus": "todo" },
     "dictationLabel": "dictée"     // label des tickets dictés. false : aucun
   }
 }
@@ -238,6 +243,24 @@ Voici **toutes les options**. Seul `project` est obligatoire : le reste a une va
 // Linear
 "target": { "labelIds": { "bug": ["4f9a1c2e-7b3d-4e5f-8a60-1c2d3e4f5a6b"] }, "toValidateState": "In Review" }
 ```
+
+### Cahier de recette
+
+Avec `target.review` (Multica), un bouton **Recette** s'ajoute à côté de « Signaler ». Il ouvre un volet qui laisse l'app utilisable, avec les tickets de la colonne choisie et leur état : à tester, question en attente, réponse reçue, bug signalé, à retester, validé.
+
+Pour chaque ticket, le testeur voit les **critères d'acceptation**, lus dans la description (section « Critères d'acceptation » ou « Acceptance criteria » : liste, cases à cocher ou Gherkin), et les marque conformes ou non. Ensuite :
+
+| Action | Dans le ticket Multica |
+|---|---|
+| **Valider** | Un commentaire « Validé en recette » avec les critères vérifiés, puis la colonne `validatedStatus` |
+| **Question** | Un commentaire qui appelle l'agent. Sa réponse s'affiche dans le volet, et la discussion peut continuer |
+| **Bug** | Le formulaire habituel (captures, console, étapes), posté en commentaire avec appel de l'agent, puis la colonne `bugStatus`. Aucun nouveau ticket |
+
+L'agent appelé est celui du ticket, sinon `target.agentId`. Quand le ticket revient dans la colonne après un bug, il passe « à retester ».
+
+**Côté hub**, la colonne doit être permise : `"appTarget": { "projectIds": […], "reviewStatuses": ["in_review"] }`.
+
+**Réservé aux auteurs vérifiés** (`jwt` ou `cloudflareAccess` dans le hub), car le volet montre le contenu des tickets. Sur un hub fermé, `allowUnverifiedReview` l'ouvre à tous, mais n'appelle aucun agent ([détail](docs/reference.md#cahier-de-recette)).
 
 ## 3. Activer seulement en préprod
 
@@ -378,6 +401,8 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
         },
 
         "reopenStatus": "todo",        // statut d'un ticket rouvert par le testeur (« Toujours KO »). Défaut : todo
+        // Cahier de recette (bouton « Recette ») : colonne à vérifier, puis où va le ticket. false : il ne bouge pas.
+        "review": { "status": "in_review", "validatedStatus": "done", "bugStatus": "todo" },
         "allowUnverifiedAgent": false, // true : l'agent reçoit aussi les retours d'auteurs non vérifiés. Dangereux si le hub est public
       },
 
@@ -386,6 +411,8 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
       "dictationBrief": "Reformule la dictée en ticket : étapes, résultat attendu, résultat obtenu. Appuie-toi sur les captures.",
       // Libellé ajouté aux tickets dictés. Défaut : "dictée" (fr) ou "dictation" (en). false : aucun.
       "dictationLabel": "dictée",
+      // true : montre les tickets du cahier de recette sans vérifier l'auteur. À réserver à un hub fermé. Défaut : false
+      "allowUnverifiedReview": false,
     },
 
     // Toute app sans entrée à son nom : un seul hub pour toute l'organisation, chaque app réglée par son
@@ -395,7 +422,8 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
       // L'app choisit sa cible (projet, colonnes, labels…), fusionnée sur "target" ci-dessous. true, ou
       // { "projectIds": […] } pour limiter les projets qu'elle peut viser. Défaut : false (retour refusé).
       // true sans requireIdentity : le hub refuse de démarrer s'il est joignable du réseau.
-      "appTarget": { "projectIds": ["2b7c4c1e-8d3f-4a6b-9f10-5e2d7a1c9b40"] },
+      // reviewStatuses : colonnes dont les apps peuvent montrer les tickets (cahier de recette). Défaut : aucune.
+      "appTarget": { "projectIds": ["2b7c4c1e-8d3f-4a6b-9f10-5e2d7a1c9b40"], "reviewStatuses": ["in_review"] },
       "target": { "routing": { "bug": { "labels": ["bug", "recette"] } } }, // défauts de toutes les apps
       // Jamais choisie par l'app : la consigne de confiance reste ici, pour toutes les apps.
       "dictationBrief": "Reformule la dictée en ticket : étapes, résultat attendu, résultat obtenu.",

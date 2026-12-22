@@ -1,0 +1,574 @@
+import { applyStyles, h, icon, ICONS, TYPE_ICONS } from "./dom";
+import type { Messages } from "./i18n";
+import { renderMarkdown } from "./markdown";
+import { fingerprint } from "./review-api";
+import type { ReviewDetail, ReviewInput, ReviewMessage, ReviewOutcome, ReviewState, ReviewTicket } from "./review-api";
+import { styles } from "./review-styles";
+import { uuid } from "./submit";
+import { busy, spinner, ticketLink } from "./tickets";
+import type { CheckedCriterion, Locale } from "./types";
+
+// =============================================================================
+// Panneau « Recette » : les tickets d'une colonne, leurs critères d'acceptation, et le verdict du testeur.
+// Volet latéral non modal : l'app reste utilisable, on vérifie les critères en l'ayant sous les yeux.
+// Chargé à la demande. Tout le texte vient du serveur : posé en textContent, liens http(s) seulement.
+// =============================================================================
+
+/** Ce qui survit à une fermeture du panneau, et à un changement de page de l'app (sessionStorage). */
+export interface ReviewMemory {
+  /** Ticket ouvert. */
+  ticket?: string;
+  /** Empreinte du testeur : ses avis ne sont jamais montrés à un autre. */
+  owner?: string;
+  /**
+   * Avis par ticket : empreinte des critères, puis un caractère par critère (« 1 » conforme, « 0 » non conforme,
+   * « - » pas encore jugé).
+   */
+  checks: Record<string, string>;
+}
+
+export interface ReviewPanelOptions {
+  t: Messages;
+  locale: Locale;
+  root: ShadowRoot;
+  nonce?: string;
+  /** Bord de l'écran, celui du lanceur. */
+  side: "left" | "right";
+  memory: ReviewMemory;
+  /** Mémoire modifiée : à enregistrer. */
+  remember: () => void;
+  load: (signal: AbortSignal) => Promise<{ tickets: ReviewTicket[]; truncated: boolean }>;
+  detail: (ticketId: string, signal: AbortSignal) => Promise<ReviewDetail>;
+  send: (action: "validate" | "question", input: ReviewInput) => Promise<ReviewOutcome>;
+  onLoaded: (tickets: ReviewTicket[]) => void;
+  /** « Signaler un bug » : le formulaire habituel, rattaché au ticket. */
+  onBug: (ticket: ReviewTicket, criteria: CheckedCriterion[]) => void;
+  /** Explication d'un échec de chargement (auteur non vérifié, serveur sans recette…). */
+  explain: (error: unknown, ticket: boolean) => string;
+  onClose: () => void;
+}
+
+type Filter = "all" | "test" | "question" | "bug" | "validated";
+const FILTERS: Record<Filter, ReviewState[]> = {
+  all: ["answered", "retest", "pending", "question", "bug", "validated"],
+  test: ["retest", "pending"],
+  question: ["answered", "question"],
+  bug: ["bug"],
+  validated: ["validated"],
+};
+/** Ce qui attend le testeur d'abord. */
+const ORDER = FILTERS.all;
+
+const STATE_ICONS: Record<ReviewState, string> = {
+  pending: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
+  question: TYPE_ICONS.question!,
+  answered: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z|M9 10l2 2 4-4",
+  bug: TYPE_ICONS.bug!,
+  retest: "M3 12a9 9 0 0 1 15-6.7L21 8|M21 3v5h-5|M21 12a9 9 0 0 1-15 6.7L3 16|M3 21v-5h5",
+  validated: ICONS.check,
+};
+
+/** Rafraîchissement : serré juste après une action (l'agent répond vite), puis espacé. */
+const POLL_FAST_MS = 20_000;
+const POLL_SLOW_MS = 60_000;
+const FAST_WINDOW_MS = 3 * 60_000;
+const STEP = /^(given|when|then|and|but|[ée]tant donn[ée]e?s?|soit|quand|lorsque|alors|et|mais)(?=\s)/i;
+
+export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focus(): void; destroy(): void } {
+  const { t } = o;
+  const r = t.review;
+  applyStyles(o.root, styles, o.nonce);
+
+  let tickets: ReviewTicket[] | null = null;
+  let truncated = false;
+  let filter: Filter = "all";
+  /** Ticket ouvert ; detail arrive ensuite. */
+  let current: ReviewTicket | null = null;
+  let detail: ReviewDetail | null = null;
+  let composing = false;
+  let draftQuestion = "";
+  let sending = false;
+  /** « Valider » a déjà demandé confirmation (un critère n'est pas conforme). */
+  let confirming = false;
+  /** Dernier envoi échoué : le même, réessayé, garde son identifiant. */
+  let failedSend: { content: string; id: string } | null = null;
+  let closed = false;
+  let lastAction = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort = new AbortController();
+
+  const relative = new Intl.RelativeTimeFormat(o.locale === "fr" ? "fr-FR" : "en", { numeric: "auto", style: "short" });
+  const ago = (value: string) => {
+    const seconds = (Date.parse(value) - Date.now()) / 1000;
+    if (!Number.isFinite(seconds)) return "";
+    if (seconds > -60) return r.now;
+    if (seconds > -3600) return relative.format(Math.round(seconds / 60), "minute");
+    if (seconds > -86_400) return relative.format(Math.round(seconds / 3600), "hour");
+    return relative.format(Math.round(seconds / 86_400), "day");
+  };
+
+  const heading = h("h2", { id: "snapticket-review-heading", tabindex: -1 });
+  const subtitle = h("p", { class: "subtitle" });
+  const back = h("button", { class: "icon-btn", type: "button", "aria-label": r.back, title: r.back, onclick: () => openList(true) }, icon(ICONS.back));
+  const badge = h("span", { class: "badge", "aria-hidden": "true" }, icon(ICONS.checklist));
+  const fold = h("button", { class: "icon-btn fold", type: "button", "aria-expanded": "true", "aria-label": r.fold, title: r.fold }, icon(ICONS.minimize));
+  const body = h("div", { class: "review-body" });
+  const foot = h("div", { class: "review-foot", hidden: true });
+  const notice = h("p", { class: "review-notice", role: "status", hidden: true });
+  const element = h(
+    "section",
+    { class: `review-panel side-${o.side}`, role: "dialog", "aria-modal": "false", "aria-labelledby": "snapticket-review-heading" },
+    h(
+      "header",
+      {},
+      back,
+      badge,
+      h("div", { class: "heading" }, heading, subtitle),
+      fold,
+      h("button", { class: "icon-btn", type: "button", "aria-label": t.close, title: t.close, onclick: () => o.onClose() }, icon(ICONS.close)),
+    ),
+    notice,
+    body,
+    foot,
+  );
+
+  fold.addEventListener("click", () => {
+    const folded = element.classList.toggle("folded");
+    fold.setAttribute("aria-expanded", String(!folded));
+    const label = folded ? r.unfold : r.fold;
+    fold.setAttribute("aria-label", label);
+    fold.title = label;
+    fold.replaceChildren(icon(folded ? ICONS.expand : ICONS.minimize));
+  });
+
+  const tell = (message: string, tone: "ok" | "warn" = "ok") => {
+    notice.textContent = message;
+    notice.className = `review-notice ${tone}`;
+    notice.hidden = !message;
+  };
+
+  const pill = (state: ReviewState) => h("span", { class: `state state-${state}` }, icon(STATE_ICONS[state]), r.states[state]);
+
+  // --- Liste ------------------------------------------------------------------
+
+  const count = (name: Filter) => tickets!.filter((ticket) => FILTERS[name].includes(ticket.state)).length;
+
+  const failure = (error: unknown, retry: () => void) =>
+    h("div", { class: "review-empty" }, h("p", {}, o.explain(error, current !== null)), h("button", { class: "btn small", type: "button", onclick: retry }, t.retry));
+
+  const loading = () => h("p", { class: "review-empty", role: "status" }, spinner(), t.loading);
+
+  function renderList(focus?: string) {
+    heading.textContent = r.title;
+    back.hidden = true;
+    badge.hidden = false;
+    foot.hidden = true;
+    if (!tickets) {
+      subtitle.textContent = "";
+      body.replaceChildren(loading());
+      return;
+    }
+    const total = tickets.length;
+    const done = count("validated");
+    subtitle.textContent = total ? r.progress(done, total) : "";
+    if (!total) {
+      body.replaceChildren(h("div", { class: "review-empty" }, icon(ICONS.checklist), h("p", {}, r.empty)));
+      return;
+    }
+    const bar = h("div", { class: "review-bar", role: "progressbar", "aria-label": r.title, "aria-valuemin": 0, "aria-valuemax": total, "aria-valuenow": done }, h("i"));
+    (bar.firstElementChild as HTMLElement).style.width = `${(done / total) * 100}%`;
+    const chips = h(
+      "div",
+      { class: "review-filters", role: "group", "aria-label": r.filter },
+      ...(Object.keys(FILTERS) as Filter[]).map((name) =>
+        h(
+          "button",
+          {
+            class: "chip",
+            type: "button",
+            "aria-pressed": String(filter === name),
+            "data-filter": name,
+            onclick: () => {
+              filter = name;
+              renderList(`[data-filter="${name}"]`);
+            },
+          },
+          r.filters[name],
+          count(name) > 0 && h("span", { class: "chip-count" }, String(count(name))),
+        ),
+      ),
+    );
+    const shown = tickets
+      .filter((ticket) => FILTERS[filter].includes(ticket.state))
+      .sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
+    const scroll = body.scrollTop;
+    body.replaceChildren(
+      bar,
+      chips,
+      shown.length
+        ? h("ul", { class: "review-list" }, ...shown.map((ticket) => h("li", {}, row(ticket))))
+        : h("p", { class: "review-empty" }, r.emptyFilter),
+      ...(truncated ? [h("p", { class: "review-note" }, r.truncated)] : []),
+    );
+    body.scrollTop = scroll;
+    if (focus) body.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
+  }
+
+  const row = (ticket: ReviewTicket) =>
+    h(
+      "button",
+      { class: `review-row row-${ticket.state}`, type: "button", "data-ticket": ticket.id, onclick: () => void openTicket(ticket, true) },
+      h("span", { class: "row-head" }, ticket.key && h("span", { class: "ticket-key" }, ticket.key), pill(ticket.state)),
+      h("span", { class: "row-title" }, ticket.title),
+      h("span", { class: "row-meta" }, [ago(ticket.updatedAt), ticket.by && r.by(ticket.by)].filter(Boolean).join(" · ")),
+    );
+
+  function openList(focus = false) {
+    if (sending) return;
+    const from = current?.id;
+    // Validé : ses avis ont servi. S'il revient à retester, on repart de zéro.
+    if (from && detail?.state === "validated") delete o.memory.checks[from];
+    current = null;
+    detail = null;
+    composing = false;
+    confirming = false;
+    draftQuestion = "";
+    o.memory.ticket = undefined;
+    o.remember();
+    tell("");
+    body.scrollTop = 0;
+    renderList();
+    void refresh();
+    if (!focus) return;
+    const origin = Array.from(body.querySelectorAll<HTMLElement>("[data-ticket]")).find((el) => el.dataset.ticket === from);
+    (origin ?? heading).focus();
+  }
+
+  // --- Ticket -----------------------------------------------------------------
+
+  const printOf = (d: ReviewDetail) => fingerprint(JSON.stringify(d.criteria));
+  const verdicts = (): Array<boolean | undefined> => {
+    const d = detail!;
+    const [print, marks = ""] = (o.memory.checks[d.id] ?? "").split(":");
+    // Critères réécrits entre-temps : les avis d'avant ne veulent plus rien dire.
+    const valid = d.criteria.length > 0 && marks.length === d.criteria.length && print === printOf(d);
+    return d.criteria.map((_, i) => (valid && marks[i] !== "-" ? marks[i] === "1" : undefined));
+  };
+  const checked = (): CheckedCriterion[] =>
+    verdicts().flatMap((ok, i) => (ok === undefined ? [] : [{ text: detail!.criteria[i]!.text, ok }]));
+
+  function judge(index: number, ok: boolean) {
+    const next = verdicts();
+    next[index] = next[index] === ok ? undefined : ok;
+    o.memory.checks[detail!.id] = `${printOf(detail!)}:${next.map((value) => (value === undefined ? "-" : value ? "1" : "0")).join("")}`;
+    confirming = false;
+    o.remember();
+    renderTicket(`[data-check="${index}-${ok ? 1 : 0}"]`);
+  }
+
+  async function openTicket(ticket: ReviewTicket, focus = false) {
+    current = ticket;
+    detail = null;
+    confirming = false;
+    o.memory.ticket = ticket.id;
+    o.remember();
+    tell("");
+    body.scrollTop = 0;
+    renderTicket();
+    if (focus) heading.focus({ preventScroll: true });
+    await refresh();
+  }
+
+  function criteriaSection(d: ReviewDetail): HTMLElement {
+    const values = verdicts();
+    const judged = values.filter((value) => value !== undefined).length;
+    return h(
+      "section",
+      { class: "review-section" },
+      h("h3", {}, r.criteria, (judged > 0 || d.state !== "validated") && h("span", { class: "chip-count" }, `${judged}/${values.length}`)),
+      h(
+        "ol",
+        { class: "criteria" },
+        ...d.criteria.map((criterion, i) => {
+          const value = values[i];
+          const toggle = (ok: boolean) =>
+            h(
+              "button",
+              {
+                class: ok ? "verdict ok" : "verdict ko",
+                type: "button",
+                "aria-pressed": String(value === ok),
+                "aria-label": `${ok ? r.conform : r.notConform} : ${criterion.text}`,
+                title: ok ? r.conform : r.notConform,
+                "data-check": `${i}-${ok ? 1 : 0}`,
+                onclick: () => judge(i, ok),
+              },
+              icon(ok ? ICONS.check : ICONS.close),
+            );
+          return h(
+            "li",
+            { class: value === undefined ? "criterion" : value ? "criterion is-ok" : "criterion is-ko" },
+            h(
+              "div",
+              { class: "criterion-text" },
+              h("p", {}, criterion.text),
+              criterion.steps.length > 0 &&
+                h(
+                  "ul",
+                  {},
+                  ...criterion.steps.map((step) => {
+                    const keyword = STEP.exec(step)?.[0];
+                    return h("li", {}, keyword && h("b", {}, keyword), keyword ? step.slice(keyword.length) : step);
+                  }),
+                ),
+            ),
+            h("div", { class: "verdicts" }, toggle(true), toggle(false)),
+          );
+        }),
+      ),
+    );
+  }
+
+  const bubble = (message: ReviewMessage) => {
+    const who = message.author === "tester" ? r.tester : (message.name ?? (message.author === "agent" ? r.agent : r.team));
+    const label = message.outcome && message.outcome !== "question" ? r.outcomes[message.outcome] : "";
+    const content = message.author === "tester" ? h("p", {}, message.text || label) : h("div", { class: "md" }, renderMarkdown(message.text));
+    return h(
+      "li",
+      { class: `bubble from-${message.author}` },
+      h("p", { class: "bubble-head" }, h("b", {}, who), message.text && label && h("span", {}, label), h("time", { "data-at": message.createdAt }, ago(message.createdAt))),
+      content,
+    );
+  };
+
+  function renderTicket(focus?: string) {
+    const ticket = detail ?? current!;
+    heading.textContent = ticket.title;
+    heading.title = ticket.title;
+    subtitle.replaceChildren(...[ticket.key, ticket.statusLabel].filter(Boolean).join(" · "));
+    back.hidden = false;
+    badge.hidden = true;
+    const scroll = body.scrollTop;
+    const opened = body.querySelector("details")?.open;
+
+    if (!detail) {
+      foot.hidden = true;
+      body.replaceChildren(loading());
+      return;
+    }
+    const d = detail;
+    const description = h("div", { class: "md" }, renderMarkdown(d.description || r.noDescription));
+    body.replaceChildren(
+      h("div", { class: "review-state" }, pill(d.state), d.by && h("span", {}, r.by(d.by)), ticketLink(d as never, t)),
+      d.criteria.length ? criteriaSection(d) : h("p", { class: "review-note" }, r.noCriteria),
+      h("details", { class: "review-section", open: opened ?? d.criteria.length === 0 }, h("summary", {}, t.description), description),
+      ...(d.messages.length || d.state === "question"
+        ? [
+            h(
+              "section",
+              { class: "review-section" },
+              h("h3", {}, r.thread),
+              h("ul", { class: "thread" }, ...d.messages.map(bubble)),
+              d.state === "question" && h("p", { class: "waiting", role: "status" }, h("i", { "aria-hidden": "true" }, h("b"), h("b"), h("b")), r.waiting),
+            ),
+          ]
+        : []),
+    );
+    body.scrollTop = scroll;
+    renderFoot(d);
+    if (focus) element.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
+  }
+
+  function renderFoot(d: ReviewDetail) {
+    // Une saisie ou un envoi en cours n'est jamais redessiné par le rafraîchissement.
+    if (!foot.hidden && foot.dataset.ticket === d.id && (sending || (composing && foot.querySelector("textarea")))) return;
+    foot.hidden = false;
+    foot.dataset.ticket = d.id;
+    if (composing) {
+      const input = h("textarea", { class: "input", name: "question", maxlength: 5000, rows: 3, placeholder: r.questionPlaceholder, "aria-label": r.question });
+      input.value = draftQuestion;
+      const submit = h("button", { class: "btn small primary", type: "submit" }, r.send);
+      const form = h(
+        "form",
+        { class: "composer", novalidate: true },
+        input,
+        h("div", { class: "composer-actions" }, h("button", { class: "btn small ghost", type: "button", onclick: () => compose(false) }, t.cancel), submit),
+      );
+      input.addEventListener("input", () => {
+        draftQuestion = input.value;
+      });
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (!input.value.trim()) input.focus();
+        else void act("question", submit, input.value);
+      });
+      foot.replaceChildren(form);
+      return;
+    }
+    const failed = verdicts().filter((value) => value === false).length;
+    const validate = h("button", { class: failed ? "btn" : "btn validate", type: "button" }, icon(ICONS.check), r.validate);
+    validate.dataset.act = "validate";
+    // Un critère non conforme et « Valider » : sans doute un oubli, on demande une seconde fois.
+    if (failed && confirming) validate.replaceChildren(icon(ICONS.check), r.validateAnyway);
+    validate.addEventListener("click", () => {
+      if (!failed || confirming) return void act("validate", validate);
+      confirming = true;
+      tell(r.confirmFailed(failed), "warn");
+      validate.replaceChildren(icon(ICONS.check), r.validateAnyway);
+    });
+    foot.replaceChildren(
+      h("button", { class: "btn", type: "button", "data-act": "ask", onclick: () => compose(true) }, icon(TYPE_ICONS.question!), r.ask),
+      h(
+        "button",
+        { class: failed ? "btn bug strong" : "btn bug", type: "button", "data-act": "bug", onclick: () => !sending && o.onBug(d, checked()) },
+        icon(TYPE_ICONS.bug!),
+        r.bug,
+      ),
+      ...(d.state === "validated" ? [] : [validate]),
+    );
+  }
+
+  function compose(open: boolean) {
+    composing = open;
+    confirming = false;
+    foot.hidden = true; // force le nouveau rendu
+    renderFoot(detail!);
+    foot.querySelector<HTMLElement>(open ? "textarea" : '[data-act="ask"]')?.focus();
+  }
+
+  async function act(action: "validate" | "question", button: HTMLButtonElement, message?: string) {
+    if (sending || !detail) return;
+    const d = detail;
+    sending = true;
+    const restore = busy(button, t.sending);
+    foot.inert = true;
+    const input = { ticketId: d.id, message, criteria: checked() };
+    const content = JSON.stringify([action, input]);
+    // Une réponse perdue n'est pas un envoi perdu : le même contenu réessayé n'est pas posté deux fois.
+    const requestId = failedSend?.content === content ? failedSend.id : uuid();
+    try {
+      const result = await o.send(action, { ...input, requestId });
+      failedSend = null;
+      if (closed) return;
+      lastAction = Date.now();
+      composing = false;
+      confirming = false;
+      draftQuestion = "";
+      sending = false;
+      foot.hidden = true;
+      const done = action === "validate" ? r.validated(d.key) : result.agentNotified ? r.asked : r.askedQuietly;
+      tell(result.incomplete ? r.incomplete : done, result.incomplete || (action === "question" && !result.agentNotified) ? "warn" : "ok");
+      // L'état change tout de suite à l'écran ; le serveur confirme juste après.
+      detail = { ...d, state: action === "validate" ? "validated" : "question" };
+      if (tickets) tickets = tickets.map((ticket) => (ticket.id === d.id ? { ...ticket, state: detail!.state } : ticket));
+      renderTicket();
+      element.classList.toggle("celebrate", action === "validate");
+      heading.focus({ preventScroll: true });
+      await refresh();
+    } catch {
+      failedSend = { content, id: requestId };
+      if (closed) return;
+      sending = false;
+      restore();
+      tell(r.sendError, "warn");
+    } finally {
+      foot.inert = false;
+    }
+  }
+
+  // --- Chargement ---------------------------------------------------------------
+
+  /** Recharge ce qui est affiché. En arrière-plan, un échec laisse l'affichage en place. */
+  async function refresh() {
+    clearTimeout(timer);
+    abort.abort();
+    abort = new AbortController();
+    const { signal } = abort;
+    const id = current?.id;
+    try {
+      if (id) {
+        const next = await o.detail(id, signal);
+        if (closed || signal.aborted) return;
+        const answered = detail?.state === "question" && next.state === "answered";
+        if (detail && JSON.stringify(detail) === JSON.stringify(next)) {
+          // Rien de neuf : ni le focus ni un texte sélectionné ne sont perdus. Seules les heures avancent.
+          for (const time of Array.from(body.querySelectorAll("time"))) time.textContent = ago(time.dataset.at ?? "");
+        } else {
+          const active = o.root.activeElement as HTMLElement | null;
+          const inside = !!active && (body.contains(active) || foot.contains(active));
+          const { check, act: action } = active?.dataset ?? {};
+          detail = next;
+          renderTicket(check ? `[data-check="${check}"]` : action ? `[data-act="${action}"]` : undefined);
+          // L'élément qui avait le focus n'existe plus : il reste dans le panneau, pas dans l'app.
+          if (inside && !element.contains(o.root.activeElement)) heading.focus({ preventScroll: true });
+        }
+        if (answered) tell(r.answered);
+        if (tickets) {
+          tickets = tickets.map((ticket) => (ticket.id === id ? next : ticket));
+          o.onLoaded(tickets);
+        }
+      } else {
+        const next = await o.load(signal);
+        if (closed || signal.aborted) return;
+        ({ tickets, truncated } = next);
+        o.onLoaded(tickets);
+        // La liste est redessinée : le filtre ou la ligne qui avait le focus le retrouve.
+        const active = o.root.activeElement as HTMLElement | null;
+        const { filter: chip, ticket } = active?.dataset ?? {};
+        renderList(chip ? `[data-filter="${chip}"]` : undefined);
+        if (ticket) Array.from(body.querySelectorAll<HTMLElement>("[data-ticket]")).find((el) => el.dataset.ticket === ticket)?.focus({ preventScroll: true });
+      }
+    } catch (error) {
+      if (closed || signal.aborted) return;
+      if (id ? !detail : !tickets) body.replaceChildren(failure(error, () => (body.replaceChildren(loading()), void refresh())));
+    }
+    schedule();
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    if (closed) return;
+    const delay = Date.now() - lastAction < FAST_WINDOW_MS && detail?.state === "question" ? POLL_FAST_MS : POLL_SLOW_MS;
+    // Onglet caché : rien ne part, le retour sur l'onglet rafraîchit.
+    timer = setTimeout(() => (document.hidden || sending ? schedule() : void refresh()), delay);
+  }
+  const onVisible = () => !document.hidden && !sending && void refresh();
+  document.addEventListener("visibilitychange", onVisible);
+
+  // Le clavier du panneau ne déclenche pas les raccourcis de l'app. Échap : un cran en arrière.
+  for (const type of ["keydown", "keyup", "keypress"] as const) {
+    element.addEventListener(type, (event) => {
+      event.stopPropagation();
+      const e = event as KeyboardEvent;
+      if (type !== "keydown") return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (sending) return;
+        if (composing) compose(false);
+        else if (current) openList(true);
+        else o.onClose();
+      } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && composing) {
+        e.preventDefault();
+        foot.querySelector("form")?.requestSubmit();
+      }
+    });
+  }
+
+  const reopened = o.memory.ticket;
+  if (reopened) {
+    current = { id: reopened, title: r.title, state: "pending", statusLabel: "", updatedAt: "" };
+    renderTicket();
+  } else renderList();
+  void refresh();
+
+  return {
+    element,
+    focus: () => heading.focus({ preventScroll: true }),
+    destroy() {
+      closed = true;
+      clearTimeout(timer);
+      abort.abort();
+      document.removeEventListener("visibilitychange", onVisible);
+    },
+  };
+}

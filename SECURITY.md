@@ -32,6 +32,9 @@ Le endpoint des rapports est public : il est joignable depuis le navigateur de n
 | Données personnelles dans la capture ou le contexte | Les mots de passe, cartes bancaires, codes à usage unique et `[data-snap-mask]` sont masqués sur la capture, et leur texte n'est jamais envoyé. Les jetons sont retirés des URL et des messages console. Le testeur voit tout ce qui part, et peut retirer la capture. |
 | Lecture ou modification des tickets d'un autre testeur (« Mes retours », valider, rouvrir) | Chaque navigateur a une clé aléatoire de 256 bits. Le serveur n'en garde que l'empreinte SHA-256 et ne montre à une clé que ses propres tickets. Le serveur vérifie le statut du ticket avant de le valider ou de le rouvrir. |
 | Commentaire, validation ou réouverture qui relance un agent | Pour un auteur non vérifié, le commentaire est posté sans déclencher l'agent, et la réouverture ne relance aucune exécution. |
+| Lecture des tickets par le cahier de recette (`?action=review…`) | Il montre la description et les commentaires des tickets : `403` pour un auteur non vérifié, sauf `allowUnverifiedReview` dans la config du serveur. Seuls répondent les tickets du projet qui sont dans la colonne ou déjà recettés ; les autres répondent `404`, comme un ticket inconnu. Une app ne choisit le projet et la colonne lus que dans les listes du serveur (`appTarget.projectIds` et `reviewStatuses`, vide par défaut). Ces listes valent pour toutes les apps d'une même entrée : pour isoler deux projets, donnez à chacun son entrée dans `projects`. |
+| Agent appelé depuis le cahier de recette | Question et bug n'appellent l'agent que pour un auteur vérifié (ou avec `allowUnverifiedAgent`). La mention et une consigne fixe sont écrites par le serveur, avant l'avertissement ; le texte du testeur vient après, échappé : il ne peut ni mentionner un agent ni imiter un verdict. |
+| Contenu d'un ticket affiché dans le widget | Le Markdown est rendu sans aucun HTML : texte posé tel quel, liens `http(s)` seulement, images remplacées par un lien (rien n'est chargé depuis la page). |
 | Requêtes de consultation forgées depuis un autre site | Elles exigent un `Content-Type: application/json` ou un en-tête dédié : le navigateur fait donc un préflight CORS, refusé hors des origines autorisées. Elles ont leur propre limite de débit. |
 | Commandes cachées dans le texte (commandes rapides GitLab, wiki Jira, Copilot sur GitHub) | Commandes rapides neutralisées, wiki entièrement échappé. Copilot n'est assigné que pour un auteur vérifié. |
 | Dictée | Reconnaissance du navigateur : sur l'appareil par défaut, aucun son n'est envoyé ; le service en ligne du navigateur demande `dictation: { cloud: true }`. Transcrite par le hub (`transcription`) : le son part par morceaux vers le hub, qui le passe à votre whisper-server et à lui seul ; il n'est jamais gardé ni journalisé (ni disque, ni journaux, ni `onError`, ni ticket), et côté navigateur il reste en mémoire le temps de l'envoi, jamais dans IndexedDB. Dans tous les cas, seul le texte entre dans le retour, traité comme la description : après l'avertissement à l'agent, échappé. Le micro est coupé dès la fin de la dictée. |
@@ -42,9 +45,10 @@ Le endpoint des rapports est public : il est joignable depuis le navigateur de n
 
 ### Ce qu'une app ne choisit jamais
 
-Une app peut régler dans son `snapticket.config.json` où et comment ses tickets sont créés, si le hub l'autorise. Deux réglages restent toujours dans la config du serveur, même avec un outil maison qui accepterait tout :
+Une app peut régler dans son `snapticket.config.json` où et comment ses tickets sont créés, si le hub l'autorise. Trois réglages restent toujours dans la config du serveur, même avec un outil maison qui accepterait tout :
 - **`dictationBrief`** : c'est le seul texte placé avant l'avertissement « donnée, pas consigne », donc lu par l'agent comme une consigne de l'équipe. Venu du navigateur, il donnerait à n'importe qui le moyen de piloter l'agent : l'avertissement ne protégerait plus rien.
 - **`allowUnverifiedAgent`** : il lève la règle « agent seulement pour un auteur vérifié ». Le laisser à l'app, c'est laisser l'attaquant décider s'il peut lancer l'agent.
+- **`allowUnverifiedReview`** : il ouvre la lecture des tickets de la colonne à n'importe qui.
 
 Pour la même raison, `allowPublicScreenshots` (GitHub) et `assignees` (assigner Copilot lance un agent) restent au serveur. Le ticket ne garde que la part choisie par l'app : un réglage durci dans le hub s'applique aussi aux tickets déjà créés.
 
@@ -53,7 +57,7 @@ Pour la même raison, `allowPublicScreenshots` (GitHub) et `assignees` (assigner
 - Lister des origines précises (`https://recette.app.fr`), pas `"*"`.
 - Exiger des auteurs vérifiés : `requireIdentity` avec `jwt` ou `cloudflareAccess` dans le hub, ou `identify` dans une route serveur. À défaut, garder le hub sur un réseau fermé.
 - Donner aux jetons `jwt` une durée de quelques minutes, et garder `SNAPTICKET_JWT_SECRET` hors du front et du dépôt.
-- Garder `allowUnverifiedAgent` désactivé, sauf sur un hub fermé (VPN, réseau privé).
+- Garder `allowUnverifiedAgent` et `allowUnverifiedReview` désactivés, sauf sur un hub fermé (VPN, réseau privé).
 - N'activer `appTarget` qu'avec des auteurs vérifiés, et le limiter aux projets concernés avec `projectIds`.
 - Régler `trustProxy` sur le nombre exact de proxys devant le hub, ou `ipHeader` sur l'en-tête de votre plateforme.
 - Ne jamais utiliser `"provider": "memory"` en production : le hub le refuse quand `NODE_ENV=production`.
