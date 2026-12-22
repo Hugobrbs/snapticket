@@ -62,6 +62,7 @@ export const FILE_OPTIONS: Record<keyof FileOptions, Check> = {
   steps: bool,
   captureDelay: num,
   maxCaptures: num,
+  review: bool,
   dictation: (value) => value === false || isObject(value),
   mask: (value) => Array.isArray(value) && each(str)(value),
   target: isObject,

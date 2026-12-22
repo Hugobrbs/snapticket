@@ -64,6 +64,10 @@
       "maximum": 20,
       "description": "Captures par retour. Défaut : 5. Le hub doit en accepter autant (maxScreenshots)."
     },
+    "review": {
+      "type": "boolean",
+      "description": "Bouton « Recette » : les tickets de la colonne target.review à vérifier. Défaut : affiché dès que target.review existe."
+    },
     "dictation": {
       "description": "Dictée vocale. false pour retirer « Dicter ».",
       "anyOf": [
@@ -133,6 +137,22 @@
           "additionalProperties": { "$ref": "#/definitions/route" }
         },
         "reopenStatus": { "$ref": "#/definitions/status", "description": "Multica : statut d'un ticket rouvert par le testeur. Défaut : todo." },
+        "review": {
+          "type": "object",
+          "description": "Multica : cahier de recette. La colonne que les testeurs vérifient depuis le widget, et où va un ticket après leur verdict. Demande projectId, et des auteurs vérifiés par le hub.",
+          "additionalProperties": false,
+          "properties": {
+            "status": { "$ref": "#/definitions/status", "description": "Colonne des tickets à recetter. Défaut : in_review." },
+            "validatedStatus": {
+              "description": "Colonne d'un ticket validé, ou false pour ne pas le déplacer. Défaut : done.",
+              "anyOf": [{ "const": false }, { "$ref": "#/definitions/status" }]
+            },
+            "bugStatus": {
+              "description": "Colonne d'un ticket où un bug est constaté, ou false pour ne pas le déplacer. Défaut : reopenStatus, sinon todo.",
+              "anyOf": [{ "const": false }, { "$ref": "#/definitions/status" }]
+            }
+          }
+        },
         "labels": { "$ref": "#/definitions/labelsByType", "description": "GitHub, GitLab, Jira : labels par type de retour." },
         "toValidateLabel": { "$ref": "#/definitions/label", "description": "GitHub, GitLab : label qui veut dire « corrigé, à revalider ». Défaut : to-validate." },
         "issueTypes": {

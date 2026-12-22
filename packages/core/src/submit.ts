@@ -66,7 +66,13 @@ export async function sendReport(options: SendOptions): Promise<SubmitResult> {
   if (!res.ok || !payload?.id) {
     throw new SubmitError(payload?.error ?? `HTTP ${res.status}`, res.status);
   }
-  return { id: payload.id, key: payload.key, url: payload.url };
+  return {
+    id: payload.id,
+    key: payload.key,
+    url: payload.url,
+    // Bug de recette : commentaire sur un ticket existant.
+    ...(options.report.review && { agentNotified: payload.agentNotified === true }),
+  };
 }
 
 /** UUID v4, y compris hors contexte sécurisé (recette en http) où crypto.randomUUID n'existe pas. */

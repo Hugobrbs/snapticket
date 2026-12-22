@@ -34,6 +34,7 @@ export {
   DEFAULT_MULTICA_ROUTING,
   MulticaError,
   type MulticaOptions,
+  type MulticaReview,
   type MulticaTarget,
   type MulticaRoute,
   type MulticaPriority,
@@ -45,6 +46,18 @@ export type { Identity, Locale, ProjectConfig, Provider, Screenshot, TicketInput
 export { renderComment, type CommentKind, type CommentOptions } from "./markdown";
 export { memoryStore, type MemoryStoreOptions, type TicketRecord, type TicketStore } from "./store";
 export type { MyTicket, SimilarTicket } from "./actions";
+// Cahier de recette : les tickets d'une colonne, vérifiés par un humain.
+export { acceptanceCriteria, type Criterion } from "./acceptance";
+export { renderReview, reviewText, type ReviewCommentOptions, type ReviewOutcome } from "./markdown";
+export type {
+  ReviewDetail,
+  ReviewMessage,
+  ReviewProvider,
+  ReviewRecordInput,
+  ReviewResult,
+  ReviewState,
+  ReviewTicket,
+} from "./types";
 export type { Step } from "./schema";
 export type { StoredComment } from "./providers/memory";
 export type { CommentInput, StatusChangeInput, TicketRef, TicketStatus, TicketStatusInfo } from "./types";

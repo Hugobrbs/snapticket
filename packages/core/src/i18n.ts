@@ -89,6 +89,7 @@ export interface Messages {
   annotateError: string;
   // File hors ligne
   queued: string;
+  queuedFailed: string;
   // Doublons
   similarTitle: string;
   similarHint: string;
@@ -115,6 +116,55 @@ export interface Messages {
   reopened: string;
   actionError: string;
   toValidate: (count: number) => string;
+  // Cahier de recette
+  review: {
+    title: string;
+    hint: string;
+    toTest: (count: number) => string;
+    back: string;
+    fold: string;
+    unfold: string;
+    filter: string;
+    filters: Record<"all" | "test" | "question" | "bug" | "validated", string>;
+    states: Record<"pending" | "question" | "answered" | "bug" | "retest" | "validated", string>;
+    outcomes: Record<"validated" | "bug", string>;
+    progress: (done: number, total: number) => string;
+    empty: string;
+    emptyFilter: string;
+    truncated: string;
+    now: string;
+    by: (name: string) => string;
+    criteria: string;
+    conform: string;
+    notConform: string;
+    noCriteria: string;
+    noDescription: string;
+    thread: string;
+    tester: string;
+    agent: string;
+    team: string;
+    waiting: string;
+    answered: string;
+    validate: string;
+    validateAnyway: string;
+    confirmFailed: (count: number) => string;
+    ask: string;
+    question: string;
+    questionPlaceholder: string;
+    send: string;
+    bug: string;
+    validated: (key?: string) => string;
+    asked: string;
+    askedQuietly: string;
+    incomplete: string;
+    sendError: string;
+    loadError: string;
+    needsIdentity: string;
+    unavailable: string;
+    gone: string;
+    bugTitle: (key?: string) => string;
+    bugSent: (key: string | undefined, agentNotified: boolean) => string;
+  };
 }
 
 /** « 3 étapes, 1 requête en échec » : seulement ce qui existe. */
@@ -212,6 +262,7 @@ const fr: Messages = {
   textPlaceholder: "Votre texte",
   annotateError: "L'éditeur d'annotations n'a pas pu s'ouvrir.",
   queued: "Envoyé dès que possible",
+  queuedFailed: "Un retour en attente a été refusé par le serveur : il n'est pas parti.",
   similarTitle: "Déjà signalé ?",
   similarHint: "Ces tickets ressemblent au vôtre.",
   similarFound: (count) => (count > 1 ? `${count} tickets similaires déjà signalés` : "Un ticket similaire déjà signalé"),
@@ -243,6 +294,62 @@ const fr: Messages = {
   reopened: "Ticket renvoyé en correction.",
   actionError: "L'action a échoué, réessayez.",
   toValidate: (count) => (count > 1 ? `${count} retours à valider` : "1 retour à valider"),
+  review: {
+    title: "Recette",
+    hint: "Les tickets à vérifier : critères d'acceptation, validation, questions et bugs",
+    toTest: (count) => (count > 1 ? `${count} tickets vous attendent` : "1 ticket vous attend"),
+    back: "Retour à la liste",
+    fold: "Replier le panneau",
+    unfold: "Déplier le panneau",
+    filter: "Filtrer les tickets",
+    filters: { all: "Tous", test: "À tester", question: "Questions", bug: "Bugs", validated: "Validés" },
+    states: {
+      pending: "À tester",
+      question: "Question en attente",
+      answered: "Réponse reçue",
+      bug: "Bug signalé",
+      retest: "À retester",
+      validated: "Validé",
+    },
+    outcomes: { validated: "a validé", bug: "a signalé un bug" },
+    progress: (done, total) => `${done} validé${done > 1 ? "s" : ""} sur ${total}`,
+    empty: "Rien à recetter pour l'instant. Les tickets apparaîtront ici dès qu'ils arrivent dans la colonne.",
+    emptyFilter: "Aucun ticket dans cette catégorie.",
+    truncated: "La colonne contient d'autres tickets, plus anciens.",
+    now: "à l'instant",
+    by: (name) => `par ${name}`,
+    criteria: "Critères d'acceptation",
+    conform: "Conforme",
+    notConform: "Non conforme",
+    noCriteria: "Ce ticket n'a pas de critères d'acceptation : fiez-vous à sa description.",
+    noDescription: "Pas de description.",
+    thread: "Échanges",
+    tester: "Testeur",
+    agent: "Agent",
+    team: "Équipe",
+    waiting: "En attente de la réponse, elle s'affichera ici.",
+    answered: "Une réponse est arrivée.",
+    validate: "Valider",
+    validateAnyway: "Valider quand même",
+    confirmFailed: (count) =>
+      `${count > 1 ? `${count} critères sont marqués non conformes` : "Un critère est marqué non conforme"}. Signalez plutôt un bug, ou validez quand même.`,
+    ask: "Question",
+    question: "Votre question",
+    questionPlaceholder: "Ex. : est-ce normal que le total n'inclue pas la TVA ?",
+    send: "Envoyer",
+    bug: "Bug",
+    validated: (key) => `${key ?? "Ticket"} validé, le commentaire est posté.`,
+    asked: "Question envoyée à l'agent.",
+    askedQuietly: "Question postée dans le ticket, mais aucun agent n'a été appelé.",
+    incomplete: "Commentaire posté, mais le ticket n'a pas changé de colonne : prévenez l'équipe.",
+    sendError: "L'envoi a échoué. Réessayez.",
+    loadError: "Impossible de charger les tickets.",
+    needsIdentity: "La recette est réservée aux testeurs identifiés : connectez-vous à l'application, ou demandez l'accès à l'équipe.",
+    unavailable: "La recette n'est pas activée sur ce serveur.",
+    gone: "Ce ticket n'est plus à recetter.",
+    bugTitle: (key) => (key ? `Bug sur ${key}` : "Bug sur ce ticket"),
+    bugSent: (key, agentNotified) => `Bug ajouté à ${key ?? "ce ticket"}${agentNotified ? ", l'agent est prévenu" : ""}`,
+  },
 };
 
 const en: Messages = {
@@ -333,6 +440,7 @@ const en: Messages = {
   textPlaceholder: "Your text",
   annotateError: "The annotation editor could not be opened.",
   queued: "Will be sent as soon as possible",
+  queuedFailed: "A pending report was refused by the server: it was not sent.",
   similarTitle: "Already reported?",
   similarHint: "These tickets look like yours.",
   similarFound: (count) => (count > 1 ? `${count} similar tickets already reported` : "One similar ticket already reported"),
@@ -364,6 +472,62 @@ const en: Messages = {
   reopened: "Ticket sent back for a fix.",
   actionError: "The action failed, please retry.",
   toValidate: (count) => (count > 1 ? `${count} items to validate` : "1 item to validate"),
+  review: {
+    title: "Review",
+    hint: "Tickets to check: acceptance criteria, sign-off, questions and bugs",
+    toTest: (count) => (count > 1 ? `${count} tickets are waiting for you` : "1 ticket is waiting for you"),
+    back: "Back to the list",
+    fold: "Collapse the panel",
+    unfold: "Expand the panel",
+    filter: "Filter tickets",
+    filters: { all: "All", test: "To test", question: "Questions", bug: "Bugs", validated: "Validated" },
+    states: {
+      pending: "To test",
+      question: "Question pending",
+      answered: "Answer received",
+      bug: "Bug reported",
+      retest: "To retest",
+      validated: "Validated",
+    },
+    outcomes: { validated: "validated", bug: "reported a bug" },
+    progress: (done, total) => `${done} of ${total} validated`,
+    empty: "Nothing to review yet. Tickets show up here as soon as they reach the column.",
+    emptyFilter: "No ticket in this category.",
+    truncated: "The column holds more, older tickets.",
+    now: "just now",
+    by: (name) => `by ${name}`,
+    criteria: "Acceptance criteria",
+    conform: "Pass",
+    notConform: "Fail",
+    noCriteria: "This ticket has no acceptance criteria: rely on its description.",
+    noDescription: "No description.",
+    thread: "Discussion",
+    tester: "Tester",
+    agent: "Agent",
+    team: "Team",
+    waiting: "Waiting for the answer, it will show up here.",
+    answered: "An answer has arrived.",
+    validate: "Validate",
+    validateAnyway: "Validate anyway",
+    confirmFailed: (count) =>
+      `${count > 1 ? `${count} criteria are marked as failed` : "One criterion is marked as failed"}. Report a bug instead, or validate anyway.`,
+    ask: "Question",
+    question: "Your question",
+    questionPlaceholder: "E.g. is it expected that the total excludes VAT?",
+    send: "Send",
+    bug: "Bug",
+    validated: (key) => `${key ?? "Ticket"} validated, the comment is posted.`,
+    asked: "Question sent to the agent.",
+    askedQuietly: "Question posted on the ticket, but no agent was called.",
+    incomplete: "Comment posted, but the ticket didn't change column: tell the team.",
+    sendError: "Sending failed. Please try again.",
+    loadError: "Couldn't load the tickets.",
+    needsIdentity: "Review is for identified testers only: sign in to the app, or ask the team for access.",
+    unavailable: "Review isn't enabled on this server.",
+    gone: "This ticket is no longer up for review.",
+    bugTitle: (key) => (key ? `Bug on ${key}` : "Bug on this ticket"),
+    bugSent: (key, agentNotified) => `Bug added to ${key ?? "this ticket"}${agentNotified ? ", the agent has been notified" : ""}`,
+  },
 };
 
 const catalogs: Record<Locale, Messages> = { fr, en };

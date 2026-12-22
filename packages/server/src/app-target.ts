@@ -31,7 +31,7 @@ export const MAX_APP_LABELS = 10;
  * Champs que l'app ne choisit jamais, quel que soit le fournisseur (même un fournisseur tiers trop
  * permissif) : la consigne de confiance de l'agent et la levée de la règle « auteur vérifié ».
  */
-const RESERVED = ["dictationBrief", "allowUnverifiedAgent"] as const;
+const RESERVED = ["dictationBrief", "allowUnverifiedAgent", "allowUnverifiedReview"] as const;
 
 /** Clé d'un réglage par type : un identifiant de type de retour du widget, en minuscules. */
 const TYPE_KEY = /^[a-z0-9_-]{1,50}$/;
@@ -98,6 +98,14 @@ function merge(base: unknown, over: unknown): unknown {
   return Object.fromEntries([...keys].map((key) => [key, Object.hasOwn(over, key) ? merge(base[key], over[key]) : base[key]]));
 }
 
+/** Limites de ce qu'une app peut choisir (ProjectConfig.appTarget). */
+export interface AppTargetLimits {
+  /** Projets qu'elle peut viser. Absent : tous ceux que le jeton voit. */
+  projectIds?: string[];
+  /** Colonnes dont elle peut montrer les tickets (cahier de recette). Absent : seulement celle du projet. */
+  reviewStatuses?: string[];
+}
+
 /** Choix de l'app, validé : part de la cible (pour le fournisseur) et libellé des tickets dictés. */
 export interface AppChoice<TTarget> {
   target: Partial<TTarget>;
@@ -115,7 +123,7 @@ export type AppTargetResult<TTarget> =
  */
 export function readAppTarget<TTarget>(
   raw: Record<string, unknown>,
-  allowed: boolean | { projectIds?: string[] } | undefined,
+  allowed: boolean | AppTargetLimits | undefined,
   parse: ((raw: unknown) => Partial<TTarget>) | undefined,
 ): AppTargetResult<TTarget> {
   if (!allowed || !parse) return { ok: false, error: "Target not allowed" };
@@ -163,10 +171,11 @@ export function checkAppTargetOption(name: string, allowed: unknown, providerNam
   const valid =
     allowed === true ||
     (isPlainObject(allowed) &&
-      Object.keys(allowed).every((key) => key === "projectIds") &&
-      (allowed.projectIds === undefined ||
-        (Array.isArray(allowed.projectIds) && allowed.projectIds.every((id) => typeof id === "string" && id.length > 0))));
-  if (!valid) throw new Error(`[snapticket] projects.${name}.appTarget : true, false ou { projectIds: ["…"] }`);
+      Object.keys(allowed).every((key) => key === "projectIds" || key === "reviewStatuses") &&
+      Object.values(allowed).every(
+        (list) => list === undefined || (Array.isArray(list) && list.every((id) => typeof id === "string" && id.length > 0)),
+      ));
+  if (!valid) throw new Error(`[snapticket] projects.${name}.appTarget : true, false ou { projectIds: ["…"], reviewStatuses: ["…"] }`);
   if (!canParse) {
     throw new Error(`[snapticket] projects.${name}.appTarget : le fournisseur ${providerName} ne laisse pas les apps choisir la cible (parseAppTarget)`);
   }

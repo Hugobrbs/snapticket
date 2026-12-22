@@ -171,6 +171,19 @@ button { cursor: pointer; }
 .dictate:hover::before, .dictate:focus-visible::before { opacity: 1; animation-play-state: running; }
 .dictate:active { transform: translateY(0) scale(0.97); }
 .dictate svg { width: 18px; height: 18px; color: var(--st-accent-text); }
+.review-count {
+  min-width: 20px;
+  height: 20px;
+  margin-right: -4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--st-accent);
+  color: var(--st-on-accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+}
 @media (max-width: 480px) { .dictate span { display: none; } .dictate { padding: 0 11px; } }
 /* Ticket à valider : point rouge cerclé de blanc, visible quelle que soit la couleur du lanceur. */
 .launcher-dot {

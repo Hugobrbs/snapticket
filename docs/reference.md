@@ -29,6 +29,7 @@
 | `hotkey` | `"alt+shift+s"` | `mod` = Cmd sur macOS, Ctrl ailleurs. `false` pour désactiver. |
 | `screenshot`, `console`, `network`, `steps` | `true` | Capture, erreurs console, requêtes en échec et étapes de reproduction. |
 | `maxCaptures` | `5` | Captures par retour, de 1 à 20. Le serveur doit en accepter autant (`maxScreenshots`). |
+| `review` | affiché avec `target.review` | `false` pour retirer le bouton « Recette ». Voir [Cahier de recette](#cahier-de-recette). |
 | `captureDelay` | `3` | Décompte de la capture différée (« Dans 3 s »), en secondes, de 1 à 10. |
 | `dictation` | activée | `{ engine?, cloud?, lang?, maxDurationMs? }`, ou `false` pour retirer « Dicter ». `engine` : `"auto"` (défaut : le hub s'il transcrit, sinon le navigateur), `"hub"` ou `"browser"`. Voir [Dictée](#dictée). |
 | `mask` | | Sélecteurs masqués sur la capture, en plus des champs sensibles (voir [Données sensibles](#données-sensibles)). |
@@ -42,7 +43,7 @@
 
 Le contrôleur renvoyé par `createSnapticket(options)` expose :
 - `update(options)` : recrée le widget seulement si une option structurelle change ;
-- `open("select" | "page" | "delayed" | "dictate" | "mine")` et `close()`. `"delayed"` capture la page après le décompte, `"dictate"` lance la dictée, `"mine"` ouvre « Mes retours ». Un retour réduit est toujours repris en premier ;
+- `open("select" | "page" | "delayed" | "dictate" | "mine" | "review")` et `close()`. `"delayed"` capture la page après le décompte, `"dictate"` lance la dictée, `"mine"` ouvre « Mes retours », `"review"` le cahier de recette. Un retour réduit est toujours repris en premier ;
 - `setUser(user)` ;
 - `destroy()`.
 
@@ -60,7 +61,7 @@ Pour passer l'utilisateur ou des callbacks, chargez le script sans `data-endpoin
 
 `snapticket.config.json` garde dans le code de l'app tout ce qui ne change pas d'un environnement à l'autre : même forme que les options de `init()`, sans les fonctions. Exemple complet : [README](../README.md#config-dans-le-projet).
 
-- **Clés lues** : `project`, `env`, `release`, `locale`, `position`, `offset`, `accentColor`, `theme`, `cssVars`, `zIndex`, `launcher`, `hotkey`, `askReporter`, `types`, `screenshot`, `console`, `network`, `steps`, `captureDelay`, `maxCaptures`, `dictation`, `mask`, `target`. `$schema` est ignoré.
+- **Clés lues** : `project`, `env`, `release`, `locale`, `position`, `offset`, `accentColor`, `theme`, `cssVars`, `zIndex`, `launcher`, `hotkey`, `askReporter`, `types`, `screenshot`, `console`, `network`, `steps`, `captureDelay`, `maxCaptures`, `review`, `dictation`, `mask`, `target`. `$schema` est ignoré.
 - **Restent dans le code** : `endpoint`, `credentials`, `headers`, `user` et `nonce`, avec l'activation (variable d'environnement, balise ajoutée en préprod). Présentes dans le fichier, elles sont ignorées avec un avertissement, comme une clé inconnue.
 - **`data-config="/snapticket.config.json"`** : le widget télécharge le fichier sur l'origine de la page seulement, redirections comprises. Une autre origine est refusée sans être contactée. Les `data-*` de la balise l'emportent ; `dictation` et `offset` sont fusionnés champ par champ.
 - **Erreur** (réseau, HTTP, JSON invalide, valeur du mauvais type, `project` manquant) : un message dans la console, aucun widget, aucune exception dans la page.
@@ -71,7 +72,7 @@ Pour passer l'utilisateur ou des callbacks, chargez le script sans `data-endpoin
 
 | Outil | L'app peut choisir | Reste au hub |
 |---|---|---|
-| Multica | `projectId`, `agentId`, `routing` (20 types, et par type : `status`, `priority`, `labels` (10), `assignAgent`, `runAgent`), `reopenStatus` | `allowUnverifiedAgent` |
+| Multica | `projectId`, `agentId`, `routing` (20 types, et par type : `status`, `priority`, `labels` (10), `assignAgent`, `runAgent`), `reopenStatus`, `review` (`status`, `validatedStatus`, `bugStatus`) | `allowUnverifiedAgent`, `allowUnverifiedReview` |
 | GitHub | `labels` par type, `toValidateLabel` | `owner`, `repo`, `assignees`, `allowPublicScreenshots` |
 | GitLab | `labels` par type, `toValidateLabel` | `projectId` |
 | Jira | `issueTypes`, `labels` par type, `priorities`, `toValidateStatus` | `projectKey`, `transitions` |
@@ -165,10 +166,12 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `projects.<clé>.appTarget` | `false` | L'app peut préciser la cible dans son `snapticket.config.json` : `true`, ou `{ "projectIds": [...] }` pour limiter les projets visables. Sinon, un retour qui porte une cible est refusé (`400 Target not allowed`). |
 | `projects.<clé>.dictationBrief` | | Consigne de l'équipe pour l'agent, placée en tête des tickets dictés, avant l'avertissement (4000 caractères au plus). Texte de confiance : il vient de la config, jamais d'un testeur ni d'une app. Sur `"*"`, elle sert à toutes les apps sans entrée propre. |
 | `projects.<clé>.dictationLabel` | `"dictée"` / `"dictation"` | Libellé des tickets dictés, ou `false`. Multica ne l'applique que s'il existe déjà dans l'espace ; Linear ne l'applique pas (identifiants de libellé seulement). L'app peut le remplacer (`target.dictationLabel`) si `appTarget` l'autorise. |
+| `projects.<clé>.appTarget.reviewStatuses` | | Colonnes dont l'app peut montrer les tickets dans le [cahier de recette](#cahier-de-recette). Sans elle, seule la colonne de `target.review` écrite dans le hub est lisible. |
+| `projects.<clé>.allowUnverifiedReview` | `false` | Ouvre le [cahier de recette](#cahier-de-recette) aux auteurs non vérifiés : le contenu des tickets de la colonne devient lisible par quiconque joint le hub. Sans `allowUnverifiedAgent`, leurs questions et bugs sont postés sans appeler l'agent. |
 | `maxScreenshots` | `5` | Captures par retour, de 1 à 20. |
 | `maxConcurrent` | `16` | Retours traités en même temps ; au-delà, `503` et le widget réessaie. Environ 20 Mo de mémoire par retour en cours au pire : `8` pour un conteneur limité à 256 Mo. |
 | `dataDir` | | Dossier où le hub écrit la mémoire des tickets (`tickets.jsonl`). Sans lui, doublons et « Mes retours » repartent de zéro à chaque redémarrage. L'image Docker utilise `/data`. Ignoré en mode memory. |
-| `lookupRateLimit` | 120 / 10 min | Recherche de doublons et « Mes retours », par IP et par projet. |
+| `lookupRateLimit` | 120 / 10 min | Recherche de doublons, « Mes retours » et lecture du cahier de recette, par IP et par projet. |
 | `locale` | `"en"` | Langue des tickets. |
 | `cloudflareAccess` | | `{ teamDomain, audience }` : auteur vérifié par le JWT Cloudflare Access. |
 | `jwt` | | `{ audience, issuer?, jwksUrl? }` : auteur vérifié par un jeton signé, envoyé dans `Authorization: Bearer …` (option `headers` du widget). Avec `jwksUrl` (et `issuer`, alors obligatoire) : jeton d'un SSO, signature asymétrique. Sans : jeton HS256 signé par le back de l'app avec `SNAPTICKET_JWT_SECRET`. Le jeton doit porter `exp`, l'audience, et `email` ou `name`. Voir [Vérifier les auteurs](../README.md#vérifier-les-auteurs). |
@@ -228,7 +231,7 @@ Options du handler :
 - `maxScreenshotBytes` : 5 Mo par image ;
 - `maxScreenshots` : 5 captures par retour (1 à 20) ;
 - `maxConcurrent` : 16. Au pire, environ 2 × `maxBodyBytes` de mémoire par retour en cours : baissez-le sur une petite machine plutôt que les tailles ;
-- `projects.<clé>.dictationBrief`, `dictationLabel` et `appTarget`, et l'entrée `projects["*"]` : comme dans le hub ;
+- `projects.<clé>.dictationBrief`, `dictationLabel`, `appTarget` et `allowUnverifiedReview`, et l'entrée `projects["*"]` : comme dans le hub ;
 - `rateLimit`, `lookupRateLimit`, `clientIp`, `requireIdentity` ;
 - `store` : mémoire des tickets. Par défaut `memoryStore()`, ou `fileStore(chemin)` importé depuis `@snapticket/server/file-store` (Node). `false` désactive doublons et « Mes retours » ;
 - `dedupe` : anti-doublon d'un renvoi du même rapport (file hors ligne, délai dépassé, 504 d'un proxy alors que le ticket a été créé). Valeurs :
@@ -247,6 +250,13 @@ Le projet, l'origine et le débit sont contrôlés avant la lecture du corps de 
 - Le WAV doit être RIFF/WAVE, PCM 16 bits, mono, 16 000 Hz, avec un bloc `data`, et durer au plus `maxChunkMs`. Erreurs : `415 Audio must be WAV`, `415 Audio must be PCM 16-bit mono 16 kHz`, `400 Malformed WAV: …`, `400 Invalid language`, `413 Audio too long`, `413 Payload too large`, `503 Busy` (avec `Retry-After`), `504 Transcription timed out`, `502 Transcription failed`, `404 Transcription not enabled`.
 - Le son n'est jamais gardé ni journalisé : il ne vit que le temps de la requête.
 
+**Cahier de recette** : quatre actions en `POST ?project=…&action=…`, corps JSON avec `target` (celle de l'app, facultative), sans le `store`.
+- `review` : `{ tickets: [{ id, key?, url?, title, state, statusLabel, updatedAt, by? }], truncated }`. Liste gardée 10 s. États : `pending`, `question`, `answered`, `bug`, `retest`, `validated`.
+- `review-ticket` (`ticketId`) : `{ ticket }`, avec en plus `description`, `criteria: [{ text, steps? }]` et `messages` (20 derniers commentaires).
+- `review-validate` (`ticketId`, `requestId?`, `message?`, `criteria?: [{ text, ok }]`) et `review-question` (`message` requis) : `{ id, key?, url?, agentNotified, incomplete? }`. `incomplete` : commentaire posté, mais la colonne ou l'état n'a pas suivi. `requestId` (UUID) : gardé d'un essai à l'autre, il évite un second commentaire.
+- Un bug est un retour normal avec `report.review: { ticketId, criteria? }` : il devient un commentaire du ticket, avec la même réponse.
+- Erreurs : `403 Review requires a verified author`, `404 Review requires appTarget.projectIds` ou `appTarget.reviewStatuses` (l'app choisit un projet ou une colonne que le serveur ne liste pas), `404 Review not enabled`, `404 Ticket not found`, `501` si l'outil n'a pas de cahier de recette.
+
 **Format d'un retour** (pour un client ou un relais maison) : `POST` en `multipart/form-data`, avec une part `report` (JSON) puis une part `screenshot` par capture qui a une image, dans l'ordre des captures. Le JSON seul est accepté sans image.
 - `report.captures` : au plus `maxScreenshots` entrées `{ kind, element?, area?, scroll?, url, title?, at, delayed?, caption?, annotated?, hasImage }`. Dès qu'il est présent, il fait foi ; le widget recopie aussi `captures[0]` dans `selection` pour les serveurs plus anciens.
 - `report.dictation` : `{ transcript, lang, engine: "local" | "cloud" | "hub", durationMs, segments? }`, où `segments[].capture` est l'index (à partir de 0) de la capture prise pendant ce passage. `engine` est déclaré par le widget, ce n'est pas une preuve. Avec une dictée qui a du texte, le titre, la description et les captures sont facultatifs. Sans titre, le ticket prend un titre neutre, que l'agent de l'outil réécrira : `[Bug] Retour dicté · /chemin` (`Dictated report` en anglais), avec le chemin de la page de la première capture, ou de l'envoi, sans requête ni fragment, 80 caractères au plus.
@@ -254,7 +264,7 @@ Le projet, l'origine et le débit sont contrôlés avant la lecture du corps de 
 - En-tête `X-Snapticket-Attempt` : `1` au premier envoi, `2` et plus pour un renvoi.
 - Erreurs : `400 Too many screenshots`, `400 Screenshots do not match captures`, `400 Screenshot must be PNG, JPEG or WebP`, `413 Screenshot too large`, `413 Payload too large`, `400 Invalid report` (avec `details`), `400 Target not allowed`, `400 Invalid target` (avec `details`).
 
-**Outil de tickets maison** : `createTicket` reçoit `screenshots` (toutes les images, chacune avec son numéro de capture), `labels` (libellés en plus, comme celui de la dictée), `agentBrief` (consigne de confiance à passer à `renderMarkdown`) et `onWarning` pour une image refusée. `imagesOf(input)` lit aussi l'ancien champ `screenshot`, déprécié. `parseAppTarget(raw)` déclare ce qu'une app peut choisir : renvoyer la part validée, lever une erreur (`ZodError` de préférence) pour tout le reste. Sans elle, `appTarget` est refusé au démarrage et toute cible venue d'une app est refusée.
+**Outil de tickets maison** : `createTicket` reçoit `screenshots` (toutes les images, chacune avec son numéro de capture), `labels` (libellés en plus, comme celui de la dictée), `agentBrief` (consigne de confiance à passer à `renderMarkdown`) et `onWarning` pour une image refusée. `imagesOf(input)` lit aussi l'ancien champ `screenshot`, déprécié. `parseAppTarget(raw)` déclare ce qu'une app peut choisir : renvoyer la part validée, lever une erreur (`ZodError` de préférence) pour tout le reste. Sans elle, `appTarget` est refusé au démarrage et toute cible venue d'une app est refusée. `review: { enabled, column?, list, get, record }` (`ReviewProvider`) ajoute le cahier de recette ; `renderReview` écrit ses commentaires et `reviewText` les relit.
 
 **Relais** : quand le hub est sur un réseau privé, une route de l'app transmet avec `createRelay({ target, headers, forwardHeaders })`. Les secrets restent côté serveur.
 
@@ -302,6 +312,17 @@ Avec une identité vérifiée, ses tickets le suivent d'un navigateur à l'autre
 | à revalider | in_review | label `to-validate` | statut `toValidateStatus` | état `toValidateState` |
 | terminé | done | fermé (terminé) | catégorie « Terminé » | completed |
 
+### Cahier de recette
+
+« Recette » (Multica, avec `target.review`) ouvre un volet non bloquant : le testeur manipule l'app en gardant les critères sous les yeux. Le ticket ouvert et les critères jugés sont gardés le temps de l'onglet (`sessionStorage`), donc au fil des pages, et oubliés au changement de compte. Une réponse attendue est cherchée toutes les 20 s pendant trois minutes, puis toutes les minutes, seulement si l'onglet est visible.
+
+- **Critères** : section « Critères d'acceptation », « Critères de recette », « Acceptance criteria » ou « Definition of done », en titre, en gras ou seule sur sa ligne. Un critère par scénario Gherkin, par élément de liste, sinon par ligne ; 50 au plus. Sans section, le volet montre la description.
+- **Colonnes** (`target.review`, dans le hub ou l'app) : `status` (défaut `in_review`), `validatedStatus` (défaut `done`), `bugStatus` (défaut `reopenStatus`, sinon `todo`). `false` laisse le ticket en place. `projectId` est requis. Une colonne choisie par l'app doit figurer dans `appTarget.reviewStatuses`, ou être celle du hub.
+- **État partagé** : gardé dans les métadonnées de l'issue (`snapticket_review` et `snapticket_review_info`), donc commun à tous les testeurs et conservé au redémarrage du hub.
+- **Agent** : question et bug mentionnent l'agent ou l'équipe en charge du ticket, sinon `agentId`. Une question suivante répond dans la même discussion. Une validation ne réveille personne. Le changement de colonne après un bug ne relance pas l'agent, déjà appelé par le commentaire.
+- **Bug hors ligne** : il attend dans le navigateur, comme un retour. Session expirée : il repart à la prochaine connexion. Ticket sorti de la recette entre-temps : il devient un ticket normal.
+- **Limites** : 100 tickets de la colonne, et 50 par état déjà recetté, du plus récent.
+
 **Hors ligne.** Si le serveur est injoignable (réseau, 429, 502, 503, 504), le retour et sa capture sont gardés dans le navigateur (IndexedDB) :
 - ils sont renvoyés au prochain chargement, au retour du réseau, puis toutes les minutes ;
 - 20 retours et 7 jours au plus ;
@@ -332,7 +353,7 @@ Les labels `bug`, `improvement`, `idea` et `question` sont retrouvés par leur n
 
 | `provider` | Section | Secret | `target` de chaque projet |
 |---|---|---|---|
-| `multica` | `{ apiUrl, workspace, webUrl? }` | `MULTICA_TOKEN` | `{ projectId?, agentId?, routing?, allowUnverifiedAgent?, reopenStatus? }` |
+| `multica` | `{ apiUrl, workspace, webUrl? }` | `MULTICA_TOKEN` | `{ projectId?, agentId?, routing?, allowUnverifiedAgent?, reopenStatus?, review? }` |
 | `github` | `{ apiUrl? }` (GitHub Enterprise) | `GITHUB_TOKEN` | `{ owner, repo, labels?, assignees?, toValidateLabel?, allowPublicScreenshots? }` |
 | `gitlab` | `{ apiUrl? }` (`https://gitlab.com/api/v4`) | `GITLAB_TOKEN` | `{ projectId, labels?, toValidateLabel? }` |
 | `jira` | `{ baseUrl, email?, deployment?, webUrl? }` | `JIRA_TOKEN` | `{ projectKey, issueTypes?, labels?, priorities?, toValidateStatus?, transitions? }` |

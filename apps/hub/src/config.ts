@@ -37,6 +37,14 @@ const TARGETS = {
     allowUnverifiedAgent: z.boolean().optional(),
     /** Statut d'une issue rouverte par le testeur. Défaut : todo. */
     reopenStatus: z.string().optional(),
+    /** Cahier de recette : la colonne à faire vérifier par un humain, et où vont les tickets ensuite. */
+    review: z
+      .strictObject({
+        status: z.string().optional(),
+        validatedStatus: z.union([z.literal(false), z.string()]).optional(),
+        bugStatus: z.union([z.literal(false), z.string()]).optional(),
+      })
+      .optional(),
   }),
   github: z.strictObject({
     owner: z.string().min(1),
@@ -81,7 +89,14 @@ const Project = z.object({
    * { projectIds: [...] } pour limiter les projets qu'elle peut viser. Défaut : false (retours refusés).
    */
   appTarget: z
-    .union([z.boolean(), z.strictObject({ projectIds: z.array(z.string().trim().min(1)).max(500).optional() })])
+    .union([
+      z.boolean(),
+      z.strictObject({
+        projectIds: z.array(z.string().trim().min(1)).max(500).optional(),
+        /** Colonnes dont les apps peuvent montrer les tickets (cahier de recette). Défaut : aucune, hors target.review. */
+        reviewStatuses: z.array(z.string().trim().min(1)).max(20).optional(),
+      }),
+    ])
     .optional(),
   /**
    * Consigne de l'équipe pour l'agent, en tête des tickets dictés, avant la zone non fiable. Texte de
@@ -90,6 +105,11 @@ const Project = z.object({
   dictationBrief: z.string().trim().min(1).max(4000).optional(),
   /** Libellé des tickets dictés. Défaut : « dictée » (fr) ou « dictation » (en). false : aucun. */
   dictationLabel: z.union([z.literal(false), z.string().trim().min(1).max(50)]).optional(),
+  /**
+   * Ouvre le cahier de recette (contenu des tickets de la colonne) aux auteurs non vérifiés. Défaut : false.
+   * À réserver à un hub que seule l'équipe peut joindre.
+   */
+  allowUnverifiedReview: z.boolean().optional(),
 });
 
 const Config = z
@@ -240,7 +260,13 @@ export function configWarnings(config: HubConfig): string[] {
         : "n'importe lequel des projets de appTarget.projectIds";
       warnings.push(`${name} : appTarget sans requireIdentity : quiconque joint le hub peut viser ${reach}`);
     }
+    if (project.allowUnverifiedReview && !config.requireIdentity && !isLoopback(config.host)) {
+      warnings.push(`${name} : allowUnverifiedReview montre les tickets de la colonne à quiconque joint le hub`);
+    }
     if (config.provider !== "multica") continue;
+    if (project.target.review && !verified && !project.allowUnverifiedReview) {
+      warnings.push(`${name} : cahier de recette (review) sans identité vérifiée (jwt ou cloudflareAccess) : il reste fermé`);
+    }
     if (project.target.allowUnverifiedAgent) {
       warnings.push(`${name} : allowUnverifiedAgent confie à l'agent des consignes écrites par n'importe qui`);
     } else if (project.target.agentId && !verified) {

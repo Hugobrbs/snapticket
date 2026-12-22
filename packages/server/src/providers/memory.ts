@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { findSince } from "../find";
-import { renderMarkdown, ticketTitle } from "../markdown";
+import { findSince, mentionsReport } from "../find";
+import { renderMarkdown, reviewText, ticketTitle, type ReviewOutcome } from "../markdown";
 import type { Report } from "../schema";
-import { imagesOf, type Identity, type Provider, type Screenshot, type TicketStatus, type TicketStatusInfo } from "../types";
+import { imagesOf, type Identity, type Provider, type ReviewProvider, type ReviewState, type ReviewTicket, type Screenshot, type TicketStatus, type TicketStatusInfo } from "../types";
 
 // Fournisseur en mémoire : démo, développement local et tests. Aucun outil externe.
 
@@ -11,6 +11,9 @@ export interface StoredComment {
   /** Auteur vérifié : un vrai outil pourrait alors réveiller un agent. */
   trusted: boolean;
   createdAt: string;
+  /** Cahier de recette : auteur affiché. Absent : écrit depuis le widget. */
+  author?: "agent" | "team";
+  name?: string;
 }
 
 export interface StoredTicket {
@@ -32,6 +35,8 @@ export interface StoredTicket {
   status: TicketStatus;
   comments: StoredComment[];
   createdAt: string;
+  /** Verdict du testeur dans le cahier de recette. */
+  review?: { outcome: ReviewOutcome; at: string; by?: string; request?: string };
 }
 
 export interface MemoryProviderOptions {
@@ -57,9 +62,71 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
   const base = options.baseUrl?.replace(/\/$/, "");
   const result = (ticket: StoredTicket) => ({ id: ticket.id, key: ticket.key, ...(base && { url: `${base}/tickets/${ticket.id}` }) });
 
+  // Cahier de recette : la « colonne » est l'ensemble des tickets to_validate, si la cible a un champ review.
+  const inReview = (ticket: StoredTicket | undefined): ticket is StoredTicket =>
+    !!ticket && (ticket.status === "to_validate" || ticket.review !== undefined);
+  const reviewTicket = (ticket: StoredTicket): ReviewTicket => {
+    const { review } = ticket;
+    const answered = review && ticket.comments.some((c) => c.author && c.createdAt > review.at);
+    const state: ReviewState = !review
+      ? "pending"
+      : review.outcome === "question"
+        ? answered ? "answered" : "question"
+        : ticket.status === "to_validate" ? "retest" : review.outcome;
+    return {
+      ...result(ticket),
+      title: ticket.title,
+      state,
+      statusLabel: "",
+      updatedAt: ticket.comments[ticket.comments.length - 1]?.createdAt ?? ticket.createdAt,
+      ...(review?.by && { by: review.by }),
+    };
+  };
+  const review: ReviewProvider<unknown> = {
+    enabled: (target) => !!(target as { review?: unknown } | undefined)?.review,
+    async list() {
+      return { tickets: tickets.filter(inReview).map(reviewTicket).reverse(), truncated: false };
+    },
+    async get({ id }) {
+      const ticket = find(id);
+      if (!inReview(ticket)) return undefined;
+      return {
+        ...reviewTicket(ticket),
+        description: ticket.markdown,
+        messages: ticket.comments.map((comment, i) => {
+          const mine = comment.author ? undefined : reviewText(comment.markdown);
+          return {
+            id: String(i),
+            author: comment.author ?? (mine ? "tester" : "team"),
+            ...(comment.name && { name: comment.name }),
+            ...(mine && { outcome: mine.outcome }),
+            text: mine ? mine.text : comment.markdown,
+            createdAt: comment.createdAt,
+          };
+        }),
+      };
+    },
+    async record(input) {
+      const ticket = find(input.id);
+      if (!inReview(ticket)) return undefined;
+      const notify = input.trusted && input.outcome !== "validated";
+      const repeated = input.requestId !== undefined && ticket.review?.request === input.requestId;
+      if (!repeated && (!input.resentReportId || !ticket.comments.some((c) => mentionsReport(c.markdown, input.resentReportId!)))) {
+        const at = new Date().toISOString();
+        const markdown = input.compose({ images: (input.screenshots ?? []).map(() => ({})), ...(notify && { mention: "@agent" }) });
+        ticket.comments.push({ markdown, trusted: input.trusted, createdAt: at });
+        if (ticket.comments.length > commentLimit) ticket.comments.splice(0, ticket.comments.length - commentLimit);
+        ticket.review = { outcome: input.outcome, at, ...(input.by && { by: input.by }), ...(input.requestId && { request: input.requestId }) };
+        if (input.outcome !== "question") ticket.status = input.outcome === "validated" ? "done" : "open";
+      }
+      return { ticket: result(ticket), agentNotified: notify };
+    },
+  };
+
   return {
     name: "memory",
     tickets,
+    review,
     // Essais et tests : l'app peut tout choisir (objet JSON, borné par le schéma du rapport), sauf ce que le
     // handler réserve au serveur. La cible effective est gardée sur le ticket, pour vérification.
     parseAppTarget: (raw: unknown) => z.record(z.string(), z.unknown()).parse(raw),
