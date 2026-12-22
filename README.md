@@ -2,6 +2,8 @@
 
 Les retours de recette, directement en tickets.
 
+![Le formulaire de retour, ouvert sur une app en recette : la capture à gauche, le type, le titre et la description à droite](docs/images/formulaire.png)
+
 Sur une app en recette, le testeur clique sur **Signaler**, puis sur un élément, ou dessine une zone. Il choisit le type de retour (bug, amélioration, idée, question), écrit deux lignes et envoie. Le ticket arrive dans **Multica, GitHub, GitLab, Jira ou Linear** avec tout le contexte :
 - la capture, que le testeur peut annoter (flèche, cadre, texte, flou) ;
 - les **étapes qui ont mené au problème** (clics, champs, navigations, sans aucune valeur saisie) ;
@@ -19,15 +21,24 @@ Côté testeur :
 - **Limites visibles** : le testeur voit combien d'envois il lui reste (30 par heure par défaut), et quand reprendre.
 - Le widget reste utilisable dans les modales, menus, popovers et en plein écran de l'app.
 
-```
-Widget ──▶ back de l'app ──(réseau interne)──▶ Hub Snapticket ──(jeton)──▶ Multica, GitHub, GitLab, Jira, Linear
-```
+## En images
+
+L'app et les données sont fictives.
+
+| | |
+|---|---|
+| **1. Choisir l'élément**, ou dessiner une zone<br><br>![Une carte de l'app entourée en bleu, avec son fichier source](docs/images/selection.png) | **2. Ou le dire à voix haute**, en continuant d'utiliser l'app<br><br>![Le panneau de dictée affiche le texte entendu](docs/images/dictee.png) |
+| **3. Le ticket arrive complet** : capture, fichier source, étapes, navigateur<br><br>![Le ticket créé, avec sa capture et son contexte](docs/images/ticket.png) | **4. Recetter les tickets livrés**, critère par critère (Multica)<br><br>![Le cahier de recette à côté de l'app](docs/images/recette.png) |
+
+## Qui parle à qui
+
+![Le navigateur du testeur passe par le back de l'app, qui relaie au hub sur le réseau interne. Le hub crée le ticket avec son jeton. Internet ne peut pas joindre le hub.](docs/images/infra.svg)
 
 **Le hub n'est jamais sur Internet** : il ne répond qu'au réseau interne, et refuse le reste. Seuls ceux qui peuvent ouvrir l'app en recette l'atteignent, par elle.
 
 Marche avec n'importe quel front : React, Next.js, Vue, Nuxt, Angular, Svelte, Solid, Astro, ou une simple page HTML.
 
-**Sommaire** : [Déployer le hub](#1-déployer-le-hub) · [Relier l'app au hub](#relier-lapp-au-hub) · [Ajouter le widget](#2-ajouter-le-widget) · [Config dans le projet](#config-dans-le-projet) · [Activer en préprod](#3-activer-seulement-en-préprod) · [Agent, identité et sécurité](#4-agent-multica-identité-et-sécurité) · [Config du hub](#5-configuration-complète-du-hub) · [Dictée](#6-dictée-transcrite-par-le-hub)
+**Sommaire** : [En images](#en-images) · [Qui parle à qui](#qui-parle-à-qui) · [Déployer le hub](#1-déployer-le-hub) · [Relier l'app au hub](#relier-lapp-au-hub) · [Ajouter le widget](#2-ajouter-le-widget) · [Config dans le projet](#config-dans-le-projet) · [Activer en préprod](#3-activer-seulement-en-préprod) · [Agent, identité et sécurité](#4-agent-multica-identité-et-sécurité) · [Config du hub](#5-configuration-complète-du-hub) · [Dictée](#6-dictée-transcrite-par-le-hub)
 
 ### Qui règle quoi
 
@@ -79,7 +90,13 @@ docker run --name snapticket-hub --network mon-reseau -v snapticket-data:/data \
 
 - **La première version de l'image n'est pas encore publiée.** D'ici là, construisez-la depuis le dépôt, puis lancez `snapticket-hub` à la place de `ghcr.io/hugobrbs/snapticket-hub:0.1` : `docker build -f apps/hub/Dockerfile -t snapticket-hub .`
 - Le volume `/data` garde la mémoire des tickets (doublons, « Mes retours ») entre deux redémarrages.
-- **Kubernetes** : un Deployment d'une seule réplique, le jeton dans un Secret, la config dans une ConfigMap montée en fichier (`SNAPTICKET_CONFIG=/config/snapticket.json`), un volume persistant sur `/data` et un Service `ClusterIP`. **Pas d'Ingress.** Le hub peut appeler l'API Multica par son adresse interne au cluster.
+- **Kubernetes** : le chart [`deploy/helm/snapticket-hub`](deploy/helm/snapticket-hub/values.yaml) installe le hub et whisper.cpp dans le même pod. Le Service est interne, sans Ingress, et une `NetworkPolicy` n'ouvre le hub qu'au back des apps listées dans `clients` (le réseau du cluster doit appliquer les NetworkPolicy). Créez d'abord le Secret des jetons :
+
+  ```bash
+  kubectl create namespace snapticket
+  kubectl -n snapticket create secret generic snapticket-hub --from-env-file=hub.env   # MULTICA_TOKEN, SNAPTICKET_JWT_SECRET_<CLÉ>…
+  helm install snapticket-hub deploy/helm/snapticket-hub -n snapticket -f mes-valeurs.yaml
+  ```
 
 **Viser le bon Multica :**
 
@@ -734,6 +751,7 @@ La vitesse dépend du CPU : mesurez-la sur votre propre cluster. Un passage doit
 ```bash
 pnpm install && pnpm build && pnpm test
 pnpm demo   # http://localhost:4848
+node apps/e2e/captures.mjs   # refait les captures de ce README
 ```
 
 ## Licence
