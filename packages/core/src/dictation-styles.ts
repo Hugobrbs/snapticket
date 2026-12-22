@@ -176,6 +176,17 @@ export const styles = /* css */ `
 @media (prefers-reduced-motion: reduce) { .dict-progress::after { animation: none; width: 100%; opacity: .45; } }
 .dict-message { color: var(--st-fg); }
 .dict-error { padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--st-danger) 9%, transparent); color: var(--st-danger-text); }
+/* Fin de la dictée : relire, choisir le type, et créer le ticket. */
+.dict-ok { display: grid; place-items: center; width: 28px; height: 28px; margin: -2px 2px -2px 0; border-radius: 50%; background: var(--st-accent-soft); color: var(--st-accent-text); animation: st-pop 0.5s var(--st-spring) both; }
+.dict-ok svg { width: 15px; height: 15px; }
+.dict-ok svg path { animation: st-draw 0.6s var(--st-ease) 0.2s backwards; }
+.dict-types { display: flex; flex-wrap: wrap; gap: 6px; }
+.dict-type { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--st-weak); color: var(--st-muted); font-size: 12px; font-weight: 500; cursor: pointer; transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease; }
+.dict-type svg { width: 13px; height: 13px; }
+.dict-type:hover { color: var(--st-fg); }
+.dict-type[aria-pressed="true"] { background: var(--st-accent-soft); color: var(--st-accent-text); box-shadow: 0 0 0 1px var(--st-accent-text) inset; animation: st-bump 0.4s var(--st-spring); }
+.dict-attach { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--st-muted); font-size: 13px; }
+.dict-attach .some { color: var(--st-fg); font-weight: 500; }
 .dict-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .dict-actions .btn:first-child:not(:last-child) { margin-right: auto; }
 /* Capture en cours de sélection : la pastille se réduit à son indicateur, transparente au pointeur. */

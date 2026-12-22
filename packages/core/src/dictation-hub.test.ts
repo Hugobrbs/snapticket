@@ -201,6 +201,8 @@ describe("dictée transcrite par le serveur", () => {
     expect(shadow().querySelector(".dialog")).toBeNull();
     last.resolve(Response.json({ text: "Sur la page des congés." }));
 
+    await vi.waitFor(() => expect(button("Relire")).not.toBeNull());
+    button("Relire")!.click();
     await vi.waitFor(() => expect(shadow().querySelector(".dialog")).not.toBeNull());
     expect(pill()).toBeNull();
     const transcript = $<HTMLTextAreaElement>("textarea[name=dictation]");
@@ -239,10 +241,10 @@ describe("dictée transcrite par le serveur", () => {
     await vi.advanceTimersByTimeAsync(29_000);
     expect(pill()!.textContent).toContain("Transcription des derniers mots…");
     await vi.advanceTimersByTimeAsync(1000);
-    expect(pill()!.textContent).toContain("Joindre une partie de l'écran ?");
+    expect(pill()!.textContent).toContain("Dictée terminée");
     expect(pending!.signal!.aborted).toBe(true);
     vi.useRealTimers();
-    button("Sans capture")!.click();
+    button("Relire")!.click();
     await vi.waitFor(() => expect(shadow().querySelector(".dialog")).not.toBeNull());
     expect($<HTMLTextAreaElement>("textarea[name=dictation]").value).toBe("Le menu reste ouvert.");
   });
@@ -292,7 +294,7 @@ describe("dictée transcrite par le serveur", () => {
     speak(1);
     await vi.waitFor(() => expect(mic.stop).toHaveBeenCalled(), { timeout: 2000 });
     expect(mic.flush).toHaveBeenCalled();
-    await vi.waitFor(() => expect(pill()!.textContent).toContain("Joindre une partie de l'écran ?"));
+    await vi.waitFor(() => expect(pill()!.textContent).toContain("Dictée terminée"));
   });
 });
 

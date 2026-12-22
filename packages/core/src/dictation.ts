@@ -1,6 +1,6 @@
 import type { AudioCapture, CaptureHandlers } from "./audio";
 import { styles } from "./dictation-styles";
-import { applyStyles, h, icon, ICONS, resize } from "./dom";
+import { applyStyles, h, icon, ICONS, resize, setTip } from "./dom";
 import type { Messages } from "./i18n";
 import { movable } from "./move";
 import type { Locale } from "./types";
@@ -31,9 +31,11 @@ const fr = {
   downloading: "Téléchargement du modèle vocal…",
   downloadOnce: "Une seule fois pour cette langue : ensuite, la dictée démarre tout de suite, même sans connexion.",
   downloadSlow: "C'est plus long que d'habitude. Vous pouvez annuler et écrire votre retour en attendant.",
-  ask: "Joindre une partie de l'écran ?",
-  askArea: "Zone ou élément",
-  askNone: "Sans capture",
+  ready: "Dictée terminée",
+  attached: (count: number) => (count ? `${count} capture${count > 1 ? "s" : ""} jointe${count > 1 ? "s" : ""}` : "Sans capture"),
+  create: "Créer le ticket",
+  review: "Relire",
+  reviewHint: "Ouvrir le formulaire : corriger le texte, ajouter un titre, choisir un ticket existant",
   unsupported:
     "La dictée vocale n'est pas disponible dans ce navigateur. Ouvrez la page dans Google Chrome (ordinateur, version récente) pour l'utiliser.",
   denied: "Le micro est refusé pour ce site. Autorisez-le (icône à gauche de l'adresse), puis relancez la dictée.",
@@ -63,9 +65,11 @@ const en: typeof fr = {
   downloading: "Downloading the voice model…",
   downloadOnce: "Only once for this language: after that, dictation starts right away, even offline.",
   downloadSlow: "This is taking longer than usual. You can cancel and type your report meanwhile.",
-  ask: "Attach part of the screen?",
-  askArea: "Area or element",
-  askNone: "No screenshot",
+  ready: "Dictation finished",
+  attached: (count) => (count ? `${count} screenshot${count > 1 ? "s" : ""} attached` : "No screenshot"),
+  create: "Create the ticket",
+  review: "Review",
+  reviewHint: "Open the form: fix the text, add a title, pick an existing ticket",
   unsupported:
     "Voice dictation isn't available in this browser. Open the page in Google Chrome (desktop, recent version) to use it.",
   denied: "The microphone is blocked for this site. Allow it (icon left of the address bar), then start dictation again.",
@@ -122,8 +126,10 @@ export interface DictationHost {
   canCapture(): boolean;
   /** Lance la sélection d'une capture : la reconnaissance continue pendant ce temps. */
   addCapture(): void;
-  /** « Terminer » : la suite (capture demandée après coup, ou formulaire directement). */
-  done(result: DictationResult, next: "select" | "page" | "form"): void;
+  /** Types de retour proposés à la fin, le premier choisi. Vide : pas de choix. */
+  types: Array<{ id: string; label: string; icon?: string }>;
+  /** La suite, choisie après « Terminer » : créer le ticket tout de suite, ou ouvrir le formulaire. */
+  done(result: DictationResult, next: "send" | "form", type?: string): void;
   /** « Annuler » ou « Fermer » : tout est abandonné. */
   cancel(): void;
 }
@@ -301,6 +307,9 @@ export function dictate(host: DictationHost): DictationSession {
   let pending: number | null = null;
   let busy = false;
   let concluded = false;
+  /** Dictée terminée, en attente du choix de la suite. */
+  let ready: DictationResult | null = null;
+  let type = host.types[0]?.id;
 
   // Transcription par le serveur : morceaux de parole, dans l'ordre, du micro jusqu'au texte.
   let pieces: Piece[] = [];
@@ -373,7 +382,7 @@ export function dictate(host: DictationHost): DictationSession {
   const paintButtons = () => {
     captureButton.disabled = busy || !host.canCapture();
     panel.classList.toggle("busy", busy);
-    for (const el of Array.from(panel.querySelectorAll<HTMLButtonElement>(".dict-actions button"))) {
+    for (const el of Array.from(panel.querySelectorAll<HTMLButtonElement>(".dict-actions button, .dict-type"))) {
       if (el !== captureButton) el.disabled = busy;
     }
   };
@@ -485,21 +494,47 @@ export function dictate(host: DictationHost): DictationSession {
     );
   };
 
-  /** Sans aucune capture : en joindre une maintenant ? Jamais imposé. */
-  const showAsk = (result: DictationResult) => {
-    const next = (choice: "select" | "page" | "form") => () => {
+  /** Fin de la dictée : créer le ticket en un clic, ou passer par le formulaire. Une capture s'ajoute encore ici. */
+  const showReady = (result: DictationResult) => {
+    ready = result;
+    const count = host.captures();
+    const shownAt = performance.now();
+    const next = (choice: "send" | "form") => () => {
+      // Le second clic d'un double-clic sur « Terminer » ne doit pas créer le ticket sans qu'il soit lu.
+      if (busy || (choice === "send" && performance.now() - shownAt < 400)) return;
       close();
-      host.done(result, choice);
+      host.done(result, choice, type);
     };
-    show(
-      true,
-      h("p", { class: "dict-message" }, h("strong", {}, m.ask)),
-      actions(
-        button(m.askNone, next("form")),
-        button(t.wholePage, next("page")),
-        button(m.askArea, next("select"), true),
+    const kinds = host.types.map(({ id, label, icon: path }) =>
+      h(
+        "button",
+        {
+          class: "dict-type",
+          type: "button",
+          "data-type": id,
+          "aria-pressed": String(id === type),
+          onclick: () => {
+            type = id;
+            for (const kind of kinds) kind.setAttribute("aria-pressed", String(kind.dataset.type === id));
+          },
+        },
+        path && icon(path),
+        label,
       ),
     );
+    const review = button(m.review, next("form"));
+    setTip(review, m.reviewHint);
+    panel.setAttribute("aria-label", m.ready);
+    show(
+      true,
+      h("p", { class: "dict-head", role: "status" }, h("span", { class: "dict-ok", "aria-hidden": "true" }, icon(ICONS.check)), h("strong", {}, m.ready), time),
+      text,
+      kinds.length > 1 && h("div", { class: "dict-types", role: "group", "aria-label": t.type }, ...kinds),
+      h("div", { class: "dict-attach" }, h("span", { class: count ? "some" : undefined }, m.attached(count)), captureButton),
+      actions(cancelButton(), review, button(m.create, next("send"), true)),
+    );
+    paintText();
+    paintButtons();
   };
 
   // ---------------------------------------------------------------------------
@@ -836,10 +871,11 @@ export function dictate(host: DictationHost): DictationSession {
       segments: spoken().slice(),
     };
     release();
-    if (host.inline || host.captures() > 0) {
+    // Rien d'entendu : le formulaire, où le testeur écrit. Dans un champ de recette, le texte y va directement.
+    if (host.inline || !result.transcript.trim()) {
       close();
-      host.done(result, "form");
-    } else showAsk(result);
+      host.done(result, "form", type);
+    } else showReady(result);
   }
 
   function cancel() {
@@ -892,6 +928,12 @@ export function dictate(host: DictationHost): DictationSession {
   return {
     captured(index) {
       if (closed) return;
+      if (ready) {
+        // Ajoutée après coup : jointe au retour, sans phrase attitrée.
+        busy = false;
+        showReady(ready);
+        return;
+      }
       if (engine === "hub") {
         // Pendant un morceau (ouvert ou en route) : il recevra la capture. Entre deux : le dernier, s'il a
         // du texte et pas déjà la sienne. Sinon, un repère à part.

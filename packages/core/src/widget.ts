@@ -1490,7 +1490,8 @@ export class Widget {
         this.dictation.setBusy(true);
         this.startSelection();
       },
-      done: (result, next) => this.finishDictation(result, next),
+      types: this.dictationTypes(),
+      done: (result, next, type) => this.finishDictation(result, next, type),
       cancel: () => this.close(),
     });
   }
@@ -1535,6 +1536,7 @@ export class Widget {
           captures: () => 0,
           canCapture: () => false,
           addCapture: () => {},
+          types: [],
           done: (result) => end(result.transcript.trim()),
           cancel: () => end(),
         });
@@ -1564,8 +1566,16 @@ export class Widget {
     return this.voice;
   }
 
-  /** Dictée terminée : le formulaire, prérempli, après une capture si le testeur en veut une. */
-  private finishDictation(result: DictationResult, next: "select" | "page" | "form") {
+  /** Une dictée raconte le plus souvent un problème : « Bug » d'abord, s'il est proposé. */
+  private dictationTypes() {
+    const label = (type: (typeof this.types)[number]) => type.label ?? this.t.types[type.id] ?? type.id;
+    return [...this.types]
+      .sort((a, b) => Number(b.id === "bug") - Number(a.id === "bug"))
+      .map((type) => ({ id: type.id, label: label(type), icon: Object.hasOwn(TYPE_ICONS, type.id) ? TYPE_ICONS[type.id] : undefined }));
+  }
+
+  /** Dictée terminée : le ticket est créé tout de suite, ou le formulaire s'ouvre, prérempli. */
+  private finishDictation(result: DictationResult, next: "send" | "form", type?: string) {
     const draft = this.draft;
     if (!draft || this.state !== "dictating") return;
     this.dictation = null;
@@ -1581,17 +1591,24 @@ export class Widget {
         edited: false,
       };
       // Titre laissé vide : la dictée suffit, l'agent de l'outil de tickets l'écrira.
-      // Une dictée raconte le plus souvent un problème : « Bug », s'il est proposé.
-      if (this.types.some((type) => type.id === "bug")) draft.type = "bug";
+      if (type) draft.type = type;
     }
-    if (next === "form") {
-      this.renderDialog();
-      return;
-    }
-    // Capture demandée après coup : Échap ramène au formulaire, comme un ajout.
-    this.adding = true;
-    if (next === "page") void this.selectPage();
-    else this.startSelection();
+    this.renderDialog();
+    if (next === "send") void this.sendUnseen();
+  }
+
+  /** Envoi sans passer par le formulaire. Il est prêt derrière : un refus le montre, avec l'erreur et tout le retour. */
+  private async sendUnseen() {
+    const dialog = this.dialog!;
+    dialog.backdrop.hidden = true;
+    this.showToast(this.t.creating, { tone: "pending", sticky: true });
+    const toast = this.toast;
+    await this.submit();
+    // Créé ou mis en file : un autre message l'a remplacé. Sinon (refus, fermeture), il s'en va.
+    if (toast && this.toast === toast) leave(toast, true);
+    if (this.dialog !== dialog) return;
+    dialog.backdrop.hidden = false;
+    dialog.sendButton.focus({ preventScroll: true });
   }
 
   // ---------------------------------------------------------------------------
@@ -2041,7 +2058,7 @@ export class Widget {
     }
   }
 
-  private showToast(message: string, options: { url?: string; tone?: "success" | "pending" } = {}) {
+  private showToast(message: string, options: { url?: string; tone?: "success" | "pending"; sticky?: boolean } = {}) {
     if (this.toast) leave(this.toast, false);
     clearTimeout(this.toastTimer);
     const link = safeUrl(options.url)
@@ -2061,7 +2078,7 @@ export class Widget {
     );
     this.root.append(toast);
     this.toast = toast;
-    this.toastTimer = setTimeout(() => leave(toast, true), TOAST_MS);
+    if (!options.sticky) this.toastTimer = setTimeout(() => leave(toast, true), TOAST_MS);
   }
 
   // ---------------------------------------------------------------------------

@@ -105,7 +105,8 @@ export const styles = /* css */ `
 .review-skeleton i:nth-of-type(2) { opacity: 0.7; }
 .review-skeleton i:nth-of-type(3) { opacity: 0.4; }
 
-.review-bar { height: 6px; overflow: hidden; border-radius: 99px; background: var(--st-border); }
+.review-progress { display: flex; align-items: center; gap: 10px; color: var(--st-muted); font-size: 12px; font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums; }
+.review-bar { flex: 1; height: 6px; overflow: hidden; border-radius: 99px; background: var(--st-border); }
 .review-bar i { display: block; height: 100%; border-radius: inherit; background: var(--st-accent); animation: st-grow 0.9s var(--st-ease) 0.15s backwards; }
 .review-bar[data-done] i { background: linear-gradient(110deg, var(--st-success) 40%, color-mix(in srgb, var(--st-success) 45%, #fff) 50%, var(--st-success) 60%) 0 0 / 250% 100%; animation: st-grow 0.9s var(--st-ease) 0.15s backwards, st-shimmer 2.4s linear infinite; }
 @keyframes st-grow { from { width: var(--st-was, 0%); } }

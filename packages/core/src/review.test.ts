@@ -82,6 +82,7 @@ describe("panneau de recette", () => {
       "Réponse reçue", "À retester", "À tester", "Question en attente", "Bug signalé", "Validé",
     ]);
     expect($(".subtitle").textContent).toBe("1 validé sur 6");
+    expect($(".review-progress").textContent).toBe("1 / 6");
     $<HTMLElement>('[data-filter="question"]').click();
     expect($$(".review-row")).toHaveLength(2);
     $<HTMLElement>(".review-panel [aria-label='Fermer']").click();

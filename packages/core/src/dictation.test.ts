@@ -6,7 +6,7 @@ vi.mock("./capture", async () => {
 });
 
 import { init } from "./index";
-import { $, button, callsTo, jsonBody, reportOf, routed, shadow, submitForm, type } from "./test-utils";
+import { $, button, callsTo, jsonBody, reportOf, routed, shadow, submitForm, type, wait } from "./test-utils";
 import type { SnapticketInstance, SnapticketOptions } from "./types";
 import { dictationLang } from "./widget";
 
@@ -283,6 +283,8 @@ describe("dictée : parcours", () => {
 
     button("Terminer")!.click();
     expect(r.stopped).toBe(true);
+    await vi.waitFor(() => expect(button("Relire")).not.toBeNull());
+    button("Relire")!.click();
     await vi.waitFor(() => expect(shadow().querySelector(".dialog")).not.toBeNull());
     expect(pill()).toBeNull();
     // Titre laissé vide et facultatif : la dictée suffit, l'agent l'écrira.
@@ -327,17 +329,17 @@ describe("dictée : parcours", () => {
     expect(pill()).not.toBeNull();
   });
 
-  it("sans capture : « Joindre une partie de l'écran ? », jamais imposé ; transcription corrigée = phrases retirées", async () => {
+  it("« Relire » : le formulaire, sans capture imposée ; transcription corrigée = phrases retirées", async () => {
     start();
     await listening();
     current().say("Le menu ne se ferme pas");
     button("Terminer")!.click();
-    await vi.waitFor(() => expect(pill()!.textContent).toContain("Joindre une partie de l'écran ?"));
+    await vi.waitFor(() => expect(pill()!.textContent).toContain("Dictée terminée"));
     expect(current().stopped).toBe(true);
     expect(shadow().querySelector(".rec-dot")).toBeNull(); // micro coupé pendant la question
-    expect(button("Zone ou élément")).not.toBeNull();
-    expect(button("Page entière")).not.toBeNull();
-    button("Sans capture")!.click();
+    expect(pill()!.textContent).toContain("Sans capture");
+    expect(callsTo(fetchMock, null)).toHaveLength(0); // rien ne part sans un clic
+    button("Relire")!.click();
     await vi.waitFor(() => expect(shadow().querySelector(".dialog")).not.toBeNull());
     expect($(".preview.empty")).not.toBeNull();
     expect($<HTMLInputElement>("input[name=title]").value).toBe("");
@@ -359,8 +361,8 @@ describe("dictée : parcours", () => {
     await listening();
     current().say("Le menu ne se ferme pas");
     button("Terminer")!.click();
-    await vi.waitFor(() => expect(button("Sans capture")).not.toBeNull());
-    button("Sans capture")!.click();
+    await vi.waitFor(() => expect(button("Relire")).not.toBeNull());
+    button("Relire")!.click();
     await vi.waitFor(() => expect(shadow().querySelector(".dialog")).not.toBeNull());
     const title = $<HTMLInputElement>("input[name=title]");
     const transcript = $<HTMLTextAreaElement>("textarea[name=dictation]");
@@ -395,8 +397,8 @@ describe("dictée : parcours", () => {
     await listening();
     current().say("Le menu ne se ferme pas");
     button("Terminer")!.click();
-    await vi.waitFor(() => expect(button("Sans capture")).not.toBeNull());
-    button("Sans capture")!.click();
+    await vi.waitFor(() => expect(button("Relire")).not.toBeNull());
+    button("Relire")!.click();
     await vi.waitFor(() => expect(button("Ajouter à un ticket existant")).not.toBeNull());
     button("Ajouter à un ticket existant")!.click();
     type($("input[name=ticket]"), "menu");
@@ -407,16 +409,56 @@ describe("dictée : parcours", () => {
     expect(await reportOf(callsTo(fetchMock, null)[0]![1])).toMatchObject({ title: "", duplicateOf: { ticketId: "t1" }, dictation: { transcript: "Le menu ne se ferme pas" } });
   });
 
-  it("« Page entière » après coup : la capture rejoint le formulaire", async () => {
+  it("« Créer le ticket » : le retour part sans formulaire, avec son type et une capture ajoutée après coup", async () => {
     start();
     await listening();
-    current().say("Rien ne s'affiche");
+    current().say("Un bouton pour tout exporter");
     button("Terminer")!.click();
-    await vi.waitFor(() => expect(button("Page entière")).not.toBeNull());
+    await vi.waitFor(() => expect(button("Créer le ticket")).not.toBeNull());
+    expect(shadow().querySelector('[data-type="bug"]')!.getAttribute("aria-pressed")).toBe("true");
+    button("Créer le ticket")!.click(); // second clic d'un double-clic sur « Terminer »
+    expect(pill()).not.toBeNull();
+    button("Idée")!.click();
+    // Capture abandonnée, puis prise : la fin de dictée est toujours là.
+    button("Ajouter une capture")!.click();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(button("Créer le ticket")!.disabled).toBe(false);
+    button("Ajouter une capture")!.click();
     button("Page entière")!.click();
+    await vi.waitFor(() => expect(pill()!.textContent).toContain("1 capture jointe"));
+    expect(shadow().querySelector('[data-type="idea"]')!.getAttribute("aria-pressed")).toBe("true");
+    await wait(420);
+    button("Créer le ticket")!.click();
+    expect($(".toast").textContent).toContain("Création du ticket…");
+    expect($(".backdrop").hidden).toBe(true);
+    await vi.waitFor(() => expect($(".toast").textContent).toContain("APP-1"));
+    await vi.waitFor(() => expect(shadow().querySelector(".dialog")).toBeNull());
+    const report = await reportOf(callsTo(fetchMock, null)[0]![1]);
+    expect(report).toMatchObject({ type: "idea", title: "", dictation: { transcript: "Un bouton pour tout exporter" } });
+    expect(report.captures).toHaveLength(1);
+  });
+
+  it("« Créer le ticket » refusé par le serveur : le formulaire s'ouvre avec l'erreur et tout le retour", async () => {
+    fetchMock = routed(() => Response.json({ error: "non" }, { status: 400 }));
+    vi.stubGlobal("fetch", fetchMock);
+    start();
+    await listening();
+    current().say("Le menu ne se ferme pas");
+    button("Terminer")!.click();
+    await vi.waitFor(() => expect(button("Créer le ticket")).not.toBeNull());
+    await wait(420);
+    button("Créer le ticket")!.click();
+    await vi.waitFor(() => expect($(".backdrop").hidden).toBe(false));
+    expect($(".dialog .error").textContent).toContain("(400)");
+    expect($<HTMLTextAreaElement>("textarea[name=dictation]").value).toBe("Le menu ne se ferme pas");
+  });
+
+  it("rien d'entendu : le formulaire, pour écrire", async () => {
+    start();
+    await listening();
+    button("Terminer")!.click();
     await vi.waitFor(() => expect(shadow().querySelector(".dialog")).not.toBeNull());
-    expect($<HTMLImageElement>(".preview img").getAttribute("src")).toBe("blob:test");
-    expect($<HTMLTextAreaElement>("textarea[name=dictation]").value).toBe("Rien ne s'affiche");
+    expect(callsTo(fetchMock, null)).toHaveLength(0);
   });
 
   it("durée maximale : la dictée se conclut d'elle-même", async () => {
@@ -424,7 +466,7 @@ describe("dictée : parcours", () => {
     await listening();
     current().say("Ça rame");
     await vi.waitFor(() => expect(current().stopped).toBe(true), { timeout: 2000 });
-    await vi.waitFor(() => expect(pill()!.textContent).toContain("Joindre une partie de l'écran ?"));
+    await vi.waitFor(() => expect(pill()!.textContent).toContain("Dictée terminée"));
   });
 });
 
