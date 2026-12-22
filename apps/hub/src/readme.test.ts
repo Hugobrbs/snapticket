@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
-import { multica } from "@snapticket/server";
+import { github, gitlab, jira, linear, multica } from "@snapticket/server";
 import { loadConfig } from "./config";
 import { parseJsonc } from "./jsonc";
 
@@ -76,5 +76,33 @@ describe("README : config dans le projet", () => {
     expect(dictationLabel).toBe("dictée");
     const provider = multica({ apiUrl: "https://api.multica.example.com", token: "t", workspace: "mon-equipe" });
     expect(provider.parseAppTarget!(target)).toEqual(target);
+  });
+
+  it("l'exemple montre toutes les options du schéma", () => {
+    const config = parseJsonc(block!) as Record<string, unknown> & { dictation: object };
+    // env et release changent à chaque déploiement : cités sous l'exemple, pas dedans.
+    expect(Object.keys(config).sort()).toEqual(Object.keys(schema.properties).filter((key) => key !== "env" && key !== "release").sort());
+    expect(part).toContain("`env` et `release`");
+    const dictation = schema.properties.dictation as { anyOf: { properties?: object }[] };
+    const options = dictation.anyOf.find((choice) => choice.properties)!.properties!;
+    expect(Object.keys(config.dictation).sort()).toEqual(Object.keys(options).sort());
+  });
+
+  it("la cible d'exemple de chaque autre outil est acceptée, et à elles toutes elles couvrent le schéma", () => {
+    // Fragments « "target": { … } » séparés par une ligne vide : GitHub ou GitLab, Jira, Linear.
+    const others = [...part.matchAll(/```jsonc\n([\s\S]*?)```/g)][1]![1]!;
+    const targets = others.split(/\n\s*\n/).map((fragment) => (parseJsonc(`{${fragment}}`) as { target: object }).target);
+    expect(targets).toHaveLength(3);
+    const checks = [
+      [github({ token: "t" }), targets[0]!],
+      [gitlab({ token: "t" }), targets[0]!],
+      [jira({ baseUrl: "https://mon-equipe.atlassian.net", email: "robot@example.com", token: "t" }), targets[1]!],
+      [linear({ apiKey: "t" }), targets[2]!],
+    ] as const;
+    for (const [provider, target] of checks) expect(provider.parseAppTarget!(target)).toEqual(target);
+
+    const main = (parseJsonc(block!) as { target: object }).target;
+    const shown = new Set([main, ...targets].flatMap((target) => Object.keys(target)));
+    expect([...shown].sort()).toEqual(Object.keys(schema.definitions.target.properties).sort());
   });
 });
