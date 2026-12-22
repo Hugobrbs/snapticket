@@ -88,7 +88,7 @@ docker run --name snapticket-hub --network mon-reseau -v snapticket-data:/data \
   ghcr.io/hugobrbs/snapticket-hub:0.1
 ```
 
-- **La première version de l'image n'est pas encore publiée.** D'ici là, construisez-la depuis le dépôt, puis lancez `snapticket-hub` à la place de `ghcr.io/hugobrbs/snapticket-hub:0.1` : `docker build -f apps/hub/Dockerfile -t snapticket-hub .`
+- L'image est publique, pour amd64 et arm64, et signée : `gh attestation verify oci://ghcr.io/hugobrbs/snapticket-hub:0.1.0 --repo Hugobrbs/snapticket` vérifie qu'elle vient bien de ce dépôt.
 - Le volume `/data` garde la mémoire des tickets (doublons, « Mes retours ») entre deux redémarrages.
 - **Kubernetes** : le chart [`deploy/helm/snapticket-hub`](deploy/helm/snapticket-hub/values.yaml) installe le hub et whisper.cpp dans le même pod. Le Service est interne, sans Ingress, et une `NetworkPolicy` n'ouvre le hub qu'au back des apps listées dans `clients` (le réseau du cluster doit appliquer les NetworkPolicy). Créez d'abord le Secret des jetons :
 
