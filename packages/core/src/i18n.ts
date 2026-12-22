@@ -141,6 +141,7 @@ export interface Messages {
   reopened: string;
   actionError: string;
   toValidate: (count: number) => string;
+  toValidateHint: (count: number) => string;
   // Cahier de recette
   review: {
     title: string;
@@ -356,6 +357,10 @@ const fr: Messages = {
   reopened: "Ticket renvoyé en correction.",
   actionError: "L'action a échoué, réessayez.",
   toValidate: (count) => (count > 1 ? `${count} retours à valider` : "1 retour à valider"),
+  toValidateHint: (count) =>
+    count > 1
+      ? `${count} de vos retours sont prêts à valider. Cliquez, puis ouvrez « Mes retours ».`
+      : "Un de vos retours est prêt à valider. Cliquez, puis ouvrez « Mes retours ».",
   review: {
     title: "Recette",
     hint: "Les tickets à vérifier : critères d'acceptation, validation, questions et bugs",
@@ -582,6 +587,10 @@ const en: Messages = {
   reopened: "Ticket sent back for a fix.",
   actionError: "The action failed, please retry.",
   toValidate: (count) => (count > 1 ? `${count} items to validate` : "1 item to validate"),
+  toValidateHint: (count) =>
+    count > 1
+      ? `${count} of your reports are ready to validate. Click, then open “My feedback”.`
+      : "One of your reports is ready to validate. Click, then open “My feedback”.",
   review: {
     title: "Review",
     hint: "Tickets to check: acceptance criteria, sign-off, questions and bugs",

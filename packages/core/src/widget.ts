@@ -19,7 +19,7 @@ import {
 import { captureViewport, preloadCapture, type Screenshot } from "./capture";
 import { acquireRecorder, collectEnvironment, redactUrl, type Recorder } from "./context";
 import type { DictationResult, DictationSession } from "./dictation";
-import { applyStyles, h, icon, ICONS, inComposition, leave, pageNonce, trapFocus, TYPE_ICONS, reveal } from "./dom";
+import { applyStyles, clearTip, h, icon, ICONS, inComposition, leave, pageNonce, setTip, trapFocus, TYPE_ICONS, reveal } from "./dom";
 import { deepElementAt, describeElement, hoverLabel } from "./element";
 import { messages, resolveLocale, type Messages } from "./i18n";
 import { cleanMetadata, clip, LIMITS } from "./limits";
@@ -291,7 +291,7 @@ export class Widget {
     applyStyles(this.root, styles, this.nonce);
     for (const type of HOST_EVENTS) this.host.addEventListener(type, stopPropagation, { passive: true });
 
-    // Point « à valider » : posé sur le lanceur quand un ticket attend l'avis du testeur.
+    // Nombre « à valider » : posé sur le lanceur quand un ticket attend l'avis du testeur.
     this.launcherDot = h("span", { class: "launcher-dot", hidden: true, "aria-hidden": "true" });
     this.launcherText = h("span", {}, this.t.launcher);
     this.launcherCount = h("span", { class: "launcher-count", hidden: true, "aria-hidden": "true" });
@@ -1706,9 +1706,15 @@ export class Widget {
     this.launcherText.textContent = parked ? t.resume : t.launcher;
     this.launcherCount.textContent = String(shots);
     this.launcherCount.hidden = !shots;
-    this.launcherDot.hidden = this.toValidate === 0;
+    const waiting = this.toValidate;
+    this.launcherDot.hidden = waiting === 0;
+    this.launcherDot.textContent = waiting > 9 ? "9+" : String(waiting);
+    if (this.launcher) {
+      if (waiting) setTip(this.launcher, t.toValidateHint(waiting));
+      else clearTip(this.launcher);
+    }
     const label = parked ? t.resumeLabel(shots) : t.launcher;
-    this.launcher?.setAttribute("aria-label", this.toValidate ? `${label} (${t.toValidate(this.toValidate)})` : label);
+    this.launcher?.setAttribute("aria-label", waiting ? `${label} (${t.toValidate(waiting)})` : label);
     // Un seul retour à la fois : la dictée attend que celui-ci soit envoyé ou abandonné.
     if (this.dictateButton) this.dictateButton.hidden = !!parked;
   }
