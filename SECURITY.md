@@ -13,10 +13,12 @@ Seule la dernière version publiée reçoit des correctifs.
 
 ## Modèle de menace
 
-Le endpoint des rapports est public : il est joignable depuis le navigateur de n'importe qui. Snapticket considère donc tout rapport comme écrit par un attaquant.
+Le hub ne répond qu'au réseau interne ; les testeurs l'atteignent par le back de l'app. Mais un rapport est écrit dans un navigateur, et une route d'app sans hub peut être publique. Snapticket considère donc tout rapport comme écrit par un attaquant.
 
 | Risque | Protection |
 |---|---|
+| Hub exposé sur Internet par erreur (Ingress, tunnel, port publié) | Toutes ses routes refusent (`403`) une connexion depuis une adresse publique, et une requête où un proxy a noté un visiteur public ou une valeur illisible. Aucun réglage ne lève ce contrôle, et le hub ne démarre pas sur une adresse publique. Limite : un équilibreur TCP qui masque l'adresse du visiteur sans l'écrire est invisible pour le hub ; une NetworkPolicy ferme ce cas. |
+| Relais ouvert à tous | `createRelay` exige `authorize` et ne transmet rien sans lui, sauf le script du widget, identique pour tous. |
 | Vol du jeton de l'outil de tickets | Le jeton reste côté serveur (hub ou route de l'app). Il n'est jamais envoyé au navigateur ni écrit dans les tickets. |
 | Consignes injectées dans un agent (prompt injection) | L'agent n'est assigné que si l'auteur est vérifié (SSO, Cloudflare Access, session de l'app). En tête de chaque ticket, un avertissement rappelle à l'agent que le contenu est une donnée à analyser. Seule la consigne de l'équipe (`dictationBrief`, écrite dans la config du serveur, jamais par une app) passe avant cet avertissement. Tout le texte du testeur (description, dictée, légendes) vient après, échappé et borné : il ne peut ni imiter la consigne ni les repères « → Capture N », écrits par le serveur. |
 | Markdown malveillant (pixel espion, lien caché, faux titre, mention, HTML) | Le texte libre est échappé, les valeurs techniques passent en code, et le seul lien est l'URL de la page, normalisée. |
@@ -32,7 +34,7 @@ Le endpoint des rapports est public : il est joignable depuis le navigateur de n
 | Données personnelles dans la capture ou le contexte | Les mots de passe, cartes bancaires, codes à usage unique et `[data-snap-mask]` sont masqués sur la capture, et leur texte n'est jamais envoyé. Les jetons sont retirés des URL et des messages console. Le testeur voit tout ce qui part, et peut retirer la capture. |
 | Lecture ou modification des tickets d'un autre testeur (« Mes retours », valider, rouvrir) | Chaque navigateur a une clé aléatoire de 256 bits. Le serveur n'en garde que l'empreinte SHA-256 et ne montre à une clé que ses propres tickets. Le serveur vérifie le statut du ticket avant de le valider ou de le rouvrir. |
 | Commentaire, validation ou réouverture qui relance un agent | Pour un auteur non vérifié, le commentaire est posté sans déclencher l'agent, et la réouverture ne relance aucune exécution. |
-| Lecture des tickets par le cahier de recette (`?action=review…`) | Il montre la description et les commentaires des tickets : `403` pour un auteur non vérifié, sauf `allowUnverifiedReview` dans la config du serveur. Seuls répondent les tickets du projet qui sont dans la colonne ou déjà recettés ; les autres répondent `404`, comme un ticket inconnu. Une app ne choisit le projet et la colonne lus que dans les listes du serveur (`appTarget.projectIds` et `reviewStatuses`, vide par défaut). Ces listes valent pour toutes les apps d'une même entrée : pour isoler deux projets, donnez à chacun son entrée dans `projects`. |
+| Lecture des tickets par le cahier de recette (`?action=review…`) | Il montre la description et les commentaires des tickets : le hub, fermé à Internet, l'ouvre à ceux qui ont accès à l'app, sauf avec `allowUnverifiedReview: false` ou `origins: ["*"]` ; dans une route sans hub, `403` pour un auteur non vérifié, sauf `allowUnverifiedReview: true`. Seuls répondent les tickets du projet qui sont dans la colonne ou déjà recettés ; les autres répondent `404`, comme un ticket inconnu. Une app ne choisit le projet et la colonne lus que dans les listes du serveur (`appTarget.projectIds` et `reviewStatuses`, vide par défaut). Ces listes valent pour toutes les apps d'une même entrée : pour isoler deux projets, donnez à chacun son entrée dans `projects`. |
 | Agent appelé depuis le cahier de recette | Question et bug n'appellent l'agent que pour un auteur vérifié (ou avec `allowUnverifiedAgent`). La mention et une consigne fixe sont écrites par le serveur, avant l'avertissement ; le texte du testeur vient après, échappé : il ne peut ni mentionner un agent ni imiter un verdict. |
 | Contenu d'un ticket affiché dans le widget | Le Markdown est rendu sans aucun HTML : texte posé tel quel, liens `http(s)` seulement, images remplacées par un lien (rien n'est chargé depuis la page). |
 | Requêtes de consultation forgées depuis un autre site | Elles exigent un `Content-Type: application/json` ou un en-tête dédié : le navigateur fait donc un préflight CORS, refusé hors des origines autorisées. Elles ont leur propre limite de débit. |
@@ -48,18 +50,19 @@ Le endpoint des rapports est public : il est joignable depuis le navigateur de n
 Une app peut régler dans son `snapticket.config.json` où et comment ses tickets sont créés, si le hub l'autorise. Trois réglages restent toujours dans la config du serveur, même avec un outil maison qui accepterait tout :
 - **`dictationBrief`** : c'est le seul texte placé avant l'avertissement « donnée, pas consigne », donc lu par l'agent comme une consigne de l'équipe. Venu du navigateur, il donnerait à n'importe qui le moyen de piloter l'agent : l'avertissement ne protégerait plus rien.
 - **`allowUnverifiedAgent`** : il lève la règle « agent seulement pour un auteur vérifié ». Le laisser à l'app, c'est laisser l'attaquant décider s'il peut lancer l'agent.
-- **`allowUnverifiedReview`** : il ouvre la lecture des tickets de la colonne à n'importe qui.
+- **`allowUnverifiedReview`** : il ouvre la lecture des tickets de la colonne sans vérifier l'auteur.
 
 Pour la même raison, `allowPublicScreenshots` (GitHub) et `assignees` (assigner Copilot lance un agent) restent au serveur. Le ticket ne garde que la part choisie par l'app : un réglage durci dans le hub s'applique aussi aux tickets déjà créés.
 
 ## Bonnes pratiques de déploiement
 
 - Lister des origines précises (`https://recette.app.fr`), pas `"*"`.
-- Exiger des auteurs vérifiés : `requireIdentity` avec `jwt` ou `cloudflareAccess` dans le hub, ou `identify` dans une route serveur. À défaut, garder le hub sur un réseau fermé.
+- Exiger des auteurs vérifiés : `requireIdentity` avec `jwt` ou `cloudflareAccess` dans le hub, ou `identify` dans une route serveur.
+- Ne donner au hub ni Ingress, ni port publié, et réserver le relais de l'app aux utilisateurs connectés.
 - Donner aux jetons `jwt` une durée de quelques minutes, et garder `SNAPTICKET_JWT_SECRET` hors du front et du dépôt.
-- Garder `allowUnverifiedAgent` et `allowUnverifiedReview` désactivés, sauf sur un hub fermé (VPN, réseau privé).
+- Garder `allowUnverifiedAgent` désactivé, sauf si seule l'équipe peut ouvrir l'app. Mettre `allowUnverifiedReview` à `false` si des personnes extérieures y ont accès.
 - N'activer `appTarget` qu'avec des auteurs vérifiés, et le limiter aux projets concernés avec `projectIds`.
-- Régler `trustProxy` sur le nombre exact de proxys devant le hub, ou `ipHeader` sur l'en-tête de votre plateforme.
+- Régler `trustProxy` à `true` derrière le relais de l'app, ou sur le nombre exact de proxys internes devant le hub.
 - Ne jamais utiliser `"provider": "memory"` en production : le hub le refuse quand `NODE_ENV=production`.
 - Donner au compte du hub le minimum de droits : un membre dédié, limité aux projets concernés (jeton GitHub à grain fin, jeton de projet GitLab…).
 - Sur GitHub, garder `allowPublicScreenshots` désactivé pour un dépôt public : les captures seraient visibles de tous.

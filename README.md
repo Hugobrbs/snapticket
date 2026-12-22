@@ -19,12 +19,14 @@ Côté testeur :
 - Le widget reste utilisable dans les modales, menus, popovers et en plein écran de l'app.
 
 ```
-App en recette ──(widget)──▶ Hub Snapticket ──(jeton, côté serveur)──▶ Multica, GitHub, GitLab, Jira, Linear
+Widget ──▶ back de l'app ──(réseau interne)──▶ Hub Snapticket ──(jeton)──▶ Multica, GitHub, GitLab, Jira, Linear
 ```
+
+**Le hub n'est jamais sur Internet** : il ne répond qu'au réseau interne, et refuse le reste. Seuls ceux qui peuvent ouvrir l'app en recette l'atteignent, par elle.
 
 Marche avec n'importe quel front : React, Next.js, Vue, Nuxt, Angular, Svelte, Solid, Astro, ou une simple page HTML.
 
-**Sommaire** : [Déployer le hub](#1-déployer-le-hub) · [Ajouter le widget](#2-ajouter-le-widget) · [Config dans le projet](#config-dans-le-projet) · [Activer en préprod](#3-activer-seulement-en-préprod) · [Agent, identité et sécurité](#4-agent-multica-identité-et-sécurité) · [Config du hub](#5-configuration-complète-du-hub) · [Dictée](#6-dictée-transcrite-par-le-hub)
+**Sommaire** : [Déployer le hub](#1-déployer-le-hub) · [Relier l'app au hub](#relier-lapp-au-hub) · [Ajouter le widget](#2-ajouter-le-widget) · [Config dans le projet](#config-dans-le-projet) · [Activer en préprod](#3-activer-seulement-en-préprod) · [Agent, identité et sécurité](#4-agent-multica-identité-et-sécurité) · [Config du hub](#5-configuration-complète-du-hub) · [Dictée](#6-dictée-transcrite-par-le-hub)
 
 ### Qui règle quoi
 
@@ -33,7 +35,8 @@ Un seul hub sert toutes les apps. Chaque app garde ses réglages dans son propre
 | Où | Quoi | Visible dans le navigateur |
 |---|---|---|
 | `snapticket.config.json`, versionné dans l'app | Tout ce qui est propre au projet : bouton, charte, types de retour, captures, dictée, projet Multica, colonnes, priorités et labels | Oui : aucun secret dedans |
-| Environnement de l'app | L'adresse du hub (absente : pas de widget) et le nom de l'environnement | Oui |
+| Environnement de l'app | Le chemin du relais vers le hub (absent : pas de widget) et le nom de l'environnement | Oui |
+| Back de l'app | La route qui relaie vers le hub, pour les utilisateurs connectés | Non |
 | Config du hub | Sites autorisés, projets que les apps peuvent viser, vérification des auteurs, limites de débit, whisper-server | Non |
 | Environnement du hub | Le jeton de l'outil de tickets | Non |
 
@@ -53,6 +56,7 @@ Le hub reçoit les retours et crée les tickets. Il garde le jeton Multica : le 
     "workspace": "mon-equipe",
     "webUrl": "https://multica.example.com"
   },
+  "trustProxy": true,
   "projects": {
     "mon-app": {
       "origins": ["https://preprod.mon-app.fr"],
@@ -66,14 +70,15 @@ Le hub reçoit les retours et crée les tickets. Il garde le jeton Multica : le 
 ```
 
 ```bash
-docker run -p 3000:3000 -v snapticket-data:/data \
+# Sur le réseau Docker du back de l'app, sans -p : aucun port ouvert sur la machine.
+docker run --name snapticket-hub --network mon-reseau -v snapticket-data:/data \
   -e MULTICA_TOKEN=mul_xxx -e SNAPTICKET_CONFIG_JSON="$(cat snapticket.json)" \
   ghcr.io/hugobrbs/snapticket-hub:0.1
 ```
 
 - **La première version de l'image n'est pas encore publiée.** D'ici là, construisez-la depuis le dépôt, puis lancez `snapticket-hub` à la place de `ghcr.io/hugobrbs/snapticket-hub:0.1` : `docker build -f apps/hub/Dockerfile -t snapticket-hub .`
 - Le volume `/data` garde la mémoire des tickets (doublons, « Mes retours ») entre deux redémarrages.
-- **Kubernetes** : un Deployment d'une seule réplique, le jeton dans un Secret, la config dans une ConfigMap montée en fichier (`SNAPTICKET_CONFIG=/config/snapticket.json`), un volume persistant sur `/data` et une Ingress HTTPS. Le hub peut appeler l'API Multica par son adresse interne au cluster.
+- **Kubernetes** : un Deployment d'une seule réplique, le jeton dans un Secret, la config dans une ConfigMap montée en fichier (`SNAPTICKET_CONFIG=/config/snapticket.json`), un volume persistant sur `/data` et un Service `ClusterIP`. **Pas d'Ingress.** Le hub peut appeler l'API Multica par son adresse interne au cluster.
 
 **Viser le bon Multica :**
 
@@ -97,14 +102,59 @@ docker run --rm -p 127.0.0.1:3000:3000 -e HOST=0.0.0.0 -e SNAPTICKET_ALLOW_MEMOR
 
 Ce mode n'a pas d'authentification : l'image le refuse sans `SNAPTICKET_ALLOW_MEMORY=1`, à réserver aux essais locaux. Retirez aussi `target` du fichier de config de l'app, qui ne vaut que pour un vrai outil.
 
+### Relier l'app au hub
+
+Le hub refuse (`403`) toute requête venue d'Internet, sans réglage pour l'éviter : connexion depuis une adresse publique, ou visiteur public noté par un proxy (Ingress, Cloudflare, tunnel). Le navigateur passe donc par l'app, sur un chemin comme `/snapticket/`, **réservé à ceux qui y ont accès**.
+
+**L'app est derrière nginx** : rien à coder. `auth_request` laisse passer les utilisateurs connectés ; il est inutile si toute l'app est déjà fermée par Cloudflare Access ou un VPN.
+
+```nginx
+# Le navigateur n'envoie pas Origin sur un GET de l'app vers elle-même : le hub attend l'adresse de l'app.
+map $http_origin $snapticket_origin { default $http_origin; "" https://preprod.mon-app.fr; }
+
+server {
+  # … votre configuration actuelle
+
+  location /snapticket/ {
+    auth_request /api/me;                     # une route de l'app qui répond 401 sans session
+    client_max_body_size 10m;
+    proxy_pass http://snapticket-hub:3000/;
+    proxy_set_header Origin $snapticket_origin;
+    proxy_set_header X-Snapticket-Client-Ip $remote_addr; # chaque testeur a sa limite de débit
+    # Le hub refuse les adresses publiques dans ces en-têtes. C'est auth_request qui protège ce chemin.
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header CF-Connecting-IP "";
+  }
+}
+```
+
+**Ou une route dans le back de l'app**, quel que soit le langage : elle vérifie la session, puis transmet au hub ([ce qu'elle doit transmettre](docs/reference.md#relais)). En Node, `createRelay` le fait.
+
+**Si le hub est dans un autre cluster que l'app** : reliez-les par un réseau privé (VPN, peering, équilibreur interne). Gardez de préférence un hub à côté de chaque app : lui peut appeler l'API Multica à distance.
+
+Un équilibreur TCP public qui masque l'adresse des visiteurs est la seule exposition que le hub ne voit pas. Sur Kubernetes, une NetworkPolicy ferme ce cas :
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: snapticket-hub }
+spec:
+  podSelector: { matchLabels: { app: snapticket-hub } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: mon-app-back } } }]
+      ports: [{ port: 3000 }]
+```
+
 ## 2. Ajouter le widget
 
-Le hub sert le widget sur `/snapticket.js` : rien à installer dans l'app, quelle que soit la stack.
+Le hub sert le widget sur `/snapticket.js`, et l'app le relaie : rien à installer, quelle que soit la stack.
 
-**React, Vue, Angular, Svelte…** : importez le fichier de config du projet, et chargez le script au démarrage de l'app, seulement si l'URL du hub est définie :
+**React, Vue, Angular, Svelte…** : importez le fichier de config du projet, et chargez le script au démarrage de l'app, seulement si le chemin du relais est défini :
 
 ```ts
-// main.ts : VITE_SNAPTICKET_URL n'est définie qu'en préprod
+// main.ts : VITE_SNAPTICKET_URL=/snapticket, définie seulement en préprod
 // (NEXT_PUBLIC_SNAPTICKET_URL avec Next.js, environment.snapticketUrl avec Angular…).
 import config from "../snapticket.config.json";
 
@@ -124,15 +174,17 @@ En TypeScript, déclarez le global une fois : `declare global { interface Window
 **Page HTML ou rendu serveur** (Symfony, Rails, Django, Laravel, WordPress…) : l'app sert le fichier de config, et la balise donne son chemin.
 
 ```html
-<script src="https://snapticket.example.com/snapticket.js"
-        data-endpoint="https://snapticket.example.com/v1/reports"
+<script src="/snapticket/snapticket.js"
+        data-endpoint="/snapticket/v1/reports"
         data-config="/snapticket.config.json" data-env="preprod" defer></script>
 ```
 
 - Le fichier n'est lu que sur l'origine de la page. Les autres `data-*` de la balise l'emportent sur lui.
 - Sans fichier de config, `data-project="mon-app"` suffit, avec une cible écrite dans le hub.
 
-Si l'app a une CSP, ajoutez le domaine du hub à `script-src` et `connect-src`.
+Tout reste sur le domaine de l'app : une CSP avec `'self'` dans `script-src` et `connect-src` suffit.
+
+**En local**, le hub tourne sur votre machine et le widget peut l'appeler directement : `VITE_SNAPTICKET_URL=http://localhost:3000`. De même sur un VPN, avec l'adresse interne du hub (Chrome peut demander au testeur la permission d'accéder au réseau local).
 
 ### Config dans le projet
 
@@ -143,7 +195,7 @@ Voici **toutes les options**. Seul `project` est obligatoire : le reste a une va
 ```jsonc
 // snapticket.config.json, à la racine de l'app (ou dans public/ avec data-config)
 {
-  "$schema": "https://snapticket.example.com/snapticket.schema.json", // autocomplétion, servie par le hub
+  "$schema": "https://raw.githubusercontent.com/Hugobrbs/snapticket/main/packages/core/snapticket.schema.json", // autocomplétion
   "project": "mon-app",            // clé du projet dans le hub (ou son entrée "*")
   "locale": "fr",                  // "fr" ou "en". Défaut : langue du navigateur
 
@@ -261,7 +313,7 @@ L'agent appelé est celui du ticket, sinon `target.agentId`. Quand le ticket rev
 
 **Côté hub**, la colonne doit être permise : `"appTarget": { "projectIds": […], "reviewStatuses": ["in_review"] }`.
 
-**Réservé aux auteurs vérifiés** (`jwt` ou `cloudflareAccess` dans le hub), car le volet montre le contenu des tickets. Sur un hub fermé, `allowUnverifiedReview` l'ouvre à tous, mais n'appelle aucun agent ([détail](docs/reference.md#cahier-de-recette)).
+**Aucune vérification à régler** : le hub ne répond qu'au réseau interne, donc le volet s'ouvre à tous ceux qui ont accès à l'app. `"allowUnverifiedReview": false` exige un auteur vérifié, et c'est le défaut avec `"origins": ["*"]`. L'agent, lui, n'est appelé que pour un auteur vérifié, ou avec `allowUnverifiedAgent` ([détail](docs/reference.md#cahier-de-recette)).
 
 ## 3. Activer seulement en préprod
 
@@ -274,7 +326,7 @@ Deux verrous indépendants :
 
 ### L'agent
 
-Le hub est joignable depuis le navigateur. Pour qu'un inconnu ne puisse pas donner de consignes à un agent, **l'agent n'est assigné que si l'auteur est vérifié**. On vérifie l'auteur avec `jwt` ou `cloudflareAccess` dans la config du hub ([ci-dessous](#vérifier-les-auteurs)), ou avec `identify` dans une route serveur. Les autres retours arrivent non assignés, pour un tri humain.
+Un retour est écrit dans un navigateur. Pour que personne ne puisse donner de consignes à un agent sans se nommer, **l'agent n'est assigné que si l'auteur est vérifié**. On vérifie l'auteur avec `jwt` ou `cloudflareAccess` dans la config du hub ([ci-dessous](#vérifier-les-auteurs)), ou avec `identify` dans une route serveur. Les autres retours arrivent non assignés, pour un tri humain.
 
 Par défaut :
 - un bug part en `todo` et lance l'agent ;
@@ -287,11 +339,12 @@ Tout se règle dans `target.routing` : par l'app dans son `snapticket.config.jso
 
 `snapticket.config.json` est public, comme tout le code d'un front. Il ne contient aucun secret : l'UUID d'un projet Multica ne donne accès à rien sans le jeton, et le jeton reste dans le hub.
 
-En revanche, **ce que l'app choisit, un visiteur peut le changer** avant l'envoi. Et `origins` arrête les autres sites web, pas un script lancé hors d'un navigateur, qui écrit l'origine qu'il veut. Sur un hub ouvert à tous, quelqu'un pourrait donc créer de faux tickets dans les projets permis, et voir le titre des tickets proches déjà signalés ou les commenter. Il ne peut ni lire le jeton, ni toucher aux réglages du hub, ni lancer l'agent sans auteur vérifié.
+En revanche, **ce que l'app choisit, un visiteur peut le changer** avant l'envoi. Et `origins` arrête les autres sites web, pas un script lancé hors d'un navigateur, qui écrit l'origine qu'il veut. Quelqu'un qui a accès à l'app ou au réseau interne pourrait donc créer de faux tickets dans les projets permis, et lire ou commenter les tickets proches et ceux de la recette. Il ne peut ni lire le jeton, ni toucher aux réglages du hub, ni lancer l'agent sans auteur vérifié.
 
-Avant d'exposer un hub :
+Le réseau interne est la première barrière. Les suivantes :
 
-- **Vérifiez les auteurs** : `"requireIdentity": true`, avec `jwt` ou `cloudflareAccess`. Sans preuve d'identité, plus rien ne passe : ni retour, ni titres de tickets, ni commentaire, ni dictée. Sinon, gardez le hub sur un réseau privé ou un VPN.
+- **Fermez le chemin du relais** aux utilisateurs connectés : sans ce contrôle, il rouvrirait le hub à Internet.
+- **Vérifiez les auteurs** si vous voulez savoir qui a écrit quoi : `"requireIdentity": true`, avec `jwt` ou `cloudflareAccess`. Sans preuve d'identité, plus rien ne passe : ni retour, ni titres de tickets, ni commentaire, ni dictée.
 - **Limitez les projets** : `"appTarget": { "projectIds": ["…"] }`. Avec `true`, une app peut viser tout projet accessible au jeton.
 - **Gardez la limite de débit** (`rateLimit`), active par défaut.
 - **Donnez au jeton le minimum de droits** : un compte dédié, membre des seuls projets concernés.
@@ -302,7 +355,7 @@ Le hub **refuse de démarrer** avec `"appTarget": true` si n'importe qui peut le
 
 Le hub ne connaît pas les comptes de votre app. Il lui faut donc une preuve, par ordre de simplicité :
 
-- **Cloudflare Access devant le hub** : `cloudflareAccess`, rien à coder.
+- **Cloudflare Access devant l'app** : `cloudflareAccess`, avec l'audience de l'app. Rien à coder : nginx transmet l'en-tête `Cf-Access-Jwt-Assertion` au hub.
 - **Un SSO (OIDC) dans l'app** : `"jwt": { "jwksUrl", "issuer", "audience" }`, et le widget envoie le jeton du SSO. Ce jeton doit porter `email` ou `name`.
 - **Une session classique** (cookie) : le back de l'app signe un jeton de quelques minutes pour l'utilisateur connecté, avec un secret partagé avec le hub.
 
@@ -332,7 +385,7 @@ Dans le front, le widget demande un jeton frais à chaque appel :
 
 ```ts
 init({
-  endpoint: "https://snapticket.example.com/v1/reports",
+  endpoint: "/snapticket/v1/reports",
   project: "mon-app",
   headers: async () => {
     const { token } = await (await fetch("/api/snapticket-token")).json();
@@ -404,7 +457,7 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
         "reopenStatus": "todo",        // statut d'un ticket rouvert par le testeur (« Toujours KO »). Défaut : todo
         // Cahier de recette (bouton « Recette ») : colonne à vérifier, puis où va le ticket. false : il ne bouge pas.
         "review": { "status": "in_review", "validatedStatus": "done", "bugStatus": "todo" },
-        "allowUnverifiedAgent": false, // true : l'agent reçoit aussi les retours d'auteurs non vérifiés. Dangereux si le hub est public
+        "allowUnverifiedAgent": false, // true : l'agent reçoit aussi les retours d'auteurs non vérifiés. À réserver aux apps que seule l'équipe peut ouvrir
       },
 
       // Retours dictés à la voix : consigne de l'équipe placée en tête du ticket, pour l'agent.
@@ -412,8 +465,9 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
       "dictationBrief": "Reformule la dictée en ticket : étapes, résultat attendu, résultat obtenu. Appuie-toi sur les captures.",
       // Libellé ajouté aux tickets dictés. Défaut : "dictée" (fr) ou "dictation" (en). false : aucun.
       "dictationLabel": "dictée",
-      // true : montre les tickets du cahier de recette sans vérifier l'auteur. À réserver à un hub fermé. Défaut : false
-      "allowUnverifiedReview": false,
+      // Cahier de recette ouvert à tous ceux qui ont accès à l'app. false : auteur vérifié exigé.
+      // Défaut : true, ou false avec "origins": ["*"]
+      "allowUnverifiedReview": true,
     },
 
     // Toute app sans entrée à son nom : un seul hub pour toute l'organisation, chaque app réglée par son
@@ -440,7 +494,7 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
     "issuer": "https://sso.example.com",
     "jwksUrl": "https://sso.example.com/.well-known/jwks.json",
   },
-  // true : refuse toute requête sans auteur vérifié. Conseillé dès que le hub est joignable d'Internet. Défaut : false
+  // true : refuse toute requête sans auteur vérifié. Défaut : false
   "requireIdentity": true,
 
   // Retours par IP et par projet. false : pas de limite. Défaut : 30 par 10 min.
@@ -454,17 +508,17 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
   // Compter environ 20 Mo de mémoire par retour en cours : 8 suffit pour un conteneur limité à 256 Mo.
   "maxConcurrent": 16,
 
-  // IP du client derrière un proxy (Ingress, nginx, Railway…) : true pour un proxy, ou leur nombre.
-  // Seulement si le hub n'est joignable que par ce proxy. Défaut : false (IP de la connexion).
-  "trustProxy": 1,
-  // Ou l'en-tête d'IP posé par la plateforme : "cf-connecting-ip" (Cloudflare), "fly-client-ip" (Fly.io).
-  // "ipHeader": "cf-connecting-ip",
+  // true quand les retours passent par l'app : la limite de débit compte par testeur (X-Snapticket-Client-Ip),
+  // pas pour toute l'app d'un coup. Derrière un proxy interne : leur nombre. Défaut : false (IP de la connexion).
+  "trustProxy": true,
+  // Ou l'en-tête d'IP posé par un proxy interne.
+  // "ipHeader": "x-real-ip",
 
   // Mémoire des tickets (doublons, « Mes retours ») sur disque. L'image Docker utilise /data.
   "dataDir": "/data",
 
-  // Mode memory seulement : URL publique du hub (liens vers les tickets) et nombre de tickets gardés.
-  "publicUrl": "https://snapticket.example.com",
+  // Mode memory seulement : URL du hub (liens vers les tickets) et nombre de tickets gardés.
+  "publicUrl": "http://localhost:3000",
   "memoryLimit": 200,
 
   // Dictée transcrite par le hub : whisper-server (whisper.cpp) à côté du hub. Le son de la dictée y passe
@@ -526,7 +580,7 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
 | `SNAPTICKET_CONFIG` ou `SNAPTICKET_CONFIG_JSON` | Chemin du fichier, ou son contenu. |
 | `MULTICA_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `JIRA_TOKEN`, `LINEAR_API_KEY` | Le secret de l'outil choisi. |
 | `MULTICA_CF_ACCESS_CLIENT_ID`, `MULTICA_CF_ACCESS_CLIENT_SECRET` | Service token, si l'API Multica est derrière Cloudflare Access. |
-| `PORT`, `HOST` | Écoute du hub. Défaut : `3000`, sur `0.0.0.0` (`127.0.0.1` en mode memory). |
+| `PORT`, `HOST` | Écoute du hub. Défaut : `3000`, sur `0.0.0.0` (`127.0.0.1` en mode memory). Une adresse publique est refusée. |
 | `SNAPTICKET_DATA_DIR` | Remplace `dataDir`. Vaut `/data` dans l'image Docker. |
 | `WHISPER_URL` (au choix) | URL de whisper-server, lue par `"transcription": { "url": "${WHISPER_URL}" }`. |
 
@@ -545,7 +599,7 @@ Sans réglage, la dictée compte sur le navigateur du testeur : la reconnaissanc
 services:
   hub:
     image: ghcr.io/hugobrbs/snapticket-hub:0.1
-    ports: ["3000:3000"]
+    # Aucun port publié : le back de l'app, sur le même réseau, appelle http://hub:3000
     environment:
       MULTICA_TOKEN: ${MULTICA_TOKEN}
       SNAPTICKET_CONFIG: /config/snapticket.json # avec "transcription": { "url": "${WHISPER_URL}" }

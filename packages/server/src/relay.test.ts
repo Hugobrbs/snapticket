@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { JPEG, makeCapture, makeReport, multipartFiles, PNG } from "./fixtures";
 import { attachClientIp } from "./http";
 import { createRelay } from "./relay";
@@ -19,6 +19,7 @@ describe("createRelay", () => {
   it("borne le corps même sans Content-Length (envoi par morceaux)", async () => {
     let called = false;
     const relay = createRelay({
+      authorize: () => true,
       target: "https://hub.test/v1/reports",
       maxBodyBytes: 1000,
       fetch: async () => {
@@ -36,28 +37,31 @@ describe("createRelay", () => {
   });
 
   it("transmet l'IP établie par l'adaptateur, jamais un X-Forwarded-For du client, et le projet annoncé", async () => {
-    let seen: { ip: string | null; url: string } | undefined;
+    let seen: { ip: string | null; forwarded: string | null; url: string } | undefined;
     const relay = createRelay({
+      authorize: () => true,
       target: "https://hub.test/v1/reports",
       headers: { "CF-Access-Client-Id": "id" },
       fetch: async (input, init) => {
-        seen = { ip: new Headers(init?.headers).get("x-forwarded-for"), url: String(input) };
+        const headers = new Headers(init?.headers);
+        seen = { ip: headers.get("x-snapticket-client-ip"), forwarded: headers.get("x-forwarded-for"), url: String(input) };
         return Response.json({ id: "1" }, { status: 201 });
       },
     });
     const req = new Request("https://app.test/api/snapticket?project=demo", {
       method: "POST",
       body: "{}",
-      headers: { "content-type": "application/json", "x-forwarded-for": "6.6.6.6" },
+      headers: { "content-type": "application/json", "x-forwarded-for": "6.6.6.6", "x-snapticket-client-ip": "6.6.6.6" },
     });
     const res = await relay(attachClientIp(req, "198.51.100.7"));
     expect(res.status).toBe(201);
-    expect(seen).toEqual({ ip: "198.51.100.7", url: "https://hub.test/v1/reports?project=demo" });
+    expect(seen).toEqual({ ip: "198.51.100.7", forwarded: null, url: "https://hub.test/v1/reports?project=demo" });
   });
 
   it("transmet l'action, la clé du testeur, et « Mes retours » en GET", async () => {
     const seen: Array<{ method: string; url: string; key: string | null; origin: string | null; body: unknown }> = [];
     const relay = createRelay({
+      authorize: () => true,
       target: "https://hub.test/v1/reports",
       fetch: async (input, init) => {
         const headers = new Headers(init?.headers);
@@ -92,8 +96,40 @@ describe("createRelay", () => {
     expect(seen[1]).toMatchObject({ method: "POST", url: "https://hub.test/v1/reports?project=demo&action=validate", key });
   });
 
+  it("authorize : obligatoire, et rien n'atteint le hub sans lui", async () => {
+    // @ts-expect-error authorize manque
+    expect(() => createRelay({ target: "https://hub.test/v1/reports" })).toThrow(/authorize/);
+    const doFetch = vi.fn(async () => Response.json({}));
+    const relay = createRelay({ target: "https://hub.test/v1/reports", authorize: async (req) => req.headers.has("cookie"), fetch: doFetch });
+    const post = (headers = {}) => relay(new Request("https://app.test/snapticket/v1/reports?project=demo", { method: "POST", body: "{}", headers }));
+    expect((await post()).status).toBe(401);
+    expect((await relay(new Request("https://app.test/snapticket/v1/reports?project=demo&action=mine"))).status).toBe(401);
+    expect(doFetch).not.toHaveBeenCalled();
+    expect((await post({ cookie: "session=1" })).status).toBe(200);
+  });
+
+  it("transmet la dictée : moteur du hub en GET, langue du passage, attente demandée", async () => {
+    const seen: Array<[string | undefined, string, string | null]> = [];
+    const relay = createRelay({
+      target: "http://hub.test/v1/reports",
+      authorize: () => true,
+      fetch: async (input, init) => {
+        seen.push([init?.method, String(input), new Headers(init?.headers).get("x-snapticket-lang")]);
+        return Response.json({ error: "Busy" }, { status: 503, headers: { "retry-after": "2" } });
+      },
+    });
+    await relay(new Request("https://app.test/snapticket/v1/reports?project=demo&action=voice"));
+    const url = "https://app.test/snapticket/v1/reports?project=demo&action=transcribe";
+    const busy = await relay(new Request(url, { method: "POST", body: "RIFF", headers: { "content-type": "audio/wav", "x-snapticket-lang": "fr-FR" } }));
+    expect(busy.headers.get("retry-after")).toBe("2");
+    expect(seen).toEqual([
+      ["GET", "http://hub.test/v1/reports?project=demo&action=voice", null],
+      ["POST", "http://hub.test/v1/reports?project=demo&action=transcribe", "fr-FR"],
+    ]);
+  });
+
   it("refuse un GET qui n'est pas « Mes retours »", async () => {
-    const relay = createRelay({ target: "https://hub.test/v1/reports", fetch: async () => new Response("{}") });
+    const relay = createRelay({ authorize: () => true, target: "https://hub.test/v1/reports", fetch: async () => new Response("{}") });
     expect((await relay(new Request("https://app.test/api/snapticket?project=demo"))).status).toBe(405);
     expect((await relay(new Request("https://app.test/api/snapticket?action=similar"))).status).toBe(405);
   });
@@ -104,6 +140,7 @@ describe("createRelay : plusieurs captures et renvoi", () => {
     let seen: { attempt: string | null; type: string | null; files: Array<[string, number]>; report: unknown } | undefined;
     expect(JPEG.byteLength).not.toBe(PNG.byteLength); // l'ordre se lit aux tailles
     const relay = createRelay({
+      authorize: () => true,
       target: "https://hub.test/v1/reports",
       fetch: async (input, init) => {
         // Relu comme le ferait le hub : le corps relayé reste un multipart valide.
@@ -135,6 +172,7 @@ describe("createRelay : plusieurs captures et renvoi", () => {
   it("10 Mo par défaut : 5 captures d'environ 1,9 Mo passent, au-delà 413 sans appel au hub", async () => {
     let calls = 0;
     const relay = createRelay({
+      authorize: () => true,
       target: "https://hub.test/v1/reports",
       fetch: async () => {
         calls++;

@@ -62,6 +62,8 @@ jobs:
           for i in $(seq 1 20); do curl -fsS http://localhost:3000/health && exit 0; sleep 1; done
           docker logs hub
           exit 1
+      - name: Réseau interne seulement, et l'exemple nginx du README
+        run: bash apps/hub/nginx-check.sh
 
   # Parcours de recette dans de vrais navigateurs, sur les trois systèmes : les moteurs de Chrome, Firefox et
   # Safari (WebKit) sous Linux, Chrome et Firefox sous Windows, Chrome et Safari sous macOS.
