@@ -188,11 +188,13 @@ export const styles = /* css */ `
 }
 @media (prefers-reduced-motion: reduce) { .confetti { display: none; } }
 
-.review-section h3, .review-section summary { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; color: var(--st-muted); font-size: 12px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; }
-.review-section summary { cursor: pointer; list-style: none; }
-.review-section summary::-webkit-details-marker { display: none; }
-.review-section summary::before { content: ""; width: 6px; height: 6px; border: solid var(--st-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform 0.2s ease; }
-.review-section[open] summary::before { transform: rotate(45deg); }
+.review-section h3, .review-section h3 button { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; color: var(--st-muted); font-size: 12px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; }
+.review-section h3:has(button) { margin-bottom: 4px; }
+.review-section h3 button { width: 100%; margin: 0; padding: 4px 0; border: 0; border-radius: 6px; background: none; font-family: inherit; text-align: start; cursor: pointer; transition: color 0.2s ease; }
+.review-section h3 button:hover, .review-section h3 button[aria-expanded="true"] { color: var(--st-fg); }
+.review-section h3 button:focus-visible { outline: none; box-shadow: var(--st-focus); }
+.review-section h3 svg { width: 14px; height: 14px; margin-left: -2px; transform: rotate(-90deg); transition: transform 0.35s var(--st-spring); }
+.review-section h3 button[aria-expanded="true"] svg { transform: none; }
 .criteria { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .criterion {
   display: flex; align-items: flex-start; gap: 10px; padding: 10px 10px 10px 12px; border-radius: 12px;
@@ -243,6 +245,10 @@ export const styles = /* css */ `
 .reply-send[aria-busy="true"], .reply[inert] .reply-send { opacity: 1; scale: 1; }
 .reply-send svg { width: 16px; height: 16px; }
 .waiting { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; color: var(--st-muted); font-size: 13px; }
+.quota { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; color: var(--st-muted); font-size: 12px; line-height: 18px; animation: st-rise 0.4s var(--st-ease) both; }
+.quota svg { flex-shrink: 0; width: 14px; height: 14px; margin-top: 2px; }
+.quota.paused { padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--st-warning) 10%, transparent); color: var(--st-warning-text); }
+.review-foot .btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 .waiting i { display: inline-flex; gap: 4px; }
 .waiting i b { width: 6px; height: 6px; border-radius: 50%; background: var(--st-accent-text); animation: st-dot 1.2s ease-in-out infinite; }
 .waiting i b:nth-child(2) { animation-delay: 0.15s; }

@@ -104,6 +104,7 @@ function rebuild() {
     projects: { recette: { target: {}, appTarget: true } },
     locale: "fr",
     rateLimit: false,
+    discussion: {},
     identify: async () => ({ name: "Zoé", email: "zoe@example.com", verified: true, via: "SSO" }),
   });
   voice = createSnapticketHandler({

@@ -3,6 +3,9 @@ import type { Locale, Severity, TicketStatus, StepEntry } from "./types";
 export type AnnotationTool = "arrow" | "rect" | "text" | "blur";
 export type AnnotationColor = "red" | "yellow" | "blue" | "black";
 
+/** Durée courte : « 40 min », « 1 h », « 1 h 20 ». */
+export const span = (minutes: number) => (minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60}` : ""}`);
+
 export interface Messages {
   launcher: string;
   hint: string;
@@ -175,6 +178,9 @@ export interface Messages {
     agent: string;
     team: string;
     waiting: string;
+    /** Messages encore possibles avant une pause : raison, nombre, minutes à attendre une fois à zéro. */
+    quota: (reason: "hour" | "ticket" | "unanswered", left: number, minutes: number) => string;
+    alreadyAsked: string;
     answered: string;
     validate: string;
     validateAnyway: string;
@@ -317,10 +323,10 @@ const fr: Messages = {
   limit: {
     left: (count) => (count > 1 ? `${count} envois restants` : "1 envoi restant"),
     hint: (max, window, reset) =>
-      `${max} envois au plus par période de ${window} min, pour éviter les envois en rafale.${reset ? ` Le compteur repart à zéro dans ${reset} min.` : ""}`,
-    full: (minutes) => `Limite atteinte, ${minutes} min`,
-    queued: (minutes) => `Limite d'envois atteinte : votre retour est gardé, il partira tout seul dans ${minutes} min environ.`,
-    refused: (minutes) => `Limite d'envois atteinte. Réessayez dans ${minutes} min.`,
+      `${max} envois au plus ${window === 60 ? "par heure" : `par période de ${span(window)}`}, pour éviter les envois en rafale.${reset ? ` Le compteur repart à zéro dans ${span(reset)}.` : ""}`,
+    full: (minutes) => `Limite atteinte, ${span(minutes)}`,
+    queued: (minutes) => `Limite d'envois atteinte : votre retour est gardé, il partira tout seul dans ${span(minutes)} environ.`,
+    refused: (minutes) => `Limite d'envois atteinte. Réessayez dans ${span(minutes)}.`,
   },
   commented: (key) => (key ? `Ajouté au ticket ${key}` : "Ajouté au ticket existant"),
   mine: "Mes retours",
@@ -399,6 +405,13 @@ const fr: Messages = {
     agent: "Agent",
     team: "Équipe",
     waiting: "En attente de la réponse, elle s'affichera ici.",
+    quota: (reason, left, minutes) => {
+      const more = left > 1 ? `Encore ${left} messages possibles` : "Encore 1 message possible";
+      if (left) return reason === "unanswered" ? `${more} avant d'avoir une réponse.` : `${more} pour l'instant${reason === "ticket" ? " sur ce ticket" : ""}.`;
+      if (reason === "unanswered") return `Vos messages attendent une réponse. Vous pourrez écrire à nouveau dès qu'elle arrive, sinon dans ${span(minutes)}.`;
+      return `${reason === "ticket" ? "Beaucoup de messages sur ce ticket" : "Beaucoup de messages en une heure"} : vous pourrez écrire à nouveau dans ${span(minutes)}.`;
+    },
+    alreadyAsked: "Ce message est déjà envoyé, la réponse s'affichera ici.",
     answered: "Une réponse est arrivée.",
     validate: "Valider",
     validateAnyway: "Valider quand même",
@@ -534,10 +547,10 @@ const en: Messages = {
   targetGone: "This ticket can't be found, it may have been deleted. Choose another one, or remove it to create a ticket.",
   limit: {
     left: (count) => (count > 1 ? `${count} reports left` : "1 report left"),
-    hint: (max, window, reset) => `At most ${max} reports every ${window} min, to avoid floods.${reset ? ` The counter resets in ${reset} min.` : ""}`,
-    full: (minutes) => `Limit reached, ${minutes} min`,
-    queued: (minutes) => `Report limit reached: your feedback is kept and will be sent by itself in about ${minutes} min.`,
-    refused: (minutes) => `Report limit reached. Try again in ${minutes} min.`,
+    hint: (max, window, reset) => `At most ${max} reports ${window === 60 ? "per hour" : `every ${span(window)}`}, to avoid floods.${reset ? ` The counter resets in ${span(reset)}.` : ""}`,
+    full: (minutes) => `Limit reached, ${span(minutes)}`,
+    queued: (minutes) => `Report limit reached: your feedback is kept and will be sent by itself in about ${span(minutes)}.`,
+    refused: (minutes) => `Report limit reached. Try again in ${span(minutes)}.`,
   },
   commented: (key) => (key ? `Added to ticket ${key}` : "Added to the existing ticket"),
   mine: "My feedback",
@@ -616,6 +629,13 @@ const en: Messages = {
     agent: "Agent",
     team: "Team",
     waiting: "Waiting for the answer, it will show up here.",
+    quota: (reason, left, minutes) => {
+      const more = left > 1 ? `${left} more messages` : "1 more message";
+      if (left) return reason === "unanswered" ? `${more} possible before an answer.` : `${more} possible for now${reason === "ticket" ? " on this ticket" : ""}.`;
+      if (reason === "unanswered") return `Your messages are waiting for an answer. You can write again as soon as it arrives, or in ${span(minutes)}.`;
+      return `${reason === "ticket" ? "Many messages on this ticket" : "Many messages in an hour"}: you can write again in ${span(minutes)}.`;
+    },
+    alreadyAsked: "This message is already sent, the answer will show up here.",
     answered: "An answer has arrived.",
     validate: "Validate",
     validateAnyway: "Validate anyway",

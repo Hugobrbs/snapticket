@@ -267,8 +267,6 @@ export function dictate(host: DictationHost): DictationSession {
       name: host.movable,
       handle: ".dict-head",
       ignore: ".tip",
-      // En haut de l'écran, l'infobulle s'ouvre vers le bas.
-      onMoved: (top) => panel.classList.toggle("high", top < 130),
     });
 
   let engine: Engine = "local";
@@ -416,9 +414,8 @@ export function dictate(host: DictationHost): DictationSession {
   const about = (note: string) =>
     h(
       "button",
-      { class: "tip", type: "button", "aria-label": m.about, "aria-describedby": "st-dict-about" },
+      { class: "tip", type: "button", "aria-label": m.about, title: note },
       icon(ICONS.info),
-      h("span", { class: "tip-text", role: "tooltip", id: "st-dict-about" }, note),
     );
 
   const showListening = () => {

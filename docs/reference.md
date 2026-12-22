@@ -174,12 +174,13 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `maxScreenshots` | `5` | Captures par retour, de 1 à 20. |
 | `maxConcurrent` | `16` | Retours traités en même temps ; au-delà, `503` et le widget réessaie. Environ 20 Mo de mémoire par retour en cours au pire : `8` pour un conteneur limité à 256 Mo. |
 | `dataDir` | | Dossier où le hub écrit la mémoire des tickets (`tickets.jsonl`). Sans lui, doublons et « Mes retours » repartent de zéro à chaque redémarrage. L'image Docker utilise `/data`. Ignoré en mode memory. |
-| `lookupRateLimit` | 120 / 10 min | Recherche de tickets, « Mes retours » et lecture du cahier de recette, par IP et par projet. |
+| `lookupRateLimit` | 120 / 10 min | Recherche de tickets, « Mes retours », lecture et validations du cahier de recette, par IP et par projet. |
 | `locale` | `"en"` | Langue des tickets. |
 | `cloudflareAccess` | | `{ teamDomain, audience }` : auteur vérifié par le JWT Cloudflare Access. |
 | `jwt` | | `{ audience, issuer?, jwksUrl? }` : auteur vérifié par un jeton signé, envoyé dans `Authorization: Bearer …` (option `headers` du widget). Avec `jwksUrl` (et `issuer`, alors obligatoire) : jeton d'un SSO, signature asymétrique. Sans : jeton HS256 signé par le back de l'app avec `SNAPTICKET_JWT_SECRET`. Le jeton doit porter `exp`, l'audience, et `email` ou `name`. Voir [Vérifier les auteurs](../README.md#vérifier-les-auteurs). |
 | `requireIdentity` | `false` | Refuse toute requête sans auteur vérifié : retours, doublons, commentaires, « Mes retours », dictée (`401`). Demande `jwt` ou `cloudflareAccess`. |
-| `rateLimit` | 30 / 10 min | `{ max, windowMs }` par IP et par projet, ou `false`. Derrière `"*"`, chaque nom de projet a son compteur, et toutes ces apps partagent en plus, par IP, un plafond de 10 fois la limite : changer de nom ne la contourne pas. Le formulaire affiche les envois restants ; au-delà, le retour est gardé dans le navigateur et part tout seul. |
+| `discussion` | `{ perHour: 30, perTicket: 10, unanswered: 3 }` | Garde-fous des questions et réponses de la recette, qui appellent un agent : par heure et par testeur, sur un même ticket, et d'affilée sans réponse (tous testeurs confondus ; oubliés après une heure). Le volet affiche ce qui reste. Les bugs comptent dans `rateLimit`, les validations dans `lookupRateLimit`. `false` les désactive. |
+| `rateLimit` | 30 / heure | `{ max, windowMs }` par IP et par projet, ou `false`. Derrière `"*"`, chaque nom de projet a son compteur, et toutes ces apps partagent en plus, par IP, un plafond de 10 fois la limite : changer de nom ne la contourne pas. Le formulaire affiche les envois restants ; au-delà, le retour est gardé dans le navigateur et part tout seul. |
 | `trustProxy` | `false` | Nombre de proxys de confiance devant le hub (`true` = 1). L'IP retenue est celle que votre proxy ajoute à `X-Forwarded-For`, jamais celle écrite par le client. À `true` avec un [relais](#relais) : elle vient alors de `X-Snapticket-Client-Ip`. |
 | `ipHeader` | | En-tête d'IP posé par un proxy interne, comme `x-real-ip`. |
 | `publicUrl`, `memoryLimit` | | Mode memory : URL des liens, nombre de tickets gardés (200). |
@@ -241,7 +242,7 @@ Options du handler :
 - `maxScreenshots` : 5 captures par retour (1 à 20) ;
 - `maxConcurrent` : 16. Au pire, environ 2 × `maxBodyBytes` de mémoire par retour en cours : baissez-le sur une petite machine plutôt que les tailles ;
 - `projects.<clé>.dictationBrief`, `dictationLabel`, `appTarget` et `allowUnverifiedReview`, et l'entrée `projects["*"]` : comme dans le hub ;
-- `rateLimit`, `lookupRateLimit`, `clientIp`, `requireIdentity` ;
+- `rateLimit`, `lookupRateLimit`, `discussion`, `clientIp`, `requireIdentity` ;
 - `store` : mémoire des tickets. Par défaut `memoryStore()`, ou `fileStore(chemin)` importé depuis `@snapticket/server/file-store` (Node). `false` désactive doublons et « Mes retours » ;
 - `dedupe` : anti-doublon d'un renvoi du même rapport (file hors ligne, délai dépassé, 504 d'un proxy alors que le ticket a été créé). Valeurs :
   - `"memory"` : l'instance seulement ;

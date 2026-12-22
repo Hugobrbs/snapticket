@@ -21,13 +21,13 @@ import { createReportSchema, DEFAULT_MAX_CAPTURES, MAX_CAPTURES_LIMIT, type Repo
 import {
   createReviewCache,
   isReviewAction,
-  isReviewLookup,
   parseReviewRequest,
   reviewResponse,
   runReview,
   type ReviewAction,
   type ReviewContext,
 } from "./review";
+import { createDiscussionGuard, createRateLimiter, type DiscussionLimits } from "./rate-limit";
 import { foundTicket, MAX_FOUND, rankTickets, recordTicket } from "./search";
 import { memoryStore, type TicketStore } from "./store";
 import {
@@ -36,7 +36,7 @@ import {
   WAV_SAMPLE_RATE,
   type TranscriptionOptions,
 } from "./transcribe";
-import type { FoundTicket, Identity, Locale, ProjectConfig, Provider, Screenshot, TicketResult } from "./types";
+import type { FoundTicket, Identity, Locale, ProjectConfig, Provider, ReviewDetail, Screenshot, TicketResult } from "./types";
 
 // =============================================================================
 // Handler Fetch API : (Request) => Promise<Response>
@@ -86,9 +86,14 @@ export interface HandlerOptions<TTarget> {
   maxConcurrent?: number;
   /**
    * Limite par IP et par projet, comptée avant la lecture du corps (requêtes invalides comprises).
-   * Défaut : 30 requêtes par tranche de 10 minutes. false pour désactiver.
+   * Défaut : 30 requêtes par heure. false pour désactiver.
    */
   rateLimit?: { max: number; windowMs: number } | false;
+  /**
+   * Garde-fous des questions et réponses de la recette, qui appellent un agent : 30 par heure et par testeur,
+   * 10 sur un même ticket, 3 d'affilée sans réponse. false pour les désactiver (défaut si rateLimit vaut false).
+   */
+  discussion?: DiscussionLimits | false;
   /**
    * IP du client, pour la limite de débit. Défaut : l'IP de la socket posée par toNodeListener ;
    * sans elle, toutes les requêtes partagent un même compteur. Sur une plateforme qui écrase l'en-tête :
@@ -132,6 +137,7 @@ export interface HandlerOptions<TTarget> {
   /**
    * Limite des lectures (similar, mine), compteur séparé de la création : le widget les appelle souvent.
    * Défaut : 120 requêtes par tranche de 10 minutes (désactivée si rateLimit vaut false).
+   * Les validations et messages de la recette passent aussi par là, avant leurs propres garde-fous (discussion).
    * comment, validate et reopen partagent le compteur de la création (rateLimit).
    */
   lookupRateLimit?: { max: number; windowMs: number } | false;
@@ -192,7 +198,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     checkAppTargetOption(name, project.appTarget, options.provider.name, typeof options.provider.parseAppTarget === "function");
   }
   const maxConcurrent = options.maxConcurrent ?? 16;
-  const rateLimit = options.rateLimit === false ? false : (options.rateLimit ?? { max: 30, windowMs: 10 * 60_000 });
+  const rateLimit = options.rateLimit === false ? false : (options.rateLimit ?? { max: 30, windowMs: 3600_000 });
   const limiter = rateLimit === false ? null : createRateLimiter(rateLimit);
   const idempotency = createIdempotencyStore(options.idempotencyTtlMs ?? 24 * 3600_000);
   const dedupe = options.dedupe ?? "provider";
@@ -217,6 +223,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     onError,
   };
   const reviews: ReviewContext<TTarget> = { provider: options.provider, locale, cache: createReviewCache(), onError };
+  const discussionLimits = options.discussion ?? (options.rateLimit === false ? false : {});
+  const discussions = discussionLimits === false ? null : createDiscussionGuard(discussionLimits);
   const allOrigins = Object.values(options.projects).flatMap((p) => p.origins ?? []);
   let inFlight = 0;
   // Transcription : ses propres places et son propre compteur de débit, jamais ceux des rapports.
@@ -732,9 +740,10 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     const cors = check.cors;
     if (name === "search" ? !options.provider.addComment : !options.provider.review) return json({ error: "Not supported by the ticketing service" }, 501, cors);
 
-    const lookup = isReviewLookup(name);
-    if (!takeRate(lookup ? lookupLimiter : limiter, lookup ? jokerLookupLimiter : jokerLimiter, ipKey(getIp(request) ?? undefined), announced)) {
-      if (!lookup) return tooMany("Too many requests, retry later", announced, ipKey(getIp(request) ?? undefined), cors);
+    // Une validation n'appelle aucun agent, et une séance de recette en compte beaucoup : elle n'use pas les envois.
+    // Les messages ont leurs garde-fous, plus bas.
+    const ip = ipKey(getIp(request) ?? undefined);
+    if (!takeRate(lookupLimiter, jokerLookupLimiter, ip, announced)) {
       return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
     }
     if (!(request.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) {
@@ -768,6 +777,13 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       }
       const refused = reviewRefusal(project, app, verified);
       if (refused) return json({ error: refused.error }, refused.status, cors);
+      const ticketId = parsed.data.ticketId;
+      const discussion = ticketId ? discussions?.(verified?.email ?? ip, announced, ticketId) : undefined;
+      if (name === "review-question" && discussion && !discussion.take()) {
+        const quota = discussion.quota();
+        const retryInMs = Math.max(1000, quota.resetInMs);
+        return json({ error: "Too many messages, retry later", retryInMs, quota }, 429, { ...cors, "Retry-After": String(Math.ceil(retryInMs / 1000)) });
+      }
       const result = await runReview(
         reviews,
         name,
@@ -778,7 +794,11 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
         },
         parsed.data,
       );
-      return json(result.body, result.status, cors);
+      if (!discussion) return json(result.body, result.status, cors);
+      if (name === "review-question" && result.status !== 201) discussion.release();
+      if (result.status >= 400) return json(result.body, result.status, cors);
+      if (name === "review-ticket") discussion.seen((result.body as { ticket: ReviewDetail }).ticket.messages);
+      return json({ ...(result.body as object), quota: discussion.quota() }, result.status, cors);
     } finally {
       inFlight--;
     }
@@ -1006,45 +1026,6 @@ function corsHeaders(origin: string, credentials: boolean, requestedHeaders?: st
     "Access-Control-Allow-Headers": allowed.join(", "),
     "Access-Control-Max-Age": "600",
     Vary: requestedHeaders === undefined ? "Origin" : "Origin, Access-Control-Request-Headers",
-  };
-}
-
-const MAX_LIMITER_KEYS = 50_000;
-
-/** Fenêtre fixe par clé, mémoire bornée : purge des fenêtres expirées au plus une fois par fenêtre, puis éviction. */
-function createRateLimiter({ max, windowMs }: { max: number; windowMs: number }) {
-  const windows = new Map<string, { count: number; resetAt: number }>();
-  let nextPrune = 0;
-  return {
-    /** Sans rien compter. */
-    peek(key: string): { max: number; remaining: number; windowMs: number; resetInMs: number } {
-      const now = Date.now();
-      const entry = windows.get(key);
-      const open = entry !== undefined && entry.resetAt > now;
-      return { max, remaining: open ? Math.max(0, max - entry.count) : max, windowMs, resetInMs: open ? entry.resetAt - now : 0 };
-    },
-    take(key: string): boolean {
-      const now = Date.now();
-      let entry = windows.get(key);
-      if (!entry || entry.resetAt <= now) {
-        entry = { count: 0, resetAt: now + windowMs };
-        windows.delete(key);
-        windows.set(key, entry);
-      }
-      entry.count++;
-      if (windows.size > MAX_LIMITER_KEYS) {
-        if (now >= nextPrune) {
-          nextPrune = now + windowMs;
-          for (const [k, w] of windows) if (w.resetAt <= now) windows.delete(k);
-        }
-        // Toujours trop : on évince les plus anciennes (ordre d'insertion de la Map).
-        for (const k of windows.keys()) {
-          if (windows.size <= MAX_LIMITER_KEYS) break;
-          windows.delete(k);
-        }
-      }
-      return entry.count <= max;
-    },
   };
 }
 

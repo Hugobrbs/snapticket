@@ -1,4 +1,4 @@
-import { applyStyles, h, icon, ICONS, resize, reveal, stillness, TYPE_ICONS } from "./dom";
+import { applyStyles, h, icon, ICONS, resize, reveal, setTip, stillness, TYPE_ICONS } from "./dom";
 import { ApiError } from "./api";
 import type { Messages } from "./i18n";
 import { minutes } from "./limit";
@@ -85,7 +85,22 @@ const FAST_WINDOW_MS = 3 * 60_000;
 const SETTLE_MS = 900;
 const FOLLOW_MS = 1500;
 const LOCAL_ID = "local:";
+/** En dessous, le testeur voit combien de messages il lui reste. */
+const QUOTA_SHOWN = 3;
 const STEP = /^(given|when|then|and|but|[ée]tant donn[ée]e?s?|soit|quand|lorsque|alors|et|mais)(?=\s)/i;
+
+/** Deux lectures identiques ? Le temps à attendre baisse sans cesse : seules ses minutes affichées comptent. */
+const snapshot = ({ quota, ...d }: ReviewDetail) => JSON.stringify([d, quota && [quota.reason, quota.remaining, quota.remaining ? 0 : minutes(quota.resetInMs)]]);
+
+/** Derniers messages du testeur, encore sans réponse. */
+function unanswered(d: ReviewDetail): string[] {
+  const texts: string[] = [];
+  for (const { author, text } of [...d.messages].reverse()) {
+    if (author !== "tester") break;
+    texts.push(text.trim());
+  }
+  return texts;
+}
 
 export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focus(): void; destroy(): void } {
   const { t } = o;
@@ -101,6 +116,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
   let detail: ReviewDetail | null = null;
   let composing = false;
   let draftQuestion = "";
+  let described: { id: string; text: string; open: boolean; element: HTMLElement } | undefined;
   let sending = false;
   /** « Valider » a déjà demandé confirmation (un critère n'est pas conforme). */
   let confirming = false;
@@ -159,7 +175,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     fold.setAttribute("aria-expanded", String(!folded));
     const label = folded ? r.unfold : r.fold;
     fold.setAttribute("aria-label", label);
-    fold.title = label;
+    setTip(fold, label);
     const to = element.offsetHeight;
     if (typeof element.animate !== "function" || stillness() || from === to) return;
     // Près du bas de l'écran, le panneau remonte en s'ouvrant : move.ts suit sa hauteur à chaque image.
@@ -513,7 +529,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
   /** « Répondre » sous le dernier message de l'agent ou de l'équipe : la discussion continue sans en ouvrir une autre. */
   const replyForm = (d: ReviewDetail): HTMLElement | null => {
     const last = d.messages.at(-1);
-    if (!last || last.author === "tester" || d.state === "validated") return null;
+    if (!last || last.author === "tester" || d.state === "validated" || d.quota?.remaining === 0) return null;
     const label = r.reply(last.name ?? (last.author === "agent" ? r.agent : r.team));
     if (reply?.id !== last.id) {
       const input = h("textarea", { class: "input", name: "reply", maxlength: 5000, rows: 1, placeholder: label, "aria-label": label });
@@ -544,15 +560,44 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     return reply.form;
   };
 
+  /** Garde-fou : chaque message appelle un agent, le serveur en limite le nombre. Dit avant d'écrire, pas au refus. */
+  const quotaText = (d: ReviewDetail) =>
+    d.quota && d.quota.remaining < QUOTA_SHOWN ? r.quota(d.quota.reason, d.quota.remaining, minutes(d.quota.resetInMs)) : "";
+  const quotaNote = (d: ReviewDetail) => {
+    const note = d.state === "validated" ? "" : quotaText(d);
+    return note && h("p", { class: `quota${d.quota!.remaining ? "" : " paused"}` }, icon(d.quota!.remaining ? ICONS.info : ICONS.timer), h("span", {}, note));
+  };
+
+  /** Description du ticket, repliée ou non. Gardée d'un affichage à l'autre : son animation n'est pas coupée. */
+  const descriptionSection = (d: ReviewDetail): HTMLElement => {
+    const same = described?.id === d.id;
+    if (same && described!.text === d.description) return described!.element;
+    const open = same ? described!.open : d.criteria.length === 0;
+    const content = h("div", { id: "st-review-description", hidden: !open }, h("div", { class: "md" }, renderMarkdown(d.description || r.noDescription)));
+    const toggle = h(
+      "button",
+      { type: "button", "data-act": "description", "aria-expanded": open ? "true" : "false", "aria-controls": content.id },
+      icon(ICONS.expand),
+      t.description,
+    );
+    const section = { id: d.id, text: d.description, open, element: h("section", { class: "review-section" }, h("h3", {}, toggle), content) };
+    toggle.addEventListener("click", () => {
+      section.open = !section.open;
+      toggle.setAttribute("aria-expanded", String(section.open));
+      reveal(content, section.open);
+    });
+    described = section;
+    return section.element;
+  };
+
   function renderTicket(focus?: string) {
     const ticket = detail ?? current!;
     heading.textContent = ticket.title;
-    heading.title = ticket.title;
+    setTip(heading, ticket.title);
     subtitle.replaceChildren(...[ticket.key, ticket.statusLabel].filter(Boolean).join(" · "));
     back.hidden = false;
     badge.hidden = true;
     const scroll = body.scrollTop;
-    const opened = body.querySelector("details")?.open;
 
     if (!detail) {
       enter(`loading:${ticket.id}`, "forward");
@@ -580,11 +625,10 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       sent = "";
     }
     const writing = reply !== null && o.root.activeElement === reply.input;
-    const description = h("div", { class: "md" }, renderMarkdown(d.description || r.noDescription));
     body.replaceChildren(
       h("div", { class: "review-state" }, pill(d, changed), d.by && h("span", {}, r.by(d.by)), ticketLink(d as never, t)),
       d.criteria.length ? criteriaSection(d) : h("p", { class: "review-note" }, r.noCriteria),
-      h("details", { class: "review-section", open: opened ?? d.criteria.length === 0 }, h("summary", {}, t.description), description),
+      descriptionSection(d),
       ...(d.messages.length || d.state === "question"
         ? [
             h(
@@ -594,6 +638,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
               h("ul", { class: "thread" }, ...d.messages.map((message) => bubble(message, !known.has(message.id)))),
               d.state === "question" && h("p", { class: "waiting", role: "status" }, h("i", { "aria-hidden": "true" }, h("b"), h("b"), h("b")), r.waiting),
               replyForm(d),
+              quotaNote(d),
             ),
           ]
         : []),
@@ -645,7 +690,20 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       validate.replaceChildren(icon(ICONS.check), r.validateAnyway);
     });
     foot.replaceChildren(
-      h("button", { class: "btn", type: "button", "data-act": "ask", onclick: () => compose(true) }, icon(TYPE_ICONS.question!), r.ask),
+      h(
+        "button",
+        {
+          class: "btn",
+          type: "button",
+          "data-act": "ask",
+          // Pas « disabled » : le bouton garde le focus et dit pourquoi il ne répond pas.
+          "aria-disabled": d.quota?.remaining === 0 && "true",
+          title: d.quota?.remaining === 0 && quotaText(d),
+          onclick: () => (detail?.quota?.remaining === 0 ? tell(quotaText(detail), "warn") : compose(true)),
+        },
+        icon(TYPE_ICONS.question!),
+        r.ask,
+      ),
       h(
         "button",
         { class: failed ? "btn bug strong" : "btn bug", type: "button", "data-act": "bug", onclick: () => !sending && o.onBug(d, checked()) },
@@ -666,6 +724,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
   async function act(action: "validate" | "question", button: HTMLButtonElement, message?: string, replying = false) {
     if (sending || !detail) return;
     const d = detail;
+    if (message && unanswered(d).includes(message.trim())) return tell(r.alreadyAsked, "warn"); // l'agent a déjà été appelé
     sending = true;
     const restore = busy(button, replying ? "" : t.sending);
     foot.inert = true;
@@ -694,7 +753,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
         messages.push({ id: LOCAL_ID + requestId, author: "tester", outcome: "question", text: sent, createdAt: new Date().toISOString() });
         followUntil = performance.now() + FOLLOW_MS;
       }
-      detail = { ...d, messages, state: action === "validate" ? "validated" : "question" };
+      detail = { ...d, messages, state: action === "validate" ? "validated" : "question", quota: result.quota ?? d.quota };
       if (tickets) tickets = tickets.map((ticket) => (ticket.id === d.id ? { ...ticket, state: detail!.state } : ticket));
       resize(foot, renderTicket);
       // Dernier ticket de la liste : on fête la recette entière.
@@ -709,7 +768,10 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       sending = false;
       restore();
       const wait = error instanceof ApiError && error.retryInMs;
-      tell(wait ? t.limit.refused(minutes(wait)) : r.sendError, "warn");
+      // Refusé par un garde-fou : l'affichage le dit, avec le temps à attendre. Le texte écrit reste.
+      const quota = error instanceof ApiError ? error.quota : undefined;
+      if (quota) detail = { ...d, quota };
+      tell(quota ? quotaText(detail!) : wait ? t.limit.refused(minutes(wait)) : r.sendError, "warn");
     } finally {
       foot.inert = false;
       if (reply) reply.form.inert = false;
@@ -730,7 +792,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
         const next = await o.detail(id, signal);
         if (closed || signal.aborted) return;
         const answered = detail?.state === "question" && next.state === "answered";
-        if (detail && JSON.stringify(detail) === JSON.stringify(next)) {
+        if (detail && snapshot(detail) === snapshot(next)) {
           // Rien de neuf : ni le focus ni un texte sélectionné ne sont perdus. Seules les heures avancent.
           for (const time of Array.from(body.querySelectorAll("time"))) time.textContent = ago(time.dataset.at ?? "");
         } else {

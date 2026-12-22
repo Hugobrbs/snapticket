@@ -24,8 +24,6 @@ export const REVIEW_ACTIONS = ["review", "review-ticket", "review-validate", "re
 export type ReviewAction = (typeof REVIEW_ACTIONS)[number];
 
 export const isReviewAction = (name: string): name is ReviewAction => (REVIEW_ACTIONS as readonly string[]).includes(name);
-/** Lectures : comptées avec « Mes retours » et les doublons. */
-export const isReviewLookup = (name: ReviewAction | "search") => name === "search" || name === "review" || name === "review-ticket";
 
 const target = AppTargetSchema.optional();
 /** Identifiant de l'envoi, le même quand le testeur réessaie : le commentaire n'est posté qu'une fois. */

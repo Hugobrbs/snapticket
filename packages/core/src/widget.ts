@@ -27,6 +27,7 @@ import { buildMask } from "./mask";
 import { keepOnTop, type Layers } from "./layer";
 import { isRetryable, startOutbox, type OutboxRunner } from "./outbox";
 import { shieldEvents } from "./shield";
+import { tooltips } from "./tooltip";
 import { styles } from "./styles";
 import { SubmitError, sendReport, uuid } from "./submit";
 import { fingerprint, listReview, getReview, sendReview, type ReviewTicket } from "./review-api";
@@ -219,6 +220,7 @@ export class Widget {
   /** Top layer : au-dessus des modales, popovers et plein écran de l'app. */
   private readonly layers: Layers;
   private readonly stopShield: () => void;
+  private readonly stopTooltips: () => void;
   /** Décompte de la capture différée, en secondes. */
   private readonly delay: number;
   private readonly maxCaptures: number;
@@ -392,6 +394,7 @@ export class Widget {
       throw error;
     }
     this.stopShield = stopShield;
+    this.stopTooltips = tooltips(this.root);
     this.layers = layers;
     // Retour mis de côté par le widget précédent (options changées, nouvel init) : repris tel quel.
     if (stash?.key === this.stashKey) {
@@ -563,6 +566,7 @@ export class Widget {
     window.removeEventListener("keydown", this.onWindowKeydown, true);
     this.stopMoveDock?.();
     this.stopShield();
+    this.stopTooltips();
     this.layers.destroy();
     // L'enregistreur s'arrête quelques secondes plus tard, si aucun widget ne le reprend.
     this.recorder.stop();

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeReport, PNG } from "./fixtures";
 import { createSnapticketHandler, type HandlerOptions } from "./handler";
 import { renderReview, reviewText } from "./markdown";
@@ -409,5 +409,71 @@ describe("fournisseur memory", () => {
     expect((await act("review-ticket", { ticketId: "1" })).ticket).toMatchObject({ state: "answered", messages: [{ text: "Pourquoi ?" }, { author: "agent", text: "Parce que." }] });
     await act("review-validate", { ticketId: "1" });
     expect(provider.tickets[0]!.status).toBe("done");
+  });
+});
+
+describe("garde-fous des discussions", () => {
+  const ready = (options: Parameters<typeof setup>[0] = {}) => {
+    const t = setup(options);
+    for (let i = 1; i <= 12; i++) t.add(String(i));
+    return { ...t, ask: (ticketId: string, n: number) => t.act("review-question", { ticketId, message: `Question ${n}` }) };
+  };
+  beforeEach(() => void vi.useFakeTimers({ now: Date.parse("2026-01-01T10:00:30Z"), toFake: ["Date"] }));
+  afterEach(() => void vi.useRealTimers());
+
+  it("trois messages sans réponse, puis une pause jusqu'à la réponse de l'agent", async () => {
+    const t = ready();
+    expect((await t.act("review-ticket", { ticketId: "1" })).body.quota).toMatchObject({ remaining: 3, reason: "unanswered" });
+    expect((await t.ask("1", 1)).body.quota.remaining).toBe(2);
+    await t.ask("1", 2);
+    await t.ask("1", 3);
+    const refused = await t.ask("1", 4);
+    expect(refused).toMatchObject({ status: 429, body: { quota: { remaining: 0, reason: "unanswered" } } });
+    expect(refused.body.retryInMs).toBeGreaterThan(3500_000);
+    expect(t.comments["1"]).toHaveLength(3);
+    // Un autre ticket, une validation ou un bug restent possibles.
+    expect((await t.ask("2", 1)).status).toBe(201);
+    expect((await t.bug("1")).status).toBe(201);
+    expect((await t.act("review-validate", { ticketId: "3" })).status).toBe(201);
+    vi.setSystemTime(Date.now() + 60_000);
+    t.comments["1"]!.push({ id: "a", author_type: "agent", author_id: AGENT, content: "Voilà", created_at: new Date().toISOString() });
+    expect((await t.act("review-ticket", { ticketId: "1" })).body.quota.remaining).toBe(3);
+    expect((await t.ask("1", 5)).status).toBe(201);
+  });
+
+  it("un agent muet ne bloque pas la discussion plus d'une heure", async () => {
+    const t = ready();
+    for (let i = 0; i < 3; i++) await t.ask("1", i);
+    expect((await t.ask("1", 4)).status).toBe(429);
+    vi.setSystemTime(Date.now() + 3601_000);
+    expect((await t.ask("1", 5)).status).toBe(201);
+  });
+
+  it("un message qui n'est pas parti ne compte pas comme en attente", async () => {
+    const t = ready();
+    t.fail.add("POST /api/issues/1/comments");
+    for (let i = 0; i < 4; i++) expect((await t.ask("1", i)).status).toBe(502);
+    t.fail.clear();
+    expect((await t.ask("1", 5)).status).toBe(201);
+  });
+
+  it("limites par ticket et par heure, réglables, et désactivées avec false", async () => {
+    const perTicket = ready({ discussion: { unanswered: 50, perTicket: 2 } });
+    await perTicket.ask("1", 1);
+    await perTicket.ask("1", 2);
+    expect((await perTicket.ask("1", 3)).body.quota.reason).toBe("ticket");
+    expect((await perTicket.ask("2", 1)).status).toBe(201);
+    const perHour = ready({ discussion: { perHour: 2 } });
+    await perHour.ask("1", 1);
+    await perHour.ask("2", 1);
+    expect((await perHour.ask("3", 1)).body.quota.reason).toBe("hour");
+    const off = ready({ discussion: false });
+    for (let i = 0; i < 5; i++) expect((await off.ask("1", i)).status).toBe(201);
+    expect((await off.act("review-ticket", { ticketId: "1" })).body).not.toHaveProperty("quota");
+  });
+
+  it("une longue séance de validation n'use pas les envois", async () => {
+    const t = ready({ rateLimit: { max: 1, windowMs: 3600_000 } });
+    for (let i = 1; i <= 12; i++) expect((await t.act("review-validate", { ticketId: String(i) })).status).toBe(201);
   });
 });

@@ -184,9 +184,17 @@ test("ajouter à un ticket existant : trouvé par son numéro ou son titre, et r
 
 test("le formulaire dit combien d'envois il reste", async ({ page }) => {
   let remaining = 3;
-  await page.route("**/api/snapticket?*action=limits*", (route) => route.fulfill({ json: { reports: { max: 30, remaining, windowMs: 600_000, resetInMs: 240_000 } } }));
+  await page.route("**/api/snapticket?*action=limits*", (route) => route.fulfill({ json: { reports: { max: 30, remaining, windowMs: 3600_000, resetInMs: 240_000 } } }));
   await pick(page, kpi(page, "Masse salariale"));
   await expect(feedback(page).getByText("3 envois restants")).toBeVisible();
+  // Infobulle du widget : dès le survol, dans l'écran, et refermée en partant.
+  const tooltip = page.locator(".tooltip");
+  await feedback(page).getByText("3 envois restants").hover();
+  await expect(tooltip).toBeVisible({ timeout: 300 });
+  await expect(tooltip).toContainText("30 envois au plus par heure");
+  await expect(tooltip).toBeInViewport({ ratio: 1 });
+  await feedback(page).getByLabel("Titre").hover();
+  await expect(tooltip).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(feedback(page)).toHaveCount(0); // sa fermeture est animée
   remaining = 0;

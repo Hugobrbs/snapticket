@@ -97,7 +97,7 @@ test("dictée transcrite par le serveur : passages au fil de la parole, Terminer
   await page.getByRole("button", { name: "Dicter" }).click();
   await expect(pill(page)).toBeVisible();
   // Où va le son : dans une infobulle, au survol.
-  const about = pill(page).getByRole("tooltip", { includeHidden: true });
+  const about = page.locator(".tooltip");
   await expect(about).toBeHidden();
   await pill(page).getByRole("button", { name: "Où va le son ?" }).hover();
   await expect(about).toBeVisible();

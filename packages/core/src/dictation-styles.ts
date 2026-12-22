@@ -46,7 +46,15 @@ export const styles = /* css */ `
 .dictation > * { animation: st-rise 0.4s var(--st-ease) both; }
 .dictation > :nth-child(2) { animation-delay: 50ms; }
 .dictation > :nth-child(n + 3) { animation-delay: 100ms; }
-/* Infobulle : hors du cadre, du côté où il y a de la place. Le délai laisse la souris la rejoindre. */
+/* Icône d'aide : son texte s'ouvre dans l'infobulle du widget. */
+.tip { display: grid; place-items: center; width: 24px; height: 24px; margin: -2px 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--st-muted); transition: background 0.2s ease, color 0.2s ease; }
+.tip:hover, .tip:focus { background: var(--st-weak); color: var(--st-fg); }
+.tip svg { width: 16px; height: 16px; }
+.dict-time { margin-left: 0; }
+.dictation > * { animation: st-rise 0.4s var(--st-ease) both; }
+.dictation > :nth-child(2) { animation-delay: 50ms; }
+.dictation > :nth-child(n + 3) { animation-delay: 100ms; }
+/* Icône d'aide : son texte s'ouvre dans l'infobulle du widget. */
 .tip { display: grid; place-items: center; width: 24px; height: 24px; margin: -2px 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--st-muted); transition: background 0.2s ease, color 0.2s ease; }
 .tip:hover, .tip:focus { background: var(--st-weak); color: var(--st-fg); }
 .tip svg { width: 16px; height: 16px; }

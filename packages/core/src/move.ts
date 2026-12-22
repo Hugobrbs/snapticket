@@ -38,7 +38,6 @@ export interface MoveOptions {
   resize?: { width: number; height: number };
   /** false : l'élément reste à sa place (bandeau plein écran sur mobile). */
   enabled?: () => boolean;
-  onMoved?: (top: number) => void;
 }
 
 function readOffset(name: string): Offset {
@@ -97,7 +96,6 @@ export function movable(o: MoveOptions): () => void {
     if (!wanted.y && !wanted.h) shown.y = 0;
     element.style.setProperty("--st-mx", `${shown.x}px`);
     element.style.setProperty("--st-my", `${shown.y}px`);
-    o.onMoved?.(top + shown.y);
   };
 
   const moveTo = (next: Offset, save: boolean) => {

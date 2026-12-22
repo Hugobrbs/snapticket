@@ -1,4 +1,4 @@
-import { ApiError, call, list, safeUrl, text, type ApiContext } from "./api";
+import { ApiError, call, list, quotaOf, safeUrl, text, type ApiContext, type MessageQuota } from "./api";
 import { clip, LIMITS } from "./limits";
 import type { CheckedCriterion } from "./types";
 
@@ -31,6 +31,8 @@ export interface ReviewDetail extends ReviewTicket {
   description: string;
   criteria: Array<{ text: string; steps: string[] }>;
   messages: ReviewMessage[];
+  /** Messages encore possibles (absent : le serveur n'en limite pas le nombre). */
+  quota?: MessageQuota;
 }
 
 export interface ReviewOutcome {
@@ -40,6 +42,7 @@ export interface ReviewOutcome {
   agentNotified: boolean;
   /** Commentaire posté, mais la colonne n'a pas suivi. */
   incomplete: boolean;
+  quota?: MessageQuota;
 }
 
 export interface ReviewInput {
@@ -67,10 +70,11 @@ export async function listReview(ctx: ApiContext, target: Target, signal?: Abort
 }
 
 export async function getReview(ctx: ApiContext, target: Target, ticketId: string, signal?: AbortSignal): Promise<ReviewDetail> {
-  const payload = (await call(ctx, "review-ticket", { body: { target, ticketId }, signal })) as { ticket?: unknown } | null;
+  const payload = (await call(ctx, "review-ticket", { body: { target, ticketId }, signal })) as { ticket?: unknown; quota?: unknown } | null;
   const ticket = parseDetail(payload?.ticket);
   if (!ticket) throw new ApiError("Réponse inattendue", 200);
-  return ticket;
+  const quota = quotaOf(payload);
+  return { ...ticket, ...(quota && { quota }) };
 }
 
 export async function sendReview(ctx: ApiContext, target: Target, action: "validate" | "question", input: ReviewInput): Promise<ReviewOutcome> {
@@ -82,7 +86,7 @@ export async function sendReview(ctx: ApiContext, target: Target, action: "valid
       ...(input.requestId && { requestId: input.requestId }),
       ...(message && { message: clip(message, LIMITS.message) }),
       ...(input.criteria?.length && { criteria: input.criteria }),
-        ...(input.reply && { reply: true }),
+      ...(input.reply && { reply: true }),
     },
     // Commentaire, colonne et état : trois écritures dans l'outil de tickets.
     timeoutMs: 30_000,
@@ -93,7 +97,9 @@ export async function sendReview(ctx: ApiContext, target: Target, action: "valid
 export function parseOutcome(value: unknown): ReviewOutcome {
   const v = (value ?? {}) as Record<string, unknown>;
   const key = text(v.key, 50);
+  const quota = quotaOf(v);
   return {
+    ...(quota && { quota }),
     ...(key && { key }),
     ...(safeUrl(v.url) && { url: v.url }),
     agentNotified: v.agentNotified === true,

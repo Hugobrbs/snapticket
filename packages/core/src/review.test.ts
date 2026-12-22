@@ -368,3 +368,68 @@ describe("panneau de recette", () => {
     expect(sessionStorage.getItem("snapticket:review:app")).not.toContain("t2");
   });
 });
+
+describe("garde-fous et description", () => {
+  const quota = (remaining: number, reason = "unanswered") => ({ remaining, reason, resetInMs: remaining ? 0 : 40 * 60_000 });
+  let left: object | undefined;
+  beforeEach(() => {
+    left = undefined;
+    const inner = mock;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await inner(input as string, init);
+      return left && String(input).includes("review-ticket") ? Response.json({ ...(await res.json()), quota: left }) : res;
+    });
+  });
+
+  it("dit combien de messages restent, puis met la discussion en pause", async () => {
+    current = detail({ messages: [{ id: "m1", author: "tester", outcome: "question", text: "Pourquoi ?", createdAt: new Date().toISOString() }], state: "question" });
+    left = quota(2);
+    start();
+    await openTicket();
+    expect($(".quota").textContent).toBe("Encore 2 messages possibles avant d'avoir une réponse.");
+    // Le même message, sans réponse : pas renvoyé.
+    $<HTMLElement>('[data-act="ask"]').click();
+    type($<HTMLTextAreaElement>("textarea[name=question]"), " Pourquoi ? ");
+    $<HTMLFormElement>(".composer").requestSubmit();
+    await flush();
+    expect($(".review-notice").textContent).toContain("déjà envoyé");
+    expect(callsTo(mock, "review-question")).toHaveLength(0);
+    // Refus du serveur : la limite s'affiche, le texte reste.
+    writes = { status: 429, body: { error: "Too many messages", retryInMs: 2400_000, quota: quota(0) } };
+    type($<HTMLTextAreaElement>("textarea[name=question]"), "Et là ?");
+    $<HTMLFormElement>(".composer").requestSubmit();
+    await vi.waitFor(() => expect($(".review-notice").textContent).toContain("sinon dans 40 min"));
+    expect($<HTMLTextAreaElement>("textarea[name=question]").value).toBe("Et là ?");
+  });
+
+  it("limite atteinte : « Question » dit pourquoi, « Bug » et « Valider » restent possibles", async () => {
+    left = quota(0, "ticket");
+    start();
+    await openTicket();
+    const ask = $<HTMLElement>('[data-act="ask"]');
+    expect(ask.getAttribute("aria-disabled")).toBe("true");
+    ask.click();
+    expect($("textarea[name=question]")).toBeNull();
+    expect($(".review-notice").textContent).toContain("écrire à nouveau dans 40 min");
+    expect($('[data-act="bug"]').getAttribute("aria-disabled")).toBeNull();
+    expect($('[data-act="validate"]').getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("description repliée quand il y a des critères, et gardée ouverte par un rafraîchissement", async () => {
+    start();
+    await openTicket();
+    const toggle = () => $<HTMLElement>('[data-act="description"]');
+    const content = () => $("#st-review-description");
+    expect(content().hidden).toBe(true);
+    toggle().click();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(content().hidden).toBe(false);
+    current = detail({ messages: [{ id: "m2", author: "agent", text: "Voilà", createdAt: new Date().toISOString() }] });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect($(".bubble")).toBeTruthy());
+    expect(content().hidden).toBe(false);
+    toggle().click();
+    await vi.waitFor(() => expect(content().hidden).toBe(true)); // après son animation
+  });
+});
+

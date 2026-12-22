@@ -15,6 +15,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(
       el.addEventListener(name.slice(2).toLowerCase(), value as EventListener);
     } else if (name === "class") {
       el.className = String(value);
+    } else if (name === "title") {
+      setTip(el, String(value));
     } else {
       el.setAttribute(name, value === true ? "" : String(value));
     }
@@ -23,6 +25,13 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     if (child !== null && child !== undefined && child !== false) el.append(child);
   }
   return el;
+}
+
+/** Infobulle du widget (tooltip.ts), et son texte pour les lecteurs d'écran s'il n'est pas déjà le nom de l'élément. */
+export function setTip(el: HTMLElement, text: string) {
+  el.dataset.tip = text;
+  if (text === el.getAttribute("aria-label") || text === el.textContent) el.removeAttribute("aria-description");
+  else el.setAttribute("aria-description", text);
 }
 
 /** Icône SVG à partir d'un tracé statique (constantes du code, jamais de données). */

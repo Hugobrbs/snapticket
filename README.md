@@ -502,8 +502,11 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
   // true : refuse toute requête sans auteur vérifié. Défaut : false
   "requireIdentity": true,
 
-  // Retours par IP et par projet. false : pas de limite. Défaut : 30 par 10 min.
-  "rateLimit": { "max": 30, "windowMs": 600000 },
+  // Retours par IP et par projet. false : pas de limite. Défaut : 30 par heure.
+  "rateLimit": { "max": 30, "windowMs": 3600000 },
+  // Questions et réponses de la recette, qui appellent un agent : par heure et par testeur, sur un même ticket,
+  // et d'affilée sans réponse. false : pas de limite. Défaut : ces valeurs.
+  "discussion": { "perHour": 30, "perTicket": 10, "unanswered": 3 },
   // Consultations (recherche de tickets, recette, « Mes retours ») par IP et par projet. Défaut : 120 par 10 min.
   "lookupRateLimit": { "max": 120, "windowMs": 600000 },
 

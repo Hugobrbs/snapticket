@@ -168,7 +168,7 @@ describe("Ajouter à un ticket existant", () => {
 });
 
 describe("Limite d'envois", () => {
-  const limits = (remaining: number) => ({ limits: () => Response.json({ reports: { max: 30, remaining, windowMs: 600_000, resetInMs: 240_000 } }) });
+  const limits = (remaining: number) => ({ limits: () => Response.json({ reports: { max: 30, remaining, windowMs: 3600_000, resetInMs: 240_000 } }) });
   const pill = async (remaining: number) => {
     serve(limits(remaining));
     instance = init(options());
@@ -179,7 +179,8 @@ describe("Limite d'envois", () => {
 
   it("le formulaire dit ce qui reste, prévient quand il reste peu, puis combien attendre", async () => {
     expect((await pill(28)).querySelector("span")!.textContent).toBe("28 envois restants");
-    expect($(".limit").title).toContain("30 envois au plus par période de 10 min");
+    expect($(".limit").dataset.tip).toContain("30 envois au plus par heure");
+    expect($(".limit").title).toBe(""); // jamais l'infobulle du navigateur
     instance!.destroy();
     expect((await pill(1)).classList.contains("low")).toBe(true);
     expect($(".limit span").textContent).toBe("1 envoi restant");

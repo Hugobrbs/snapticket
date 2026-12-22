@@ -69,6 +69,8 @@ export class ApiError extends Error {
     readonly status: number,
     /** Limite d'envois atteinte (429) : temps à attendre. */
     readonly retryInMs?: number,
+    /** Trop de messages dans une discussion de recette : la limite atteinte. */
+    readonly quota?: MessageQuota,
   ) {
     super(message);
     this.name = "ApiError";
@@ -79,6 +81,20 @@ export class ApiError extends Error {
 export function retryDelayOf(payload: unknown): number | undefined {
   const ms = (payload as { retryInMs?: unknown } | null)?.retryInMs;
   return typeof ms === "number" && ms > 0 ? Math.min(ms, 86_400_000) : undefined;
+}
+
+/** Chaque message de recette appelle un agent : le serveur en limite le nombre. reason : la limite la plus proche. */
+export interface MessageQuota {
+  remaining: number;
+  resetInMs: number;
+  reason: "hour" | "ticket" | "unanswered";
+}
+
+export function quotaOf(payload: unknown): MessageQuota | undefined {
+  const v = (payload as { quota?: Partial<MessageQuota> | null } | null)?.quota;
+  if (!v || !Number.isFinite(v.remaining) || !Number.isFinite(v.resetInMs)) return undefined;
+  const reason = v.reason === "hour" || v.reason === "ticket" ? v.reason : "unanswered";
+  return { remaining: Math.max(0, v.remaining!), resetInMs: Math.max(0, v.resetInMs!), reason };
 }
 
 /** Langue de la dictée transcrite par le serveur (BCP 47). */
@@ -137,7 +153,7 @@ export async function call(ctx: ApiContext, action: Action, options: CallOptions
     const payload: unknown = await res.json().catch(() => null);
     if (!res.ok) {
       const error = (payload as { error?: unknown } | null)?.error;
-      throw new ApiError(typeof error === "string" ? error : `HTTP ${res.status}`, res.status, retryDelayOf(payload));
+      throw new ApiError(typeof error === "string" ? error : `HTTP ${res.status}`, res.status, retryDelayOf(payload), quotaOf(payload));
     }
     return payload;
   } finally {

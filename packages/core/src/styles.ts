@@ -963,6 +963,24 @@ textarea.input { border-radius: calc(var(--st-control-radius) + 2px); min-height
 .limit.full { background: color-mix(in srgb, var(--st-danger) 12%, transparent); color: var(--st-danger-text); }
 .limit.full i { color: var(--st-danger); }
 
+/* Infobulle (tooltip.ts) : couleurs inversées du widget, flèche du côté de l'élément. */
+.tooltip {
+  position: fixed; z-index: 2147483647; box-sizing: border-box; width: max-content; max-width: min(280px, calc(100vw - 16px)); padding: 4px 10px;
+  border-radius: 6px; background: var(--st-fg); color: var(--st-bg); font-size: 14px; font-weight: 400; line-height: 20px; text-align: start;
+  text-wrap: pretty; overflow-wrap: break-word; white-space: normal; pointer-events: none; user-select: none;
+  box-shadow: 0 12px 24px rgba(14, 18, 27, 0.06), 0 1px 2px rgba(14, 18, 27, 0.03);
+  transform-origin: var(--st-tip) 100%; animation: st-tip 0.15s ease-out both;
+}
+.tooltip i {
+  position: absolute; bottom: -4px; left: calc(var(--st-tip) - 4px); width: 8px; height: 8px; border-radius: 0 0 3px; background: inherit;
+  transform: rotate(45deg); clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+.tooltip[data-side="bottom"] { --st-tip-from: -8px; transform-origin: var(--st-tip) 0; }
+.tooltip[data-side="bottom"] i { top: -4px; bottom: auto; border-radius: 3px 0 0; clip-path: polygon(0 0, 100% 0, 0 100%); }
+.tooltip.leaving { animation: st-tip-out 0.12s ease-in both; }
+@keyframes st-tip { from { opacity: 0; transform: translateY(var(--st-tip-from, 8px)) scale(0.95); } }
+@keyframes st-tip-out { to { opacity: 0; transform: scale(0.95); } }
+
 @keyframes st-fade { from { opacity: 0; } }
 @keyframes st-fade-out { to { opacity: 0; } }
 @keyframes st-pop { from { opacity: 0; transform: translateY(12px) scale(0.86); } }

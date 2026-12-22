@@ -83,3 +83,30 @@ test("signale un bug dans le ticket existant, avec capture, sans créer de ticke
   expect(ticket.comments[0]).toContain("Le bouton reste actif");
   expect(ticket.comments[0]).toContain("- ❌ Liste vide");
 });
+
+test("la description se déplie et se replie en douceur", async ({ page }) => {
+  await open(page, /Exporter les commandes/);
+  const toggle = panel(page).getByRole("button", { name: "Description" });
+  const content = panel(page).locator("#st-review-description");
+  await expect(content).toBeHidden();
+  /** Hauteurs pendant l'animation : elles passent par des valeurs intermédiaires, toujours dans le même sens. */
+  const heights = () =>
+    content.evaluate(async (el) => {
+      const button = el.parentElement!.querySelector("button")!;
+      button.click();
+      const seen: number[] = [];
+      for (const start = performance.now(); performance.now() - start < 600; await new Promise(requestAnimationFrame)) seen.push((el as HTMLElement).offsetHeight);
+      return seen;
+    });
+  const opening = await heights();
+  const full = Math.max(...opening);
+  expect(full).toBeGreaterThan(20);
+  expect(opening.some((height) => height > 0 && height < full)).toBe(true);
+  expect(opening).toEqual([...opening].sort((a, b) => a - b));
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const closing = await heights();
+  expect(closing.some((height) => height > 0 && height < full)).toBe(true);
+  expect(closing.at(-1)).toBe(0);
+  await expect(content).toBeHidden();
+});
+
