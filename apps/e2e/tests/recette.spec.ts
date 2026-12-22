@@ -160,6 +160,8 @@ test("hors ligne : le retour part dès que le réseau revient, une seule fois", 
   const list = await tickets(request);
   expect(list).toHaveLength(1);
   expect(list[0]!.title).toContain("Le compteur de congés ne bouge pas");
-  // Premier essai perdu hors ligne : le serveur ne voit que le renvoi de la file, marqué comme tel.
-  expect(list[0]!.attempts).toEqual(["2"]);
+  // Premier essai perdu hors ligne : le serveur ne voit qu'un renvoi de la file, marqué comme tel. Son numéro
+  // est 2, ou 3 si la relecture de la file au démarrage est tombée pendant la coupure (machine lente).
+  expect(list[0]!.attempts).toHaveLength(1);
+  expect(["2", "3"]).toContain(list[0]!.attempts[0]);
 });

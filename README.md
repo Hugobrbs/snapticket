@@ -23,6 +23,19 @@ App en recette ──(widget)──▶ Hub Snapticket ──(jeton, côté serve
 
 Marche avec n'importe quel front : React, Next.js, Vue, Nuxt, Angular, Svelte, Solid, Astro, ou une simple page HTML.
 
+**Sommaire** : [Déployer le hub](#1-déployer-le-hub) · [Ajouter le widget](#2-ajouter-le-widget) · [Config dans le projet](#config-dans-le-projet) · [Activer en préprod](#3-activer-seulement-en-préprod) · [Agent, identité et sécurité](#4-agent-multica-identité-et-sécurité) · [Config du hub](#5-configuration-complète-du-hub) · [Dictée](#6-dictée-transcrite-par-le-hub)
+
+### Qui règle quoi
+
+Un seul hub sert toutes les apps. Chaque app garde ses réglages dans son propre code.
+
+| Où | Quoi | Visible dans le navigateur |
+|---|---|---|
+| `snapticket.config.json`, versionné dans l'app | Tout ce qui est propre au projet : bouton, charte, types de retour, captures, dictée, projet Multica, colonnes, priorités et labels | Oui : aucun secret dedans |
+| Environnement de l'app | L'adresse du hub (absente : pas de widget) et le nom de l'environnement | Oui |
+| Config du hub | Sites autorisés, projets que les apps peuvent viser, vérification des auteurs, limites de débit, whisper-server | Non |
+| Environnement du hub | Le jeton de l'outil de tickets | Non |
+
 ---
 
 ## 1. Déployer le hub
@@ -57,7 +70,7 @@ docker run -p 3000:3000 -v snapticket-data:/data \
   ghcr.io/hugobrbs/snapticket-hub:0.1
 ```
 
-- L'image est publiée à chaque version, pour amd64 et arm64, avec sa provenance signée. Pour la construire soi-même : `docker build -f apps/hub/Dockerfile -t snapticket-hub .`
+- **La première version de l'image n'est pas encore publiée.** D'ici là, construisez-la depuis le dépôt, puis lancez `snapticket-hub` à la place de `ghcr.io/hugobrbs/snapticket-hub:0.1` : `docker build -f apps/hub/Dockerfile -t snapticket-hub .`
 - Le volume `/data` garde la mémoire des tickets (doublons, « Mes retours ») entre deux redémarrages.
 - **Kubernetes** : un Deployment d'une seule réplique, le jeton dans un Secret, la config dans une ConfigMap montée en fichier (`SNAPTICKET_CONFIG=/config/snapticket.json`), un volume persistant sur `/data` et une Ingress HTTPS. Le hub peut appeler l'API Multica par son adresse interne au cluster.
 
@@ -73,77 +86,158 @@ docker run -p 3000:3000 -v snapticket-data:/data \
 
 **Un autre outil ?** Indiquez `"provider": "github"`, `"gitlab"`, `"jira"` ou `"linear"`, et passez son secret dans l'environnement (`GITHUB_TOKEN`, `GITLAB_TOKEN`, `JIRA_TOKEN` ou `LINEAR_API_KEY`). La cible de chaque projet est décrite dans la [référence](docs/reference.md#outils-de-tickets).
 
-Pour essayer sans aucun outil, utilisez `"provider": "memory"`. Les tickets s'affichent alors sur `http://localhost:3000/tickets`.
+**Essayer en local, sans outil de tickets** : le mode `memory` garde les tickets en mémoire et les affiche sur `http://localhost:3000/tickets`. Rien ne sort de la machine.
+
+```bash
+docker run --rm -p 127.0.0.1:3000:3000 -e HOST=0.0.0.0 -e SNAPTICKET_ALLOW_MEMORY=1 \
+  -e SNAPTICKET_CONFIG_JSON='{"provider":"memory","locale":"fr","projects":{"*":{"origins":["http://localhost:5173"]}}}' \
+  snapticket-hub
+```
+
+Ce mode n'a pas d'authentification : l'image le refuse sans `SNAPTICKET_ALLOW_MEMORY=1`, à réserver aux essais locaux. Retirez aussi `target` du fichier de config de l'app, qui ne vaut que pour un vrai outil.
 
 ## 2. Ajouter le widget
 
 Le hub sert le widget sur `/snapticket.js` : rien à installer dans l'app, quelle que soit la stack.
 
-**Page HTML ou rendu serveur** (Symfony, Rails, Django, Laravel, WordPress…) :
-
-```html
-<script src="https://snapticket.example.com/snapticket.js"
-        data-endpoint="https://snapticket.example.com/v1/reports"
-        data-project="mon-app" data-env="preprod" defer></script>
-```
-
-**React, Vue, Angular, Svelte…** : chargez le script au démarrage de l'app, seulement si l'URL du hub est définie, puis passez-lui l'utilisateur connecté :
+**React, Vue, Angular, Svelte…** : importez le fichier de config du projet, et chargez le script au démarrage de l'app, seulement si l'URL du hub est définie :
 
 ```ts
 // main.ts : VITE_SNAPTICKET_URL n'est définie qu'en préprod
 // (NEXT_PUBLIC_SNAPTICKET_URL avec Next.js, environment.snapticketUrl avec Angular…).
+import config from "../snapticket.config.json";
+
 const hub = import.meta.env.VITE_SNAPTICKET_URL;
 if (hub) {
   const script = Object.assign(document.createElement("script"), { src: `${hub}/snapticket.js` });
   script.onload = () => {
-    const snapticket = window.Snapticket.init({ endpoint: `${hub}/v1/reports`, project: "mon-app", env: "preprod" });
+    const snapticket = window.Snapticket.init({ ...config, endpoint: `${hub}/v1/reports`, env: "preprod" });
     auth.onChange((user) => snapticket.setUser(user && { name: user.name, email: user.email }));
   };
   document.head.append(script);
 }
 ```
 
-En TypeScript, déclarez le global une fois : `declare global { interface Window { Snapticket: any } }`.
+En TypeScript, déclarez le global une fois : `declare global { interface Window { Snapticket: any } }`, et activez `resolveJsonModule`.
+
+**Page HTML ou rendu serveur** (Symfony, Rails, Django, Laravel, WordPress…) : l'app sert le fichier de config, et la balise donne son chemin.
+
+```html
+<script src="https://snapticket.example.com/snapticket.js"
+        data-endpoint="https://snapticket.example.com/v1/reports"
+        data-config="/snapticket.config.json" data-env="preprod" defer></script>
+```
+
+- Le fichier n'est lu que sur l'origine de la page. Les autres `data-*` de la balise l'emportent sur lui.
+- Sans fichier de config, `data-project="mon-app"` suffit, avec une cible écrite dans le hub.
 
 Si l'app a une CSP, ajoutez le domaine du hub à `script-src` et `connect-src`.
 
 ### Config dans le projet
 
-Les réglages du widget et la cible des tickets peuvent vivre dans le code de chaque app, dans un `snapticket.config.json` versionné. Le hub reste unique pour toute l'organisation : une nouvelle app n'y change rien (entrée `"*"`, voir la [section 5](#5-configuration-complète-du-hub)).
+Tout ce qui est propre à une app vit dans son code, dans un `snapticket.config.json` versionné. Avec une entrée `"*"` dans le hub ([section 5](#5-configuration-complète-du-hub)), une nouvelle app ne demande aucun changement côté hub, tant que son adresse est couverte par `origins` et son projet par `appTarget`.
+
+Voici **toutes les options**. Seul `project` est obligatoire : le reste a une valeur par défaut, ou peut venir du hub pour `target`.
 
 ```jsonc
-// public/snapticket.config.json, servi par l'app
+// snapticket.config.json, à la racine de l'app (ou dans public/ avec data-config)
 {
   "$schema": "https://snapticket.example.com/snapticket.schema.json", // autocomplétion, servie par le hub
   "project": "mon-app",            // clé du projet dans le hub (ou son entrée "*")
-  "locale": "fr",
-  "position": "bottom-right",
-  "accentColor": "#45277F",
-  "maxCaptures": 5,                // le hub doit en accepter autant (maxScreenshots)
-  "dictation": { "lang": "fr-FR" },
-  "types": [{ "id": "bug", "severity": true }, { "id": "improvement" }, { "id": "idea" }, { "id": "question" }],
+  "locale": "fr",                  // "fr" ou "en". Défaut : langue du navigateur
+
+  // Bouton
+  "launcher": true,                // false : ouvrir depuis votre propre bouton, avec open()
+  "position": "bottom-right",      // bottom-right, bottom-left, top-right, top-left
+  "offset": { "x": 20, "y": 20 },  // distance aux bords, en pixels (à côté d'une bulle de chat, par exemple)
+  "zIndex": 2147483000,
+  "hotkey": "alt+shift+s",         // mod = Cmd sur macOS, Ctrl ailleurs. false : aucun raccourci
+
+  // Charte de l'app
+  "theme": "light",                // light, dark, ou auto pour suivre le système
+  "accentColor": "#4f46e5",
+  "cssVars": {
+    "--st-font": "var(--font-sans)",  // les variables CSS de l'app sont permises
+    "--st-accent-hover": "#4338ca",
+    "--st-radius": "20px",            // fenêtre
+    "--st-control-radius": "10px",    // champs et boutons
+    "--st-bg": "#ffffff",             // une couleur fixée ici vaut aussi en thème sombre
+    "--st-fg": "#171717",
+    "--st-muted": "#5c5c5c",
+    "--st-border": "#ebebeb",
+    "--st-danger": "#ef4444",
+    "--st-success": "#1fc16b",
+    "--st-ai-b": "#ec4899",           // teintes des dégradés animés
+    "--st-ai-c": "#22d3ee"
+  },
+
+  // Formulaire
+  "askReporter": true,             // demande nom et e-mail quand l'app ne passe pas l'utilisateur
+  "types": [                       // l'id sert au routage ; vos propres types sont permis
+    { "id": "bug", "label": "Bug", "severity": true }, // severity : affiche le champ gravité
+    { "id": "improvement", "label": "Amélioration" },
+    { "id": "idea", "label": "Idée" },
+    { "id": "question", "label": "Question" }
+  ],
+
+  // Captures et contexte joint
+  "screenshot": true,
+  "maxCaptures": 5,                // de 1 à 20 ; le hub doit en accepter autant (maxScreenshots)
+  "captureDelay": 3,               // décompte de « Dans 3 s », de 1 à 10
+  "mask": [".salaire"],            // sélecteurs masqués, en plus des mots de passe, cartes et [data-snap-mask]
+  "console": true,                 // erreurs console
+  "network": true,                 // requêtes en échec
+  "steps": true,                   // étapes de reproduction, sans les valeurs saisies
+
+  // Dictée. false à la place de l'objet : pas de bouton « Dicter »
+  "dictation": {
+    "engine": "auto",              // auto : le hub s'il transcrit, sinon le navigateur. hub ou browser : l'un des deux seulement
+    "lang": "fr-FR",
+    "cloud": false,                // true : permet le service en ligne du navigateur (le son part chez son éditeur)
+    "maxDurationMs": 300000
+  },
 
   // Où et comment créer les tickets. Le hub doit l'autoriser (appTarget), sinon les retours sont refusés.
   "target": {
     "projectId": "2b7c4c1e-8d3f-4a6b-9f10-5e2d7a1c9b40", // projet Multica de l'app
     "agentId": "9d0e6f3a-1b2c-4d5e-8f70-a1b2c3d4e5f6",   // assigné seulement si l'auteur est vérifié
-    // Colonne, priorité, labels et agent par type, fusionnés avec le routage du hub champ par champ.
+
+    // Par type : colonne (status), priorité, labels existants, agent assigné et lancé tout de suite ou non.
+    //   Statuts : backlog, todo, in_progress, in_review, done, blocked, cancelled.
+    //   Priorités : urgent, high, medium, low, none. Sans priorité écrite, un bug suit la gravité choisie.
     "routing": {
-      "bug": { "status": "todo", "priority": "high", "labels": ["bug"] },
-      "idea": { "status": "backlog" }
+      "bug": { "status": "todo", "labels": ["bug"], "assignAgent": true, "runAgent": true },
+      "improvement": { "status": "backlog", "priority": "medium", "labels": ["improvement"], "assignAgent": true, "runAgent": false },
+      "idea": { "status": "backlog", "priority": "low", "labels": ["idea"], "assignAgent": false },
+      "question": { "status": "backlog", "priority": "none", "labels": ["question"], "assignAgent": false }
     },
-    "reopenStatus": "todo",    // colonne d'un ticket rouvert (« Toujours KO »)
-    "dictationLabel": "dictée" // libellé des tickets dictés
+    "reopenStatus": "todo",        // colonne d'un ticket rouvert (« Toujours KO »)
+    "dictationLabel": "dictée"     // label des tickets dictés. false : aucun
   }
 }
 ```
 
-Le vrai fichier est du JSON strict, sans commentaires : l'éditeur affiche les mêmes explications grâce à `$schema`.
+- **Le vrai fichier est du JSON strict, sans commentaires.** L'éditeur affiche les explications grâce à `$schema`.
+- `env` et `release` (version déployée) sont aussi acceptés, mais changent à chaque déploiement : passez-les plutôt à `init()`, ou en `data-env` et `data-release`.
+- L'adresse du hub et l'utilisateur connecté restent dans le code ou l'environnement de l'app.
 
-- **Balise du hub** : `data-config="/snapticket.config.json"` à la place de `data-project`. Les autres `data-*` l'emportent sur le fichier, qui n'est lu que sur l'origine de la page.
-- **React, Vue, Angular…** : importez le fichier, puis ``window.Snapticket.init({ ...config, endpoint: `${hub}/v1/reports` })``.
-- L'endpoint, l'activation (section 3) et l'utilisateur restent dans le code ou l'environnement de l'app.
-- Avec GitHub, GitLab, Jira ou Linear, `target` ne règle que les labels et statuts par type : le dépôt, le projet ou l'équipe restent dans le hub ([détail](docs/reference.md#config-dans-le-projet)).
+**`target` avec les autres outils** : l'app ne règle que les labels et les statuts. Le dépôt, le projet ou l'équipe restent dans le hub ([détail](docs/reference.md#config-dans-le-projet)).
+
+```jsonc
+// GitHub ou GitLab
+"target": { "labels": { "bug": ["bug"], "idea": ["idea"] }, "toValidateLabel": "to-validate" }
+
+// Jira
+"target": {
+  "issueTypes": { "bug": "Bug", "idea": "Story" },
+  "labels": { "bug": ["recette"] },
+  "priorities": { "blocking": "Highest", "major": "High", "minor": "Low" }, // false : ne jamais fixer la priorité
+  "toValidateStatus": "In Review"
+}
+
+// Linear
+"target": { "labelIds": { "bug": ["4f9a1c2e-7b3d-4e5f-8a60-1c2d3e4f5a6b"] }, "toValidateState": "In Review" }
+```
 
 ## 3. Activer seulement en préprod
 
@@ -152,7 +246,9 @@ Deux verrous indépendants :
 1. **Le front ne charge le widget qu'en recette.** La balise `<script>` n'est ajoutée qu'en préprod, ou la variable (`VITE_SNAPTICKET_URL`, `NEXT_PUBLIC_SNAPTICKET_URL`, `environment.snapticketUrl`…) n'est définie que dans l'environnement de préprod.
 2. **Le hub n'accepte que les origines listées.** `origins` ne contient que les URL de recette. Si le widget part en production par erreur, le hub répond `403` et aucun ticket n'est créé.
 
-## 4. Agent Multica et identité
+## 4. Agent Multica, identité et sécurité
+
+### L'agent
 
 Le hub est joignable depuis le navigateur. Pour qu'un inconnu ne puisse pas donner de consignes à un agent, **l'agent n'est assigné que si l'auteur est vérifié**. On vérifie l'auteur avec `cloudflareAccess` dans la config du hub, ou avec `identify` dans une route serveur. Les autres retours arrivent non assignés, pour un tri humain.
 
@@ -161,7 +257,22 @@ Par défaut :
 - une amélioration va en backlog, assignée sans lancer l'agent ;
 - une idée ou une question va en backlog, non assignée.
 
-Tout se règle dans `target.routing` : par projet dans le hub, ou par l'app dans son `snapticket.config.json`.
+Tout se règle dans `target.routing` : par l'app dans son `snapticket.config.json`, ou par projet dans le hub.
+
+### Ce que voit le navigateur
+
+`snapticket.config.json` est public, comme tout le code d'un front. Il ne contient aucun secret : l'UUID d'un projet Multica ne donne accès à rien sans le jeton, et le jeton reste dans le hub.
+
+En revanche, **ce que l'app choisit, un visiteur peut le changer** avant l'envoi. Et `origins` arrête les autres sites web, pas un script lancé hors d'un navigateur, qui écrit l'origine qu'il veut. Sur un hub ouvert à tous, quelqu'un pourrait donc créer de faux tickets dans les projets permis, et voir le titre des tickets proches déjà signalés (« Déjà signalé ? ») ou les commenter. Il ne peut ni lire le jeton, ni toucher aux réglages du hub, ni lancer l'agent sans auteur vérifié.
+
+Avant d'exposer un hub :
+
+- **Limitez les projets** : `"appTarget": { "projectIds": ["…"] }`. Avec `true`, une app peut viser tout projet accessible au jeton.
+- **Vérifiez les auteurs** : `cloudflareAccess` avec `"requireIdentity": true`. Sinon, gardez le hub sur un réseau privé ou un VPN.
+- **Gardez la limite de débit** (`rateLimit`), active par défaut.
+- **Donnez au jeton le minimum de droits** : un compte dédié, membre des seuls projets concernés.
+
+Le hub avertit au démarrage quand `appTarget` est ouvert sans auteur vérifié. Le reste est dans [SECURITY.md](SECURITY.md).
 
 ## 5. Configuration complète du hub
 
@@ -402,7 +513,7 @@ La vitesse dépend du CPU : mesurez-la sur votre propre cluster. Un passage doit
 
 ## Aller plus loin
 
-- [Toutes les options](docs/reference.md) : widget, hub, route serveur sans hub (Next.js, Hono, Express), fichier source et ligne dans les tickets, masquage des données sensibles.
+- [Référence](docs/reference.md) : options réservées au code (`beforeSend`, `metadata`, `headers`…), route serveur sans hub (Next.js, Hono, Express), fichier source et ligne dans les tickets, masquage des données sensibles.
 - Des paquets pour React, Vue, Angular et les autres frameworks sont prêts dans le dépôt (`packages/`), mais pas publiés sur npm : la balise du hub suffit.
 - [Sécurité](SECURITY.md) : ce qui est protégé, et comment signaler une faille.
 
