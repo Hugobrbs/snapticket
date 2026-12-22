@@ -81,7 +81,9 @@ for (const zoom of [0.8, 1.25]) test(`app zoomée (html { zoom: ${zoom} }) : le 
   expect(Math.round((await panel.evaluate((el) => el.getBoundingClientRect().left)) - start)).toBe(-300);
   await dragBy(page, panel.locator("h2"), -2000, -2000);
   expect(await panel.evaluate((el) => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(0);
-  await dragBy(page, panel.locator("h2"), 2000, 0);
+  // Jusqu'au bord de la fenêtre, pas au-delà : la souris simulée de Firefox n'y envoie plus rien.
+  const title = (await panel.locator("h2").boundingBox())!;
+  await dragBy(page, panel.locator("h2"), 1275 - (title.x + title.width / 2), 0);
   expect(await panel.evaluate((el) => innerWidth - el.getBoundingClientRect().right)).toBeCloseTo(8 * zoom, 0);
   // L'infobulle tombe sur son bouton, pas à côté.
   const close = panel.locator('[data-motion="close"]');
