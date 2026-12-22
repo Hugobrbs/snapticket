@@ -1,4 +1,4 @@
-import { h } from "./dom";
+import { h, zoomOf } from "./dom";
 
 // Infobulle du widget, à la place de celle du navigateur (lente, et au style du système). Une seule pour tout
 // le Shadow DOM : elle s'ouvre dès le survol, ou au focus clavier, sur tout élément créé avec « title ».
@@ -25,15 +25,19 @@ export function tooltips(root: ShadowRoot): () => void {
   let placed = "";
 
   const place = () => {
-    const at = anchor!.getBoundingClientRect();
-    const key = [at.left, at.top, at.width, at.height, innerWidth, innerHeight, label.textContent].join();
+    // En longueurs du widget : l'app peut avoir zoomé toute la page.
+    const zoom = zoomOf(root.host);
+    const rect = anchor!.getBoundingClientRect();
+    const at = { left: rect.left / zoom, top: rect.top / zoom, bottom: rect.bottom / zoom, width: rect.width / zoom };
+    const screenWidth = innerWidth / zoom;
+    const key = [at.left, at.top, at.width, at.bottom, screenWidth, label.textContent].join();
     if (key === placed) return;
     placed = key;
     const width = box.offsetWidth;
     const height = box.offsetHeight;
     const center = at.left + at.width / 2;
     const below = at.top - height - GAP < MARGIN;
-    const left = Math.max(MARGIN, Math.min(center - width / 2, innerWidth - width - MARGIN));
+    const left = Math.max(MARGIN, Math.min(center - width / 2, screenWidth - width - MARGIN));
     const tip = Math.max(12, Math.min(center - left, width - 12));
     box.dataset.side = below ? "bottom" : "top";
     box.style.left = `${left}px`;

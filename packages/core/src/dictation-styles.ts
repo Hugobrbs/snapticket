@@ -50,23 +50,11 @@ export const styles = /* css */ `
 .tip { display: grid; place-items: center; width: 24px; height: 24px; margin: -2px 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--st-muted); transition: background 0.2s ease, color 0.2s ease; }
 .tip:hover, .tip:focus { background: var(--st-weak); color: var(--st-fg); }
 .tip svg { width: 16px; height: 16px; }
-.dict-time { margin-left: 0; }
-.dictation > * { animation: st-rise 0.4s var(--st-ease) both; }
-.dictation > :nth-child(2) { animation-delay: 50ms; }
-.dictation > :nth-child(n + 3) { animation-delay: 100ms; }
-/* Icône d'aide : son texte s'ouvre dans l'infobulle du widget. */
-.tip { display: grid; place-items: center; width: 24px; height: 24px; margin: -2px 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--st-muted); transition: background 0.2s ease, color 0.2s ease; }
-.tip:hover, .tip:focus { background: var(--st-weak); color: var(--st-fg); }
-.tip svg { width: 16px; height: 16px; }
-.tip-text {
-  position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); padding: 10px 12px; border-radius: 12px; background: #171717; color: #fff;
-  font-size: 12px; font-weight: 400; line-height: 18px; text-align: start; box-shadow: var(--st-shadow-float), 0 0 0 1px rgba(255, 255, 255, 0.14);
-  visibility: hidden; opacity: 0; transform: translateY(6px) scale(0.98); transform-origin: 50% 100%;
-  transition: opacity 0.2s ease 0.12s, transform 0.3s var(--st-spring) 0.12s, visibility 0s 0.32s;
-}
-.dictation.high .tip-text { top: calc(100% + 8px); bottom: auto; transform-origin: 50% 0; }
-.tip:hover .tip-text, .tip:focus .tip-text { visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
 .dict-time { font-variant-numeric: tabular-nums; }
+/* Dans le fil de la recette : à la place du champ, sans ombre portée. */
+.dictation.inline { position: relative; z-index: auto; width: auto; padding: 12px; border-radius: 14px; box-shadow: 0 0 0 1px var(--st-border); translate: none; animation: st-rise 0.35s var(--st-ease) both; }
+.dictation.inline.listening { box-shadow: 0 0 22px -12px var(--st-ai-glow); }
+.dictation.inline.listening.speaking { box-shadow: 0 0 28px -8px var(--st-ai-glow); }
 /* Micro : pastille dégradée, ondes qui s'en échappent (plus vite quand la voix est détectée). */
 .mic {
   position: relative;

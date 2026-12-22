@@ -163,6 +163,7 @@ export interface Messages {
     next: string;
     reply: (name: string) => string;
     sendReply: string;
+    dictate: string;
     replied: string;
     repliedQuietly: string;
     truncated: string;
@@ -390,6 +391,7 @@ const fr: Messages = {
     next: "Page suivante",
     reply: (name) => `Répondre à ${name}`,
     sendReply: "Envoyer la réponse",
+    dictate: "Dicter le message",
     replied: "Réponse envoyée à l'agent.",
     repliedQuietly: "Réponse ajoutée au ticket. Aucun agent n'a été prévenu.",
     truncated: "La colonne contient d'autres tickets, plus anciens.",
@@ -614,6 +616,7 @@ const en: Messages = {
     next: "Next page",
     reply: (name) => `Reply to ${name}`,
     sendReply: "Send the reply",
+    dictate: "Dictate the message",
     replied: "Reply sent to the agent.",
     repliedQuietly: "Reply added to the ticket. No agent was notified.",
     truncated: "The column holds more, older tickets.",

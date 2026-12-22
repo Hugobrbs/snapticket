@@ -1,4 +1,4 @@
-import { h, icon, ICONS, resize, reveal } from "./dom";
+import { h, icon, ICONS, inComposition, resize, reveal } from "./dom";
 import type { Messages } from "./i18n";
 import type { SimilarTicket, TicketStatus } from "./types";
 
@@ -58,6 +58,8 @@ export interface TicketPickerOptions {
   search(query: string, signal: AbortSignal): Promise<SimilarTicket[]>;
   /** Le serveur ne sait pas chercher : le choix disparaît. */
   unsupported(error: unknown): boolean;
+  /** Le choix vient de disparaître sous le curseur : le focus va ailleurs dans le formulaire. */
+  onGone(): void;
   onChange(ticket?: SimilarTicket): void;
 }
 
@@ -167,8 +169,10 @@ export function ticketPicker(o: TicketPickerOptions): { element: HTMLElement; st
     } catch (error) {
       if (request.signal.aborted) return;
       paint([]);
-      if (o.unsupported(error)) reveal(element, false);
-      else tell(t.findError);
+      if (!o.unsupported(error)) return tell(t.findError);
+      const inside = element.contains((element.getRootNode() as ShadowRoot).activeElement);
+      reveal(element, false);
+      if (inside) o.onGone();
     } finally {
       if (abort === request) stop();
     }
@@ -225,6 +229,7 @@ export function ticketPicker(o: TicketPickerOptions): { element: HTMLElement; st
     timer = setTimeout(() => void run(), SEARCH_DEBOUNCE_MS);
   });
   finder.addEventListener("keydown", (e) => {
+    if (inComposition(e)) return e.stopPropagation();
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation(); // ferme la recherche, pas le formulaire

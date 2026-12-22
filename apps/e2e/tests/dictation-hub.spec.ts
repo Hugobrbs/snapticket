@@ -153,3 +153,28 @@ test("Annuler pendant la dictée : micro coupé, aucun ticket", async ({ page, r
   expect(await page.evaluate(() => window.__micStopped)).toBe(true);
   expect(await tickets(request)).toEqual([]);
 });
+
+test("recette : la réponse à l'agent se dicte, se relit, puis part", async ({ page, request }) => {
+  await fakeMicrophone(page);
+  await request.post("/__seed");
+  await request.post("/__reply/r1", { data: "Sur quelle page ?" });
+  await page.goto("/recette");
+  await page.getByRole("button", { name: /^Recette/ }).click();
+  const panel = page.locator(".review-panel");
+  await panel.getByRole("button", { name: /Exporter les commandes/ }).click();
+  const field = panel.getByRole("textbox", { name: /^Répondre à/ });
+  await expect(field).toBeVisible();
+  await panel.getByRole("button", { name: "Dicter le message" }).click();
+  await expect(pill(page)).toContainText("passage 1", { timeout: 10_000 });
+  await expect(field).toBeHidden(); // la dictée prend la place du champ vide
+  await pill(page).getByRole("button", { name: "Terminer" }).click();
+  await expect(field).toHaveValue(/^passage 1/, { timeout: 35_000 });
+  await expect(field).toBeFocused();
+  expect(await page.evaluate(() => window.__micStopped)).toBe(true);
+  const ticket = async () => (await tickets(request)).find((t) => t.title.includes("Exporter"))!;
+  const before = (await ticket()).comments.length;
+  await field.press("Enter");
+  await expect(panel.getByText("Réponse envoyée à l'agent.")).toBeVisible();
+  expect((await ticket()).comments).toHaveLength(before + 1);
+  expect((await ticket()).comments.at(-1)).toContain("passage 1");
+});

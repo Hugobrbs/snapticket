@@ -19,7 +19,7 @@ import {
 import { captureViewport, preloadCapture, type Screenshot } from "./capture";
 import { acquireRecorder, collectEnvironment, redactUrl, type Recorder } from "./context";
 import type { DictationResult, DictationSession } from "./dictation";
-import { applyStyles, h, icon, ICONS, leave, pageNonce, trapFocus, TYPE_ICONS, reveal } from "./dom";
+import { applyStyles, h, icon, ICONS, inComposition, leave, pageNonce, trapFocus, TYPE_ICONS, reveal } from "./dom";
 import { deepElementAt, describeElement, hoverLabel } from "./element";
 import { messages, resolveLocale, type Messages } from "./i18n";
 import { cleanMetadata, clip, LIMITS } from "./limits";
@@ -210,6 +210,8 @@ export class Widget {
   private stopMoveDock: (() => void) | null = null;
   private stopMovePanel: (() => void) | null = null;
   private readonly reviewMemory: ReviewMemory & { open?: boolean };
+  /** Avis tels que cet onglet les a lus ou écrits en dernier : ce qui en diffère vient de lui. */
+  private savedChecks: Record<string, string>;
   /** Sélecteur des zones sensibles : masquées sur la capture, texte jamais envoyé. */
   private readonly mask: string;
   private readonly locale: Locale;
@@ -272,6 +274,7 @@ export class Widget {
     this.delay = captureDelay(options.captureDelay);
     this.maxCaptures = maxCaptures(options.maxCaptures);
     this.reviewMemory = this.canReview ? loadReviewMemory(options.project) : { checks: {} };
+    this.savedChecks = { ...this.reviewMemory.checks };
 
     this.host = document.createElement("snapticket-widget");
     this.host.setAttribute("data-snapticket", "");
@@ -1078,6 +1081,7 @@ export class Widget {
               this.unsupported.add("search");
               return true;
             },
+            onGone: () => title.focus({ preventScroll: true }),
             onChange: (ticket) => {
               if (ticket) draft.duplicate = ticket;
               else delete draft.duplicate;
@@ -1166,6 +1170,7 @@ export class Widget {
         e.stopPropagation();
         if (type !== "keydown") return;
         const key = e as KeyboardEvent;
+        if (inComposition(key)) return;
         if (key.key === "Escape") {
           key.preventDefault();
           if (this.state !== "sending") this.abandon(); // pas d'annulation accidentelle d'un envoi
@@ -1463,7 +1468,6 @@ export class Widget {
     this.setLauncherVisible(false);
     this.draft = this.newDraft();
     const generation = this.generation;
-    const options = this.options.dictation || {};
     let dictate: typeof import("./dictation").dictate;
     try {
       ({ dictate } = await import("./dictation"));
@@ -1476,27 +1480,9 @@ export class Widget {
       return;
     }
     if (generation !== this.generation || this.state !== "dictating" || this.destroyed) return;
-    const lang = options.lang || dictationLang(this.locale);
     this.dictation = dictate({
-      root: this.root,
-      t: this.t,
-      locale: this.locale,
-      nonce: this.nonce,
-      position: this.position,
+      ...this.dictationHost(),
       movable: this.canMove && `${this.options.project}:dictation`,
-      lang,
-      cloud: options.cloud === true,
-      engine: options.engine === "hub" || options.engine === "browser" ? options.engine : "auto",
-      maxDurationMs: options.maxDurationMs,
-      voice: () => this.voiceSupport(),
-      transcribe: async (wav, signal) => {
-        try {
-          return { text: await transcribeChunk(this.api, wav, lang, signal) };
-        } catch (error) {
-          // Serveur occupé (503) ou réseau : on réessaie. Le reste (format, débit, délai) ne passera pas mieux.
-          return { error: error instanceof ApiError && error.status !== 503 ? "lost" : "retry" };
-        }
-      },
       captures: () => this.draft?.captures.length ?? 0,
       canCapture: () => !!this.draft && this.draft.captures.length < this.maxCaptures,
       addCapture: () => {
@@ -1507,6 +1493,61 @@ export class Widget {
       done: (result, next) => this.finishDictation(result, next),
       cancel: () => this.close(),
     });
+  }
+
+  /** Ce que toute dictée partage : un nouveau retour comme une réponse de recette. */
+  private dictationHost() {
+    const options = this.options.dictation || {};
+    const lang = options.lang || dictationLang(this.locale);
+    return {
+      root: this.root,
+      t: this.t,
+      locale: this.locale,
+      nonce: this.nonce,
+      position: this.position,
+      lang,
+      cloud: options.cloud === true,
+      engine: options.engine === "hub" || options.engine === "browser" ? options.engine : ("auto" as const),
+      maxDurationMs: options.maxDurationMs,
+      voice: () => this.voiceSupport(),
+      transcribe: async (wav: Uint8Array, signal: AbortSignal) => {
+        try {
+          return { text: await transcribeChunk(this.api, wav, lang, signal) };
+        } catch (error) {
+          // Serveur occupé (503) ou réseau : on réessaie. Le reste (format, débit, délai) ne passera pas mieux.
+          return { error: error instanceof ApiError && error.status !== 503 ? ("lost" as const) : ("retry" as const) };
+        }
+      },
+    };
+  }
+
+  /** Dictée d'une réponse, dans le panneau de recette. Le texte revient au champ : rien n'est envoyé. */
+  private dictateReply(slot: HTMLElement, end: (text?: string, failure?: string) => void): () => void {
+    let session: DictationSession | undefined;
+    let stopped = false;
+    import("./dictation").then(
+      ({ dictate }) => {
+        if (stopped) return;
+        session = dictate({
+          ...this.dictationHost(),
+          inline: slot,
+          movable: false,
+          captures: () => 0,
+          canCapture: () => false,
+          addCapture: () => {},
+          done: (result) => end(result.transcript.trim()),
+          cancel: () => end(),
+        });
+      },
+      (error: unknown) => {
+        console.debug?.("[snapticket] dictée indisponible", error);
+        end(undefined, this.t.dictationLoadError);
+      },
+    );
+    return () => {
+      stopped = true;
+      session?.stop();
+    };
   }
 
   /**
@@ -1698,6 +1739,7 @@ export class Widget {
       send: (action, input) => sendReview(this.api, target, action, input),
       onLoaded: (tickets) => this.setReviewCount(tickets),
       onBug: (ticket, criteria) => this.reportReviewBug(ticket, criteria),
+      dictate: this.options.dictation === false ? undefined : (slot, end) => this.dictateReply(slot, end),
       explain: (error, ticket) => {
         const { needsIdentity, unavailable, gone, loadError } = this.t.review;
         if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return needsIdentity;
@@ -1781,7 +1823,7 @@ export class Widget {
     const memory = this.reviewMemory;
     if (changed || (owner && memory.owner && memory.owner !== owner)) {
       if (this.state === "review") this.close();
-      Object.assign(memory, { checks: {}, ticket: undefined, open: false, owner });
+      Object.assign(memory, { checks: {}, drafts: undefined, ticket: undefined, open: false, owner });
       this.saveReviewMemory();
     } else if (owner && !memory.owner) memory.owner = owner;
   }
@@ -1789,8 +1831,19 @@ export class Widget {
   private saveReviewMemory() {
     try {
       const { checks, owner } = this.reviewMemory;
-      sessionStorage.setItem(`${REVIEW_STORAGE_KEY}:${this.options.project}`, JSON.stringify(this.reviewMemory));
-      localStorage.setItem(`${REVIEW_STORAGE_KEY}:${this.options.project}`, JSON.stringify({ checks, owner }));
+      const key = `${REVIEW_STORAGE_KEY}:${this.options.project}`;
+      const stored = parseReviewMemory(localStorage.getItem(key));
+      if (stored.owner === owner) {
+        // Un autre onglet a pu juger d'autres tickets entre-temps : ses avis restent, sauf où celui-ci a changé les siens.
+        for (const id of new Set([...Object.keys(this.savedChecks), ...Object.keys(stored.checks)])) {
+          if (checks[id] !== this.savedChecks[id]) continue;
+          if (stored.checks[id]) checks[id] = stored.checks[id];
+          else delete checks[id];
+        }
+      }
+      this.savedChecks = { ...checks };
+      sessionStorage.setItem(key, JSON.stringify(this.reviewMemory));
+      localStorage.setItem(key, JSON.stringify({ checks, owner }));
     } catch {
       // Stockage indisponible : la mémoire vit le temps de la page.
     }
@@ -1803,6 +1856,7 @@ export class Widget {
   private removeDialog(animate = false) {
     const current = this.dialog;
     this.dialog = null;
+    current?.stop();
     if (current) leave(current.backdrop, animate);
   }
 
@@ -2123,15 +2177,28 @@ function loadReporter(): Reporter {
   }
 }
 
-/** Mémoire du panneau de recette, revalidée comme tout ce qui vient d'un stockage. */
+/** Mémoire du panneau de recette : l'onglet d'abord ; sinon les avis d'une visite précédente, un ticket commencé reste « En cours ». */
 function loadReviewMemory(project: string): ReviewMemory & { open?: boolean } {
   try {
-    // L'onglet d'abord ; sinon les avis d'une visite précédente : un ticket commencé reste « En cours ».
-    const saved = sessionStorage.getItem(`${REVIEW_STORAGE_KEY}:${project}`) ?? localStorage.getItem(`${REVIEW_STORAGE_KEY}:${project}`);
+    const key = `${REVIEW_STORAGE_KEY}:${project}`;
+    return parseReviewMemory(sessionStorage.getItem(key) ?? localStorage.getItem(key));
+  } catch {
+    return { checks: {} };
+  }
+}
+
+/** Revalidée comme tout ce qui vient d'un stockage. */
+function parseReviewMemory(saved: string | null): ReviewMemory & { open?: boolean } {
+  try {
     const value = JSON.parse(saved ?? "null") as Record<string, unknown> | null;
     const checks = Object.entries(value?.checks ?? {}).filter(([, marks]) => typeof marks === "string" && /^[0-9a-z]{1,7}:[01-]{1,50}$/.test(marks));
+    const text = (draft: unknown) => (typeof draft === "string" && draft ? draft.slice(0, 5000) : undefined);
+    const drafts = Object.entries(value?.drafts ?? {})
+      .slice(-50)
+      .map(([id, draft]) => [id, { reply: text((draft as ReviewDraft | null)?.reply), question: text((draft as ReviewDraft | null)?.question) }]);
     return {
       checks: Object.fromEntries(checks.slice(-200)) as Record<string, string>,
+      ...(drafts.length && { drafts: Object.fromEntries(drafts) as Record<string, ReviewDraft> }),
       ...(typeof value?.ticket === "string" && { ticket: value.ticket }),
       ...(typeof value?.owner === "string" && { owner: value.owner }),
       ...(value?.open === true && { open: true }),
@@ -2140,6 +2207,7 @@ function loadReviewMemory(project: string): ReviewMemory & { open?: boolean } {
     return { checks: {} };
   }
 }
+type ReviewDraft = NonNullable<ReviewMemory["drafts"]>[string];
 
 function saveReporter(reporter: Reporter) {
   const clean = cleanReporter(reporter);

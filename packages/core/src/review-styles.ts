@@ -239,11 +239,23 @@ export const styles = /* css */ `
 .bubble-head time { margin-inline-start: auto; white-space: nowrap; }
 /* Répondre sous le dernier message, comme dans une messagerie. */
 .reply { position: relative; display: flex; margin-top: 10px; animation: st-rise 0.4s var(--st-ease) 0.15s both; }
+.reply { flex-direction: column; }
 .reply .input { min-height: 42px; max-height: 160px; padding: 10px 48px 10px 14px; border-radius: 21px; resize: none; line-height: 20px; }
 .reply-send { position: absolute; right: 5px; bottom: 5px; display: grid; place-items: center; width: 32px; height: 32px; min-height: 0; padding: 0; border-radius: 50%; transition: opacity 0.2s ease, scale 0.35s var(--st-spring); }
 .reply-send:disabled { opacity: 0; scale: 0.5; pointer-events: none; }
 .reply-send[aria-busy="true"], .reply[inert] .reply-send { opacity: 1; scale: 1; }
 .reply-send svg { width: 16px; height: 16px; }
+/* Dicter sa réponse : le micro laisse sa place au bouton d'envoi dès qu'il y a un texte. */
+.reply.with-voice .input { padding-right: 82px; }
+.reply .voice { position: absolute; right: 5px; bottom: 5px; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--st-muted); cursor: pointer; transition: translate 0.35s var(--st-spring), background 0.2s ease, color 0.2s ease; }
+.reply.filled .voice { translate: -36px 0; }
+.reply .voice:hover, .reply .voice:focus-visible { background: var(--st-accent-soft); color: var(--st-accent-text); }
+.reply .voice:hover svg { animation: st-bump 0.45s var(--st-spring); }
+.reply .voice:active { scale: 0.9; }
+.reply .voice svg { width: 17px; height: 17px; }
+.voice-slot { min-width: 0; }
+.reply.filled .voice-slot { margin-top: 8px; }
+.dictating > .voice, .dictating > .reply-send, .dictating > .composer-actions, .dictating:not(.filled) > .input { display: none; }
 .waiting { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; color: var(--st-muted); font-size: 13px; }
 .quota { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; color: var(--st-muted); font-size: 12px; line-height: 18px; animation: st-rise 0.4s var(--st-ease) both; }
 .quota svg { flex-shrink: 0; width: 14px; height: 14px; margin-top: 2px; }
@@ -271,8 +283,9 @@ export const styles = /* css */ `
 .md-marker { flex-shrink: 0; color: var(--st-muted); }
 .md-mention { color: var(--st-accent-text); font-weight: 500; }
 .md-table { overflow-x: auto; }
-.md table { border-collapse: collapse; font-size: 12px; }
-.md th, .md td { padding: 4px 8px; border: 1px solid var(--st-border); text-align: start; }
+/* Une colonne ne coupe jamais un mot : trop large, le tableau défile. */
+.md table { border-collapse: collapse; font-size: 12px; overflow-wrap: normal; }
+.md th, .md td { min-width: 64px; padding: 4px 8px; border: 1px solid var(--st-border); text-align: start; }
 
 .review-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; margin: 0; padding: 36px 16px; color: var(--st-muted); text-align: center; }
 .review-empty p { margin: 0; }
@@ -287,6 +300,7 @@ export const styles = /* css */ `
 .composer { display: grid; flex: 1; gap: 8px; min-width: 0; animation: st-rise 0.35s var(--st-ease) both; }
 .composer .input { min-height: 72px; max-height: 200px; }
 .composer-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.composer-actions .voice { margin-inline-end: auto; }
 
 @media (max-width: 560px) {
   .review-panel, .review-panel.side-left, .review-panel.side-right { inset: auto 0 0 0; translate: none; width: 100%; max-height: 72dvh; border-radius: 20px 20px 0 0; }

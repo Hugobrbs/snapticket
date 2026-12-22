@@ -433,3 +433,132 @@ describe("garde-fous et description", () => {
   });
 });
 
+describe("rien ne se perd", () => {
+  const answered = (over: object = {}) => detail({ state: "answered", messages: [{ id: "a1", author: "agent", name: "Robin", text: "Où ?", createdAt: "" }], ...over } as never);
+  const reply = () => $<HTMLTextAreaElement>(".reply textarea");
+  const send = (selector: string) => $<HTMLFormElement>(selector).dispatchEvent(new Event("submit", { cancelable: true }));
+  const refresh = () => document.dispatchEvent(new Event("visibilitychange"));
+  const escape = (el: EventTarget) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true, cancelable: true }));
+  const reopen = async () => {
+    $<HTMLElement>('[data-ticket="t2"]').click();
+    await vi.waitFor(() => expect($(".review-foot").hidden).toBe(false));
+  };
+
+  it("un texte commencé survit à la liste, à un bug abandonné et à un changement de page", async () => {
+    current = answered();
+    start();
+    await openTicket();
+    type(reply(), "Le panier");
+    button("Question")!.click();
+    type($<HTMLTextAreaElement>("[name=question]"), "Et la TVA ?");
+    escape($(".composer"));
+    escape($(".review-panel h2"));
+    await vi.waitFor(() => expect($$(".review-row")).toHaveLength(6));
+    await reopen();
+    expect(reply().value).toBe("Le panier");
+    button("Bug")!.click();
+    await vi.waitFor(() => expect($(".hint")).toBeTruthy());
+    escape(document.body);
+    await vi.waitFor(() => expect(reply()?.value).toBe("Le panier"));
+    instance!.destroy();
+    start();
+    await vi.waitFor(() => expect(reply()?.value).toBe("Le panier"));
+    // La réponse part ; la question commencée reste.
+    send(".reply");
+    await vi.waitFor(() => expect($(".review-notice").textContent).toBe("Réponse envoyée à l'agent."));
+    button("Question")!.click();
+    expect($<HTMLTextAreaElement>("[name=question]").value).toBe("Et la TVA ?");
+    instance!.setUser({ name: "Ali" });
+    expect(sessionStorage.getItem("snapticket:review:app")).not.toContain("TVA");
+  });
+
+  it("une lecture partie avant l'envoi n'efface pas le message envoyé", async () => {
+    current = answered();
+    const old = Response.json({ ticket: current });
+    let slow: ((res: Response) => void) | undefined;
+    let hold = false;
+    const inner = mock;
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+      hold && input.includes("action=review-ticket") ? ((hold = false), new Promise<Response>((resolve) => (slow = resolve))) : inner(input, init),
+    );
+    start();
+    await openTicket();
+    hold = true;
+    refresh();
+    await vi.waitFor(() => expect(slow).toBeTruthy());
+    type(reply(), "Le panier");
+    send(".reply");
+    await vi.waitFor(() => expect($$(".bubble")).toHaveLength(2));
+    slow!(old);
+    await wait(20);
+    expect($$(".bubble")).toHaveLength(2);
+  });
+
+  it("réponse du serveur perdue : le message arrivé quitte le champ", async () => {
+    current = answered();
+    start();
+    await openTicket();
+    writes = { status: 502, body: { error: "non" } as never };
+    reply().focus();
+    type(reply(), "Le panier");
+    send(".reply");
+    expect(shadow().activeElement).toBe($(".review-panel h2")); // pas dans l'app pendant l'envoi
+    await vi.waitFor(() => expect($(".review-notice").textContent).toBe("L'envoi a échoué. Réessayez."));
+    expect(shadow().activeElement).toBe(reply()); // et de retour dans le champ
+    current = answered({ messages: [...current.messages, { id: "s", author: "tester", outcome: "question", text: "Le panier", createdAt: "" }], state: "question" });
+    refresh();
+    await vi.waitFor(() => expect($$(".bubble")).toHaveLength(2));
+    current = answered({ messages: [...current.messages, { id: "a2", author: "agent", text: "Vu", createdAt: "" }] });
+    refresh();
+    await vi.waitFor(() => expect($$(".bubble")).toHaveLength(3));
+    expect(reply().value).toBe("");
+  });
+
+  it("liste relue sans rien de neuf : la même ligne reste en place, avec le focus", async () => {
+    const list = { tickets: rows(), truncated: false };
+    const inner = mock;
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => (input.includes("action=review&") || input.endsWith("action=review") ? (void inner(input, init), Promise.resolve(Response.json(list))) : inner(input, init)));
+    start();
+    await open();
+    const row = $<HTMLElement>('[data-ticket="t2"]');
+    row.focus();
+    const before = callsTo(mock, "review").length;
+    refresh();
+    await vi.waitFor(() => expect(callsTo(mock, "review").length).toBeGreaterThan(before));
+    await flush();
+    expect($('[data-ticket="t2"]')).toBe(row);
+    expect(shadow().activeElement).toBe(row);
+  });
+
+  it("deux onglets : les avis de l'un n'effacent pas ceux de l'autre", async () => {
+    const key = "snapticket:review:app";
+    start();
+    await openTicket();
+    const { owner } = JSON.parse(sessionStorage.getItem(key)!) as { owner: string };
+    localStorage.setItem(key, JSON.stringify({ checks: { t0: "abc:10" }, owner }));
+    $<HTMLElement>('[data-check="0-1"]').click();
+    const { checks } = JSON.parse(localStorage.getItem(key)!) as { checks: Record<string, string> };
+    expect(checks).toEqual({ t0: "abc:10", t2: expect.stringMatching(/:1-$/) });
+    // Avis d'un autre testeur : pas mélangés.
+    localStorage.setItem(key, JSON.stringify({ checks: { t5: "abc:10" }, owner: "autre" }));
+    $<HTMLElement>('[data-check="1-1"]').click();
+    expect(localStorage.getItem(key)).not.toContain("t5");
+  });
+
+  it("saisie assistée (japonais, chinois) : Entrée valide le mot, sans envoyer", async () => {
+    current = answered();
+    start();
+    await openTicket();
+    type(reply(), "kagi");
+    reply().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true } as KeyboardEventInit));
+    await flush();
+    expect(callsTo(mock, "review-question")).toHaveLength(0);
+  });
+
+  it("dictée coupée par le projet : pas de micro dans la réponse", async () => {
+    current = answered();
+    start({ dictation: false });
+    await openTicket();
+    expect($(".reply .voice")).toBeNull();
+  });
+});

@@ -48,6 +48,50 @@ test("les boutons se déplacent : pas de clic au relâchement, place gardée apr
   await expect(page.getByTestId("snapticket-overlay")).toBeVisible();
 });
 
+test("les boutons bougent d'un bloc : l'écart entre eux reste de 8 px, pendant et après", async ({ page }) => {
+  await page.goto("/recette");
+  await settled(page.locator("button.launcher"));
+  const gaps = () =>
+    page.locator(".dock").evaluate((dock) => {
+      const boxes = Array.from(dock.querySelectorAll("button:not(.grip)"), (el) => el.getBoundingClientRect());
+      return boxes.slice(1).map((box, i) => Math.round(box.left - boxes[i]!.right));
+    });
+  const box = (await page.locator("button.launcher").boundingBox())!;
+  await page.mouse.move(box.x + 40, box.y + 15);
+  await page.mouse.down();
+  for (let i = 1; i <= 6; i++) {
+    await page.mouse.move(box.x + 40 - i * 60, box.y + 15 - i * 45);
+    expect(await gaps()).toEqual([8, 8]);
+  }
+  await page.mouse.up();
+  await page.waitForTimeout(500);
+  expect(await gaps()).toEqual([8, 8]);
+});
+
+for (const zoom of [0.8, 1.25]) test(`app zoomée (html { zoom: ${zoom} }) : le panneau suit la souris au pixel près, et reste à l'écran`, async ({ page, request }) => {
+  await request.post("/__reset");
+  await request.post("/__seed");
+  await page.goto("/recette");
+  await page.addStyleTag({ content: `html { zoom: ${zoom} }` });
+  await page.getByRole("button", { name: /^Recette/ }).click();
+  const panel = page.locator(".review-panel");
+  await settled(panel);
+  const start = await panel.evaluate((el) => el.getBoundingClientRect().left);
+  await dragBy(page, panel.locator("h2"), -300, 0);
+  expect(Math.round((await panel.evaluate((el) => el.getBoundingClientRect().left)) - start)).toBe(-300);
+  await dragBy(page, panel.locator("h2"), -2000, -2000);
+  expect(await panel.evaluate((el) => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(0);
+  await dragBy(page, panel.locator("h2"), 2000, 0);
+  expect(await panel.evaluate((el) => innerWidth - el.getBoundingClientRect().right)).toBeCloseTo(8 * zoom, 0);
+  // L'infobulle tombe sur son bouton, pas à côté.
+  const close = panel.locator('[data-motion="close"]');
+  await close.hover();
+  const tip = page.locator(".tooltip");
+  await expect(tip).toBeVisible();
+  const [a, b] = await Promise.all([close, tip].map((el) => el.evaluate((node) => node.getBoundingClientRect().toJSON() as DOMRect)));
+  expect(Math.abs(a!.left + a!.width / 2 - (b!.left + b!.width / 2))).toBeLessThan(b!.width / 2);
+});
+
 test("le panneau de recette se déplace par son en-tête sans changer de taille, réduit ou déplié", async ({ page, request }) => {
   await request.post("/__reset");
   await request.post("/__seed");

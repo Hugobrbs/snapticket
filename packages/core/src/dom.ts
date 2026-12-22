@@ -145,6 +145,12 @@ export function closestDeep(el: Element, selector: string): Element | null {
 }
 
 /** La personne a demandé moins de mouvement. */
+/** Touche d'une saisie assistée (japonais, chinois, accents composés) : elle valide un mot, pas le message. Safari ne le dit que par le code 229. */
+export const inComposition = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
+
+/** Zoom CSS posé par l'app (html { zoom }) : les places à l'écran le comptent, les longueurs CSS du widget non. */
+export const zoomOf = (el: Element): number => (el as { currentCSSZoom?: number }).currentCSSZoom || 1;
+
 export const stillness = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const REVEAL: KeyframeAnimationOptions = { duration: 320, easing: "cubic-bezier(0.4, 0, 0.2, 1)" };

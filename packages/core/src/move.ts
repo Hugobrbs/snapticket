@@ -1,4 +1,4 @@
-import { h } from "./dom";
+import { h, zoomOf } from "./dom";
 
 // =============================================================================
 // Déplacement à la souris, au doigt ou au clavier d'un élément du widget : boutons, recette, dictée.
@@ -71,6 +71,14 @@ export function movable(o: MoveOptions): () => void {
 
   const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
 
+  /** Écran en longueurs du widget : l'app peut avoir zoomé toute la page (html { zoom }). */
+  const view = () => {
+    const zoom = zoomOf(element);
+    // Largeur de la fenêtre sans sa barre de défilement ; scrollingElement la donne aussi sans <!DOCTYPE>.
+    const page = document.scrollingElement ?? document.documentElement;
+    return { zoom, width: page.clientWidth / zoom, height: innerHeight / zoom };
+  };
+
   const setSize = (name: string, value: number | undefined) =>
     value ? element.style.setProperty(name, `${Math.round(value)}px`) : element.style.removeProperty(name);
 
@@ -84,12 +92,12 @@ export function movable(o: MoveOptions): () => void {
     // offsetLeft et offsetTop ignorent les translations : c'est la place d'origine, même pendant une animation.
     const left = element.offsetLeft;
     const top = element.offsetTop;
-    const viewWidth = document.documentElement.clientWidth;
+    const viewWidth = view().width;
     shown = {
       w: wanted.w,
       h: wanted.h,
       x: clamp(wanted.x, MARGIN_PX - left, viewWidth - MARGIN_PX - width - left),
-      y: clamp(wanted.y, MARGIN_PX - top, innerHeight - MARGIN_PX - element.offsetHeight - top),
+      y: clamp(wanted.y, MARGIN_PX - top, view().height - MARGIN_PX - element.offsetHeight - top),
     };
     // À sa place d'origine, l'élément y reste, même si la marge de l'app est plus petite que la nôtre.
     if (!wanted.x && !wanted.w) shown.x = 0;
@@ -116,12 +124,12 @@ export function movable(o: MoveOptions): () => void {
   /** Étire un bord (« e », « sw »…) : le bord opposé ne bouge pas. */
   const pull = (edge: string, from: ReturnType<typeof box>, x: number, y: number, save: boolean) => {
     const min = o.resize!;
-    const viewWidth = document.documentElement.clientWidth;
+    const viewWidth = view().width;
     const { top } = from;
     let { left, right, bottom } = from;
     if (edge.includes("e")) right = clamp(right + x, left + min.width, viewWidth - MARGIN_PX);
     if (edge.includes("w")) left = clamp(left + x, MARGIN_PX, right - min.width);
-    if (edge.includes("s")) bottom = clamp(bottom + y, top + min.height, innerHeight - MARGIN_PX);
+    if (edge.includes("s")) bottom = clamp(bottom + y, top + min.height, view().height - MARGIN_PX);
     const next: Offset = {
       ...wanted,
       ...(/[ew]/.test(edge) && { w: right - left }),
@@ -151,8 +159,9 @@ export function movable(o: MoveOptions): () => void {
     const onMove = (event: PointerEvent) => {
       if (event.pointerId !== e.pointerId) return;
       if (!event.buttons) return end(); // relâché hors de la fenêtre, sans que la page l'apprenne
-      const x = event.clientX - start.x;
-      const y = event.clientY - start.y;
+      const { zoom } = view();
+      const x = (event.clientX - start.x) / zoom;
+      const y = (event.clientY - start.y) / zoom;
       if (!dragging) {
         if (Math.hypot(x, y) < THRESHOLD_PX) return;
         dragging = true;
@@ -216,7 +225,7 @@ export function movable(o: MoveOptions): () => void {
     // Maj : le panneau grandit ou rétrécit par le bord qui a de la place, collé ou non au bord droit de l'écran.
     if (e.shiftKey && o.resize) {
       const sides = box();
-      const free = sides.left > document.documentElement.clientWidth - sides.right ? "w" : "e";
+      const free = sides.left > view().width - sides.right ? "w" : "e";
       if (x) pull(free, sides, free === "w" ? -x : x, 0, true);
       else pull("s", sides, 0, y, true);
     } else moveTo({ ...wanted, x: shown.x + x, y: shown.y + y }, true);

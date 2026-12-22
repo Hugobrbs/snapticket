@@ -9,6 +9,8 @@ import { span, type Messages } from "./i18n";
 export const minutes = (ms: number) => Math.max(1, Math.ceil(ms / 60_000));
 
 const TICK_MS = 20_000;
+/** Un serveur qui répond « 0 ms » sans fin ne doit pas être rappelé en boucle. */
+const MIN_TICK_MS = 2_000;
 
 export function limitPill(t: Messages, read: (signal: AbortSignal) => Promise<SendLimit | null>): { element: HTMLElement; stop(): void } {
   const ring = h("i", { "aria-hidden": "true" });
@@ -38,7 +40,7 @@ export function limitPill(t: Messages, read: (signal: AbortSignal) => Promise<Se
     ring.style.setProperty("--st-part", String(Math.min(1, remaining / max)));
     element.hidden = false;
     // Limite atteinte : le temps restant avance, puis le compteur revient.
-    if (!remaining) timer = setTimeout(() => void refresh(), Math.min(TICK_MS, resetInMs + 500));
+    if (!remaining) timer = setTimeout(() => void refresh(), Math.max(MIN_TICK_MS, Math.min(TICK_MS, resetInMs + 500)));
   };
   void refresh();
 

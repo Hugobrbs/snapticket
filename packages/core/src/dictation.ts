@@ -1,6 +1,6 @@
 import type { AudioCapture, CaptureHandlers } from "./audio";
 import { styles } from "./dictation-styles";
-import { applyStyles, h, icon, ICONS } from "./dom";
+import { applyStyles, h, icon, ICONS, resize } from "./dom";
 import type { Messages } from "./i18n";
 import { movable } from "./move";
 import type { Locale } from "./types";
@@ -23,6 +23,7 @@ const fr = {
   about: "Où va le son ?",
   preparing: "Préparation du micro…",
   listening: "Parlez : décrivez ce que vous faites et ce qui ne va pas.",
+  listeningInline: "Parlez : vous relirez le texte avant de l'envoyer.",
   cloudNote: "La reconnaissance passe par le service en ligne du navigateur : il reçoit le son, seul le texte part dans le retour.",
   install: (lang: string) =>
     `La dictée se fait sur votre appareil. Téléchargez une fois le modèle vocal (${lang}) : rien n'est envoyé à un service vocal.`,
@@ -55,6 +56,7 @@ const en: typeof fr = {
   about: "Where does the audio go?",
   preparing: "Getting the microphone ready…",
   listening: "Speak: describe what you are doing and what goes wrong.",
+  listeningInline: "Speak: you can check the text before sending it.",
   cloudNote: "Recognition uses the browser's online service: it receives the audio, only the text goes into the report.",
   install: (lang) => `Dictation runs on your device. Download the voice model (${lang}) once: nothing is sent to a speech service.`,
   download: "Download the model",
@@ -95,6 +97,8 @@ export interface DictationResult {
 
 export interface DictationHost {
   root: ShadowRoot;
+  /** Dictée dans un champ (réponse de recette) : la zone qui la reçoit, vidée par l'appelant. Sans capture ni question finale. */
+  inline?: HTMLElement;
   t: Messages;
   locale: Locale;
   nonce?: string;
@@ -258,8 +262,8 @@ export function dictate(host: DictationHost): DictationSession {
   const maxMs = Math.min(host.maxDurationMs && host.maxDurationMs > 0 ? host.maxDurationMs : DEFAULT_MAX_DURATION_MS, 3_600_000);
   const Class = classes();
 
-  const panel = h("section", { class: `dictation pos-${host.position}`, role: "region", "aria-label": m.title, "data-movable": !!host.movable });
-  root.append(panel);
+  const panel = h("section", { class: host.inline ? "dictation inline" : `dictation pos-${host.position}`, role: "region", "aria-label": m.title, "data-movable": !!host.movable });
+  (host.inline ?? root).append(panel);
   const stopMove =
     host.movable &&
     movable({
@@ -343,7 +347,9 @@ export function dictate(host: DictationHost): DictationSession {
     const lost = !active || active === document.body || (active === root.host && !panel.contains(root.activeElement));
     const inside = panel.contains(root.activeElement);
     panel.classList.remove("listening");
-    panel.replaceChildren(...children.filter((child): child is HTMLElement => !!child));
+    const fill = () => panel.replaceChildren(...children.filter((child): child is HTMLElement => !!child));
+    if (host.inline) resize(panel, fill); // le fil de discussion s'ouvre en douceur
+    else fill();
     if (inside || lost || focus) {
       (panel.querySelector<HTMLElement>(".btn.primary") ?? panel.querySelector<HTMLElement>(".btn"))?.focus({ preventScroll: true });
     }
@@ -359,7 +365,7 @@ export function dictate(host: DictationHost): DictationSession {
     // Hub : le texte arrive par morceaux ; « Transcription… » tant qu'un morceau est en route.
     const next = engine === "hub" ? (waiting() ? m.transcribing : "") : interim;
     text.replaceChildren(said, next && h("span", { class: "interim" }, `${said ? " " : ""}${next}`));
-    if (!said && !next) text.append(h("span", { class: "dict-placeholder" }, m.listening));
+    if (!said && !next) text.append(h("span", { class: "dict-placeholder" }, host.inline ? m.listeningInline : m.listening));
     text.scrollTop = text.scrollHeight;
     lostNote.hidden = !lost;
     lostNote.textContent = lost ? m.lost(lost) : "";
@@ -435,7 +441,7 @@ export function dictate(host: DictationHost): DictationSession {
       text,
       engine === "hub" && lostNote,
       engine === "cloud" && h("p", { class: "dict-note" }, m.cloudNote),
-      actions(captureButton, cancelButton(), button(t.done, finish, true)),
+      actions(!host.inline && captureButton, cancelButton(), button(t.done, finish, true)),
     );
     panel.classList.add("listening");
     paintText();
@@ -830,7 +836,7 @@ export function dictate(host: DictationHost): DictationSession {
       segments: spoken().slice(),
     };
     release();
-    if (host.captures() > 0) {
+    if (host.inline || host.captures() > 0) {
       close();
       host.done(result, "form");
     } else showAsk(result);
@@ -849,7 +855,7 @@ export function dictate(host: DictationHost): DictationSession {
     closed = true;
     window.removeEventListener("pagehide", cancel);
     if (stopMove) stopMove();
-    panel.remove();
+    if (!host.inline) panel.remove();
   }
 
   /** Suite du plan : écoute, modèle vocal à proposer, ou message. */

@@ -1,4 +1,4 @@
-import { applyStyles, h, icon, ICONS, resize, reveal, setTip, stillness, TYPE_ICONS } from "./dom";
+import { applyStyles, h, icon, ICONS, inComposition, resize, reveal, setTip, stillness, TYPE_ICONS } from "./dom";
 import { ApiError } from "./api";
 import type { Messages } from "./i18n";
 import { minutes } from "./limit";
@@ -28,9 +28,14 @@ export interface ReviewMemory {
    * « - » pas encore jugé).
    */
   checks: Record<string, string>;
+  /** Textes commencés et pas encore envoyés, par ticket (sessionStorage seulement). */
+  drafts?: Record<string, Partial<Record<DraftField, string>>>;
   /** Ticket où un bug vient d'être envoyé par le formulaire : son message s'anime au retour. */
   sent?: string;
 }
+
+/** Réponse sous le dernier message, ou nouvelle question. */
+export type DraftField = "reply" | "question";
 
 export interface ReviewPanelOptions {
   /** Une poignée dans l'en-tête : le panneau se déplace. */
@@ -50,6 +55,11 @@ export interface ReviewPanelOptions {
   onLoaded: (tickets: ReviewTicket[]) => void;
   /** « Signaler un bug » : le formulaire habituel, rattaché au ticket. */
   onBug: (ticket: ReviewTicket, criteria: CheckedCriterion[]) => void;
+  /**
+   * Dicte un message dans la zone donnée ; renvoie l'arrêt (micro coupé, sans suite). end reçoit le texte, ou rien
+   * après « Annuler », ou un message d'échec. Absent : dictée désactivée par le projet.
+   */
+  dictate?: (slot: HTMLElement, end: (text?: string, failure?: string) => void) => () => void;
   /** Explication d'un échec de chargement (auteur non vérifié, serveur sans recette…). */
   explain: (error: unknown, ticket: boolean) => string;
   onClose: () => void;
@@ -115,13 +125,15 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
   let current: ReviewTicket | null = null;
   let detail: ReviewDetail | null = null;
   let composing = false;
-  let draftQuestion = "";
   let described: { id: string; text: string; open: boolean; element: HTMLElement } | undefined;
   let sending = false;
   /** « Valider » a déjà demandé confirmation (un critère n'est pas conforme). */
   let confirming = false;
   /** Dernier envoi échoué : le même, réessayé, garde son identifiant. */
-  let failedSend: { content: string; id: string } | null = null;
+  let failedSend: { content: string; id: string; ticket: string; message?: string; field: DraftField } | null = null;
+  /** Dictée en cours dans un champ. */
+  let dictating: { box: HTMLElement; end(): void } | null = null;
+  let saving: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   let lastAction = Date.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -135,6 +147,17 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     if (seconds > -3600) return relative.format(Math.round(seconds / 60), "minute");
     if (seconds > -86_400) return relative.format(Math.round(seconds / 3600), "hour");
     return relative.format(Math.round(seconds / 86_400), "day");
+  };
+
+  const draftOf = (field: DraftField) => (current && o.memory.drafts?.[current.id]?.[field]) || "";
+  /** Garde le texte en cours : il survit à un retour à la liste, à un bug signalé et à un changement de page. */
+  const keepDraft = (field: DraftField, value: string, id = current!.id) => {
+    const drafts = (o.memory.drafts ??= {});
+    const next = { ...drafts[id], [field]: value.trim() ? value : undefined };
+    if (next.reply || next.question) drafts[id] = next;
+    else delete drafts[id];
+    clearTimeout(saving);
+    saving = setTimeout(o.remember, 300);
   };
 
   const heading = h("h2", { id: "snapticket-review-heading", tabindex: -1 });
@@ -171,6 +194,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     folding?.cancel();
     element.classList.remove("folding");
     element.removeAttribute("data-enter"); // réaffiché, le contenu rejouerait son entrée
+    dictating?.end(); // jamais de micro ouvert sans qu'on le voie
     const folded = element.classList.toggle("folded");
     fold.setAttribute("aria-expanded", String(!folded));
     const label = folded ? r.unfold : r.fold;
@@ -225,19 +249,15 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
 
   /** Vue affichée ; une autre joue son entrée, dans le sens de la navigation. */
   let view = "";
-  let enteredAt = 0;
   const enter = (next: string, direction: "up" | "forward" | "back" | "filter") => {
     if (next === view) {
       element.removeAttribute("data-enter");
       return false;
     }
     view = next;
-    enteredAt = performance.now();
     element.dataset.enter = direction;
     return true;
   };
-  /** Une entrée est en cours : un rafraîchissement sans rien de neuf la laisse finir. */
-  const entering = () => performance.now() - enteredAt < 900;
   let lastDone = "0%";
   /** Critère jugé à l'instant : lui seul s'anime. */
   let judgedIndex = -1;
@@ -246,7 +266,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
   /** Message envoyé d'ici : montré tout de suite, avant que le serveur ne le rende sous son propre identifiant. */
   let sent = "";
   /** Réponse en cours d'écriture sous le dernier message : la même zone à chaque nouveau rendu. */
-  let reply: { id: string; form: HTMLFormElement; input: HTMLTextAreaElement } | null = null;
+  let reply: { form: HTMLFormElement; input: HTMLTextAreaElement } | null = null;
   /** Jusque-là, le fil reste en vue : le message envoyé vient d'y arriver. */
   let followUntil = 0;
 
@@ -401,7 +421,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       { class: `review-row row-${ticket.state}`, type: "button", "data-ticket": ticket.id, onclick: () => void openTicket(ticket, true) },
       h("span", { class: "row-head" }, ticket.key && h("span", { class: "ticket-key" }, ticket.key), pill(ticket)),
       h("span", { class: "row-title" }, ticket.title),
-      h("span", { class: "row-meta" }, [ago(ticket.updatedAt), ticket.by && r.by(ticket.by)].filter(Boolean).join(" · ")),
+      h("span", { class: "row-meta" }, h("time", { "data-at": ticket.updatedAt }, ago(ticket.updatedAt)), ticket.by && ` · ${r.by(ticket.by)}`),
     );
 
   function openList(focus = false) {
@@ -413,7 +433,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     detail = null;
     composing = false;
     confirming = false;
-    draftQuestion = "";
+    dictating?.end();
     reply = null;
     // Retour à la page du ticket quitté : son groupe a pu changer.
     if (from && tickets) page = Math.floor(Math.max(0, listed().findIndex((ticket) => ticket.id === from)) / PAGE_SIZE);
@@ -526,37 +546,117 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     );
   };
 
+  // --- Dictée dans un champ ------------------------------------------------------
+
+  /**
+   * Bouton micro d'un champ, et la zone où la dictée se déroule, à la place du champ s'il est vide. Le texte dicté
+   * s'ajoute au champ, à relire : rien ne part tout seul.
+   */
+  const voiceIn = (box: HTMLElement, input: HTMLTextAreaElement, label?: string): { button: HTMLElement; slot: HTMLElement } | null => {
+    if (!o.dictate) return null;
+    const slot = h("div", { class: "voice-slot", hidden: true });
+    const start = () => {
+      if (sending) return;
+      dictating?.end();
+      let open = true;
+      const end = (text?: string, failure?: string) => {
+        if (!open) return;
+        open = false;
+        dictating = null;
+        stop();
+        watch?.disconnect();
+        if (closed) return;
+        const inside = !o.root.activeElement || slot.contains(o.root.activeElement);
+        resize(box, () => {
+          box.classList.remove("dictating");
+          slot.hidden = true;
+          slot.replaceChildren();
+          if (text) {
+            const before = input.value.trimEnd();
+            input.value = `${before}${before && " "}${text}`.slice(0, input.maxLength);
+            input.dispatchEvent(new Event("input"));
+          }
+        });
+        if (failure) tell(failure, "warn");
+        if (inside && input.isConnected) {
+          input.focus({ preventScroll: true });
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+      };
+      const watch = typeof ResizeObserver === "function" ? new ResizeObserver(() => follow()) : null;
+      let stop = () => {};
+      dictating = { box, end };
+      resize(box, () => {
+        box.classList.toggle("filled", !!input.value.trim());
+        box.classList.add("dictating");
+        slot.hidden = false;
+        stop = o.dictate!(slot, end);
+      });
+      // La zone grandit (entrée, puis texte reconnu) : elle reste en vue, sauf si le testeur est remonté lire.
+      const opened = performance.now();
+      if (body.contains(box)) {
+        watch?.observe(slot);
+        watch?.observe(box);
+      }
+      function follow() {
+        const below = body.scrollHeight - body.scrollTop - body.clientHeight;
+        if (below > 0 && (performance.now() - opened < 1500 || below < 90)) body.scrollTop = body.scrollHeight;
+      }
+    };
+    const button = h("button", { class: label ? "btn small ghost voice" : "voice", type: "button", "aria-label": r.dictate, title: r.dictate, onclick: start }, icon(ICONS.mic), label);
+    return { button, slot };
+  };
+  /** Le champ dicté n'est plus à l'écran (ticket validé, question refermée) : le micro se coupe. */
+  const dropDictation = () => {
+    if (dictating && !element.contains(dictating.box)) dictating.end();
+  };
+
   /** « Répondre » sous le dernier message de l'agent ou de l'équipe : la discussion continue sans en ouvrir une autre. */
   const replyForm = (d: ReviewDetail): HTMLElement | null => {
     const last = d.messages.at(-1);
     if (!last || last.author === "tester" || d.state === "validated" || d.quota?.remaining === 0) return null;
     const label = r.reply(last.name ?? (last.author === "agent" ? r.agent : r.team));
-    if (reply?.id !== last.id) {
-      const input = h("textarea", { class: "input", name: "reply", maxlength: 5000, rows: 1, placeholder: label, "aria-label": label });
-      input.value = reply?.input.value ?? ""; // un autre message arrive pendant l'écriture : le texte reste
-      const submit = h("button", { class: "btn primary reply-send", type: "submit", "aria-label": r.sendReply, title: r.sendReply, disabled: !input.value.trim() }, icon(ICONS.send));
-      const form = h("form", { class: "reply", novalidate: true }, input, submit);
+    if (!reply) {
+      const input = h("textarea", { class: "input", name: "reply", maxlength: 5000, rows: 1 });
+      input.value = draftOf("reply");
+      const submit = h("button", { class: "btn primary reply-send", type: "submit", "aria-label": r.sendReply, title: r.sendReply }, icon(ICONS.send));
+      const form = h("form", { class: "reply", novalidate: true });
+      const voice = voiceIn(form, input);
+      form.append(...[input, voice?.slot, voice?.button, submit].filter((item): item is HTMLElement => !!item));
+      form.classList.toggle("with-voice", !!voice);
       const fit = () => {
         input.style.height = "auto";
         input.style.height = `${input.scrollHeight + 2}px`;
       };
-      input.addEventListener("input", () => {
+      const paint = () => {
         submit.disabled = !input.value.trim();
+        form.classList.toggle("filled", !submit.disabled);
+      };
+      const post = () => {
+        if (input.value.trim()) void act("question", submit, input.value, true);
+      };
+      input.addEventListener("input", () => {
+        paint();
         fit();
+        keepDraft("reply", input.value);
       });
       input.addEventListener("keydown", (e) => {
         // Comme dans une messagerie : Entrée envoie, Maj + Entrée va à la ligne.
-        if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+        if (e.key !== "Enter" || e.shiftKey || inComposition(e)) return;
         e.preventDefault();
-        form.requestSubmit();
+        post();
       });
       form.addEventListener("submit", (e) => {
         e.preventDefault();
-        if (input.value.trim()) void act("question", submit, input.value, true);
+        post();
       });
-      reply = { id: last.id, form, input };
+      reply = { form, input };
+      paint();
       if (input.value) requestAnimationFrame(fit);
     }
+    // Un autre message arrive pendant l'écriture ou la dictée : le champ reste, seul son destinataire change.
+    reply.input.placeholder = label;
+    reply.input.setAttribute("aria-label", label);
     return reply.form;
   };
 
@@ -624,7 +724,8 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       known.add(echo.id);
       sent = "";
     }
-    const writing = reply !== null && o.root.activeElement === reply.input;
+    const active = o.root.activeElement as HTMLElement | null;
+    const writing = active && reply?.form.contains(active) ? active : null;
     body.replaceChildren(
       h("div", { class: "review-state" }, pill(d, changed), d.by && h("span", {}, r.by(d.by)), ticketLink(d as never, t)),
       d.criteria.length ? criteriaSection(d) : h("p", { class: "review-note" }, r.noCriteria),
@@ -644,7 +745,8 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
         : []),
     );
     body.scrollTop = scroll;
-    if (writing) reply?.input.focus({ preventScroll: true });
+    writing?.focus({ preventScroll: true });
+    dropDictation();
     if (performance.now() < followUntil) body.scrollTo?.({ top: body.scrollHeight, behavior: stillness() ? "auto" : "smooth" });
     for (const message of d.messages) known.add(message.id);
     judgedIndex = -1;
@@ -659,21 +761,25 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     foot.dataset.ticket = d.id;
     if (composing) {
       const input = h("textarea", { class: "input", name: "question", maxlength: 5000, rows: 3, placeholder: r.questionPlaceholder, "aria-label": r.question });
-      input.value = draftQuestion;
+      input.value = draftOf("question");
       const submit = h("button", { class: "btn small primary", type: "submit" }, r.send);
-      const form = h(
-        "form",
-        { class: "composer", novalidate: true },
-        input,
-        h("div", { class: "composer-actions" }, h("button", { class: "btn small ghost", type: "button", onclick: () => compose(false) }, t.cancel), submit),
-      );
-      input.addEventListener("input", () => {
-        draftQuestion = input.value;
+      const form = h("form", { class: "composer", novalidate: true });
+      const voice = voiceIn(form, input, t.dictate);
+      const cancel = h("button", { class: "btn small ghost", type: "button", onclick: () => compose(false) }, t.cancel);
+      form.append(...[input, voice?.slot, h("div", { class: "composer-actions" }, voice?.button, cancel, submit)].filter((item): item is HTMLElement => !!item));
+      const post = () => {
+        if (!input.value.trim()) input.focus();
+        else void act("question", submit, input.value);
+      };
+      input.addEventListener("input", () => keepDraft("question", input.value));
+      input.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || inComposition(e)) return;
+        e.preventDefault();
+        post();
       });
       form.addEventListener("submit", (e) => {
         e.preventDefault();
-        if (!input.value.trim()) input.focus();
-        else void act("question", submit, input.value);
+        post();
       });
       foot.replaceChildren(form);
       return;
@@ -718,6 +824,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     composing = open;
     confirming = false;
     resize(foot, () => renderFoot(detail!, true));
+    dropDictation();
     foot.querySelector<HTMLElement>(open ? "textarea" : '[data-act="ask"]')?.focus();
   }
 
@@ -725,7 +832,17 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     if (sending || !detail) return;
     const d = detail;
     if (message && unanswered(d).includes(message.trim())) return tell(r.alreadyAsked, "warn"); // l'agent a déjà été appelé
+    dictating?.end();
+    // Une lecture en cours daterait d'avant cet envoi : elle effacerait le message à son retour.
+    clearTimeout(timer);
+    abort.abort();
     sending = true;
+    // Le champ se fige : sans ce détour, le focus et les frappes suivantes partiraient dans l'app.
+    const held = o.root.activeElement as HTMLElement | null;
+    const holding = !!held && (foot.contains(held) || !!reply?.form.contains(held));
+    if (holding) heading.focus({ preventScroll: true });
+    let failed = false;
+    const field: DraftField = replying ? "reply" : "question";
     const restore = busy(button, replying ? "" : t.sending);
     foot.inert = true;
     if (reply) reply.form.inert = true;
@@ -740,8 +857,8 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       lastAction = Date.now();
       composing = false;
       confirming = false;
-      draftQuestion = "";
       sending = false;
+      if (message) keepDraft(field, "", d.id); // seul le texte envoyé s'efface, pas l'autre brouillon
       if (replying) reply = null;
       const asked = replying ? [r.replied, r.repliedQuietly] : [r.asked, r.askedQuietly];
       const done = action === "validate" ? r.validated(d.key) : asked[result.agentNotified ? 0 : 1]!;
@@ -763,8 +880,9 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       clearTimeout(timer);
       timer = setTimeout(() => void refresh(), SETTLE_MS);
     } catch (error) {
-      failedSend = { content, id: requestId };
+      failedSend = { content, id: requestId, ticket: d.id, message: message?.trim(), field };
       if (closed) return;
+      failed = true;
       sending = false;
       restore();
       const wait = error instanceof ApiError && error.retryInMs;
@@ -775,10 +893,35 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     } finally {
       foot.inert = false;
       if (reply) reply.form.inert = false;
+      if (failed) {
+        if (holding && o.root.activeElement === heading) held.focus({ preventScroll: true });
+        schedule();
+      }
     }
   }
 
+  /** L'envoi avait échoué ici, mais il est bien arrivé : le serveur le rend. Le champ ne garde pas un texte déjà parti. */
+  function settleFailedSend(next: ReviewDetail) {
+    const lost = failedSend;
+    if (!lost?.message || lost.ticket !== next.id || !unanswered(next).includes(lost.message)) return;
+    failedSend = null;
+    tell("");
+    if (draftOf(lost.field).trim() !== lost.message) return; // réécrit depuis : à lui
+    keepDraft(lost.field, "");
+    if (lost.field === "reply") reply = null;
+    else if (composing) compose(false);
+  }
+
   // --- Chargement ---------------------------------------------------------------
+
+  const passTime = () => {
+    for (const time of Array.from(body.querySelectorAll("time"))) time.textContent = ago(time.dataset.at ?? "");
+  };
+  const retry = () => {
+    heading.focus({ preventScroll: true }); // le bouton « Réessayer » disparaît
+    body.replaceChildren(loading());
+    void refresh();
+  };
 
   /** Recharge ce qui est affiché. En arrière-plan, un échec laisse l'affichage en place. */
   async function refresh() {
@@ -794,7 +937,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
         const answered = detail?.state === "question" && next.state === "answered";
         if (detail && snapshot(detail) === snapshot(next)) {
           // Rien de neuf : ni le focus ni un texte sélectionné ne sont perdus. Seules les heures avancent.
-          for (const time of Array.from(body.querySelectorAll("time"))) time.textContent = ago(time.dataset.at ?? "");
+          passTime();
         } else {
           const active = o.root.activeElement as HTMLElement | null;
           const inside = !!active && (body.contains(active) || foot.contains(active));
@@ -802,6 +945,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
           // Le testeur attendait en bas du fil : la réponse arrive sous ses yeux.
           if (answered && body.scrollHeight - body.scrollTop - body.clientHeight < 60) followUntil = performance.now() + FOLLOW_MS;
           detail = next;
+          settleFailedSend(next);
           renderTicket(check ? `[data-check="${check}"]` : action ? `[data-act="${action}"]` : undefined);
           // L'élément qui avait le focus n'existe plus : il reste dans le panneau, pas dans l'app.
           if (inside && !element.contains(o.root.activeElement)) heading.focus({ preventScroll: true });
@@ -817,16 +961,22 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
         const same = JSON.stringify([tickets, truncated]) === JSON.stringify([next.tickets, next.truncated]);
         ({ tickets, truncated } = next);
         o.onLoaded(tickets);
-        if (same && entering()) return schedule();
-        // La liste est redessinée : le filtre ou la ligne qui avait le focus le retrouve.
+        // Rien de neuf : redessiner ferait perdre le focus, ou le clic en cours sur une ligne.
+        if (same) {
+          passTime();
+          return schedule();
+        }
+        // La liste est redessinée : le filtre, la page ou la ligne qui avait le focus le retrouve.
         const active = o.root.activeElement as HTMLElement | null;
-        const { filter: chip, ticket } = active?.dataset ?? {};
-        renderList(chip ? `[data-filter="${chip}"]` : undefined);
+        const inside = !!active && body.contains(active);
+        const { filter: chip, ticket, page: turn } = active?.dataset ?? {};
+        renderList(chip ? `[data-filter="${chip}"]` : turn ? `[data-page="${turn}"]:not(:disabled)` : undefined);
         if (ticket) Array.from(body.querySelectorAll<HTMLElement>("[data-ticket]")).find((el) => el.dataset.ticket === ticket)?.focus({ preventScroll: true });
+        if (inside && !element.contains(o.root.activeElement)) heading.focus({ preventScroll: true });
       }
     } catch (error) {
       if (closed || signal.aborted) return;
-      if (id ? !detail : !tickets) body.replaceChildren(failure(error, () => (body.replaceChildren(loading()), void refresh())));
+      if (id ? !detail : !tickets) body.replaceChildren(failure(error, retry));
     }
     schedule();
   }
@@ -846,16 +996,14 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     element.addEventListener(type, (event) => {
       event.stopPropagation();
       const e = event as KeyboardEvent;
-      if (type !== "keydown") return;
+      if (type !== "keydown" || inComposition(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         if (sending) return;
-        if (composing) compose(false);
+        if (dictating) dictating.end();
+        else if (composing) compose(false);
         else if (current) openList(true);
         else o.onClose();
-      } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && composing) {
-        e.preventDefault();
-        foot.querySelector("form")?.requestSubmit();
       }
     });
   }
@@ -872,7 +1020,10 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     focus: () => heading.focus({ preventScroll: true }),
     destroy() {
       closed = true;
+      dictating?.end();
       clearTimeout(timer);
+      clearTimeout(saving);
+      o.remember();
       abort.abort();
       document.removeEventListener("visibilitychange", onVisible);
     },

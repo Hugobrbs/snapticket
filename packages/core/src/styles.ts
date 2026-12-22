@@ -121,9 +121,10 @@ button { cursor: pointer; }
 /* Bouton flottant ------------------------------------------------------------ */
 /* « Dicter » et « Signaler » côte à côte, dans le coin choisi. */
 /* --st-mx et --st-my : déplacement choisi par l'utilisateur (move.ts), à part des transform des animations. */
-.dock { position: fixed; display: flex; align-items: center; gap: 8px; translate: var(--st-mx, 0px) var(--st-my, 0px); touch-action: none; user-select: none; -webkit-user-select: none; }
+.dock { position: fixed; display: flex; align-items: center; gap: 8px; translate: var(--st-mx, 0px) var(--st-my, 0px); will-change: translate; touch-action: none; user-select: none; -webkit-user-select: none; }
 .dock.moving, .dock.moving *, .dictation.moving *, .review-panel.moving * { cursor: grabbing !important; }
-.dock.moving > button:not(.grip) { transform: scale(1.03); box-shadow: 0 16px 32px -8px rgba(14, 18, 27, 0.4), 0 0 0 1px var(--st-border); }
+/* Une ombre, sans transform : les boutons bougent d'un bloc, sur un seul calque. Chacun sur le sien, ils pouvaient se décaler. */
+.dock.moving > button:not(.grip) { transform: none; box-shadow: 0 16px 32px -8px rgba(14, 18, 27, 0.4), 0 0 0 1px var(--st-border); }
 .grip { padding: 0; border: 0; cursor: grab; touch-action: none; }
 .dock .grip {
   position: absolute; right: calc(100% + 6px); width: 18px; height: 32px; border-radius: 8px; box-shadow: var(--st-shadow-float), 0 0 0 1px var(--st-border);

@@ -375,3 +375,93 @@ describe("dictée : choix du moteur", () => {
     expect(scriptOptions(script).dictation).toBeUndefined();
   });
 });
+
+describe("répondre à la voix dans la recette", () => {
+  const agent = { id: "a1", author: "agent", name: "Robin", text: "Sur quelle page ?", createdAt: "" };
+  const ticket = { id: "t1", key: "APP-1", title: "Export", state: "answered", statusLabel: "", updatedAt: "", description: "", criteria: [{ text: "Un CSV" }], messages: [agent] };
+  const field = () => $<HTMLTextAreaElement>(".reply textarea");
+  const mics = () => $<HTMLButtonElement>(".reply .voice");
+  const inline = () => shadow().querySelector<HTMLElement>(".reply .dictation.inline");
+  let sent: unknown[];
+
+  beforeEach(async () => {
+    sent = [];
+    sessionStorage.clear();
+    const inner = fetchMock;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      const action = new URL(input).searchParams.get("action");
+      if (action === "review") return Response.json({ tickets: [ticket], truncated: false });
+      if (action === "review-ticket") return Response.json({ ticket });
+      if (action === "review-question") return sent.push(JSON.parse(String(init!.body))), Response.json({ id: "t1", agentNotified: true }, { status: 201 });
+      return inner(input, init);
+    });
+    instance = init({ endpoint: "https://hub.test/v1", project: "demo", locale: "fr", target: { review: { status: "in_review" } } });
+    instance.open("review");
+    await vi.waitFor(() => $<HTMLElement>('[data-ticket="t1"]').click());
+    await vi.waitFor(() => expect(mics()).toBeTruthy());
+  });
+
+  it("le texte dicté s'ajoute au champ, à relire : rien ne part tout seul", async () => {
+    field().value = "Bonjour";
+    field().dispatchEvent(new Event("input"));
+    mics().click();
+    await recording();
+    expect(inline()).toBeTruthy();
+    expect(button("Ajouter une capture")).toBeNull();
+    speak(1);
+    await vi.waitFor(() => expect(said()).toContain("passage 1"));
+    button("Terminer")!.click();
+    await vi.waitFor(() => expect(inline()).toBeNull());
+    expect(field().value).toBe("Bonjour passage 1");
+    expect(shadow().activeElement).toBe(field());
+    expect(mic.stop).toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    $<HTMLButtonElement>(".reply-send").click();
+    await vi.waitFor(() => expect(sent).toEqual([expect.objectContaining({ message: "Bonjour passage 1", reply: true })]));
+  });
+
+  it("Échap annule la dictée, pas le ticket ; repli et fermeture coupent le micro", async () => {
+    const dictate = async () => {
+      mic.handlers = null;
+      mic.stop.mockReset();
+      mics().click();
+      await recording();
+    };
+    await dictate();
+    inline()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(inline()).toBeNull();
+    expect(mic.stop).toHaveBeenCalledTimes(1);
+    expect(field().value).toBe("");
+    await dictate();
+    $<HTMLElement>(".fold").click();
+    expect(mic.stop).toHaveBeenCalledTimes(1);
+    $<HTMLElement>(".fold").click();
+    await dictate();
+    instance!.close();
+    expect(mic.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("un message arrivé pendant la dictée ne la coupe pas", async () => {
+    mics().click();
+    await recording();
+    const panel = inline();
+    ticket.messages.push({ ...agent, id: "a2", name: "Alix", text: "Et le mois ?" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(shadow().querySelectorAll(".bubble")).toHaveLength(2));
+    ticket.messages.pop();
+    expect(inline()).toBe(panel);
+    expect(mic.stop).not.toHaveBeenCalled();
+    expect(field().placeholder).toBe("Répondre à Alix");
+  });
+
+  it("question : le micro est à côté d'Envoyer ; micro refusé : le message le dit, le champ revient", async () => {
+    button("Question")!.click();
+    mic.error = Object.assign(new Error("non"), { name: "NotAllowedError" });
+    $<HTMLButtonElement>(".composer .voice").click();
+    await vi.waitFor(() => expect(shadow().querySelector(".composer .dict-error")?.textContent).toContain("Le micro est refusé"));
+    $<HTMLButtonElement>(".composer .dictation .btn").click();
+    expect(shadow().querySelector(".composer .dictation")).toBeNull();
+    expect($(".composer").classList.contains("dictating")).toBe(false);
+  });
+});
+

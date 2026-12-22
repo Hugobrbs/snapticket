@@ -105,6 +105,7 @@ function rebuild() {
     locale: "fr",
     rateLimit: false,
     discussion: {},
+    transcription: { transcribe: fakeWhisper },
     identify: async () => ({ name: "Zoé", email: "zoe@example.com", verified: true, via: "SSO" }),
   });
   voice = createSnapticketHandler({

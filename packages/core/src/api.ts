@@ -102,7 +102,8 @@ export const LANG_HEADER = "X-Snapticket-Lang";
 
 /** Le serveur ne connaît pas cette action (ancienne version, store désactivé, fournisseur sans support). */
 export function isUnsupported(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 404 || error.status === 405 || error.status === 501);
+  if (!(error instanceof ApiError)) return false;
+  return error.status === 404 || error.status === 405 || error.status === 501 || (error.status === 400 && /^unknown action/i.test(error.message));
 }
 
 export interface ApiContext {

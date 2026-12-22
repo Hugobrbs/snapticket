@@ -163,14 +163,14 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 |---|---|---|
 | `provider` | `"multica"` | `"github"`, `"gitlab"`, `"jira"`, `"linear"`, ou `"memory"` pour des essais locaux : tickets sur `/tickets`, écoute sur `127.0.0.1`, refusé si `NODE_ENV=production`. |
 | `multica`, `github`, `gitlab`, `jira`, `linear` | | Section de l'outil choisi (voir [Outils de tickets](#outils-de-tickets)). |
-| `projects.<clé>.origins` | | Origines autorisées : `https://recette.app.fr`, `https://*.preview.app.fr`. `"*"` accepte n'importe quel site, sans cookies, et refuse l'identité vérifiée. Le joker couvre les sous-domaines, pas `preview.app.fr` lui-même ; un port s'écrit dans le motif. |
+| `projects.<clé>.origins` | requis | Origines autorisées : `https://recette.app.fr`, `https://*.preview.app.fr`. `"*"` accepte n'importe quel site, sans cookies, et refuse l'identité vérifiée. Le joker couvre les sous-domaines, pas `preview.app.fr` lui-même ; un port s'écrit dans le motif. |
 | `projects.<clé>.target` | | Cible dans l'outil : projet Multica, dépôt GitHub… Une clé inconnue est refusée au démarrage. Avec `appTarget`, ce sont les défauts que l'app précise. |
 | `projects."*"` | | Entrée qui sert à tout projet non listé : un seul hub pour toute l'organisation. Même contrôle d'origine. Une entrée nommée garde la priorité. |
 | `projects.<clé>.appTarget` | `false` | L'app peut préciser la cible dans son `snapticket.config.json` : `true`, ou `{ "projectIds": [...] }` pour limiter les projets visables. Sinon, un retour qui porte une cible est refusé (`400 Target not allowed`). |
 | `projects.<clé>.dictationBrief` | | Consigne de l'équipe pour l'agent, placée en tête des tickets dictés, avant l'avertissement (4000 caractères au plus). Texte de confiance : il vient de la config, jamais d'un testeur ni d'une app. Sur `"*"`, elle sert à toutes les apps sans entrée propre. |
 | `projects.<clé>.dictationLabel` | `"dictée"` / `"dictation"` | Libellé des tickets dictés, ou `false`. Multica ne l'applique que s'il existe déjà dans l'espace ; Linear ne l'applique pas (identifiants de libellé seulement). L'app peut le remplacer (`target.dictationLabel`) si `appTarget` l'autorise. |
 | `projects.<clé>.appTarget.reviewStatuses` | | Colonnes dont l'app peut montrer les tickets dans le [cahier de recette](#cahier-de-recette). Sans elle, seule la colonne de `target.review` écrite dans le hub est lisible. |
-| `projects.<clé>.allowUnverifiedReview` | `true` | [Cahier de recette](#cahier-de-recette) ouvert sans vérifier l'auteur, puisque le hub ne répond qu'au réseau interne. `false` exige un auteur vérifié ; c'est le défaut avec `origins: ["*"]`, où n'importe quel site ouvert depuis le réseau interne lirait les tickets. Sans `allowUnverifiedAgent`, leurs questions et bugs sont postés sans appeler l'agent. |
+| `projects.<clé>.allowUnverifiedReview` | `true` | [Cahier de recette](#cahier-de-recette) ouvert sans vérifier l'auteur, puisque le hub ne répond qu'au réseau interne. `false` exige un auteur vérifié ; c'est le défaut avec `origins: ["*"]`, où n'importe quel site ouvert depuis le réseau interne lirait les tickets. Leurs questions et bugs appellent l'agent, sauf avec `allowUnverifiedAgent: false`. |
 | `maxScreenshots` | `5` | Captures par retour, de 1 à 20. |
 | `maxConcurrent` | `16` | Retours traités en même temps ; au-delà, `503` et le widget réessaie. Environ 20 Mo de mémoire par retour en cours au pire : `8` pour un conteneur limité à 256 Mo. |
 | `dataDir` | | Dossier où le hub écrit la mémoire des tickets (`tickets.jsonl`). Sans lui, doublons et « Mes retours » repartent de zéro à chaque redémarrage. L'image Docker utilise `/data`. Ignoré en mode memory. |
@@ -181,8 +181,8 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `requireIdentity` | `false` | Refuse toute requête sans auteur vérifié : retours, doublons, commentaires, « Mes retours », dictée (`401`). Demande `jwt` ou `cloudflareAccess`. |
 | `discussion` | `{ perHour: 30, perTicket: 10, unanswered: 3 }` | Garde-fous des questions et réponses de la recette, qui appellent un agent : par heure et par testeur, sur un même ticket, et d'affilée sans réponse (tous testeurs confondus ; oubliés après une heure). Le volet affiche ce qui reste. Les bugs comptent dans `rateLimit`, les validations dans `lookupRateLimit`. `false` les désactive. |
 | `rateLimit` | 30 / heure | `{ max, windowMs }` par IP et par projet, ou `false`. Derrière `"*"`, chaque nom de projet a son compteur, et toutes ces apps partagent en plus, par IP, un plafond de 10 fois la limite : changer de nom ne la contourne pas. Le formulaire affiche les envois restants ; au-delà, le retour est gardé dans le navigateur et part tout seul. |
-| `trustProxy` | `false` | Nombre de proxys de confiance devant le hub (`true` = 1). L'IP retenue est celle que votre proxy ajoute à `X-Forwarded-For`, jamais celle écrite par le client. À `true` avec un [relais](#relais) : elle vient alors de `X-Snapticket-Client-Ip`. |
-| `ipHeader` | | En-tête d'IP posé par un proxy interne, comme `x-real-ip`. |
+| `trustProxy` | `false` | Nombre de proxys de confiance devant le hub (`true` = 1). L'IP retenue est celle que votre proxy ajoute à `X-Forwarded-For`, jamais celle écrite par le client. À `true` avec un [relais](#relais) : elle vient alors de `X-Snapticket-Client-Ip`, lu seulement quand la requête n'a pas de `X-Forwarded-For`. |
+| `ipHeader` | | En-tête d'IP posé par un proxy interne, comme `x-real-ip`. Une valeur qui n'est pas une adresse IP est ignorée. |
 | `publicUrl`, `memoryLimit` | | Mode memory : URL des liens, nombre de tickets gardés (200). |
 | `transcription.url` | | Dictée transcrite par le hub : URL http(s) de whisper-server (`"${WHISPER_URL}"`). Absente : pas de transcription, le widget garde le navigateur. Voir [Dictée](#dictée). |
 | `transcription.timeoutMs` | 30 s | Attente et transcription d'un morceau ; au-delà, `504`. |
@@ -290,9 +290,12 @@ const relay = createRelay({
   target: "http://snapticket-hub:3000/v1/reports",
   authorize: async (request) => Boolean(await getUser(request)), // obligatoire : qui a le droit de passer
   forwardHeaders: ["authorization"],                             // ou "cf-access-jwt-assertion"
+  origin: "https://preprod.mon-app.fr",                          // facultatif : adresse publique de l'app, voir ci-dessous
 });
 export { relay as GET, relay as POST };
 ```
+
+Le navigateur n'envoie pas d'`Origin` avec un `GET` vers sa propre origine : le relais la déduit du `Referer`, sinon de l'adresse de la requête. Précisez `origin` si l'app est derrière un proxy qui change le schéma ou l'hôte et qu'elle interdit le `Referer`.
 
 Dans un autre langage, la route doit :
 1. **vérifier la session**, et répondre `401` sinon. C'est elle qui protège le hub d'Internet ;
@@ -347,20 +350,22 @@ Avec une identité vérifiée, ses tickets le suivent d'un navigateur à l'autre
 
 ### Cahier de recette
 
-« Recette » (Multica, avec `target.review`) ouvre un volet non bloquant : le testeur manipule l'app en gardant les critères sous les yeux. Le ticket ouvert et les critères jugés sont gardés le temps de l'onglet (`sessionStorage`), donc au fil des pages ; les critères jugés survivent aussi à sa fermeture (`localStorage`). Tout est oublié au changement de compte. Une réponse attendue est cherchée toutes les 20 s pendant trois minutes, puis toutes les minutes, seulement si l'onglet est visible.
+« Recette » (Multica, avec `target.review`) ouvre un volet non bloquant : le testeur manipule l'app en gardant les critères sous les yeux. Le ticket ouvert et les critères jugés sont gardés le temps de l'onglet (`sessionStorage`), donc au fil des pages ; les critères jugés survivent aussi à sa fermeture (`localStorage`). Une réponse ou une question commencée y reste aussi, le temps de l'onglet. Tout est oublié au changement de compte. Une réponse attendue est cherchée toutes les 20 s pendant trois minutes, puis toutes les minutes, seulement si l'onglet est visible.
 
 - **Critères** : section « Critères d'acceptation », « Critères de recette », « Acceptance criteria » ou « Definition of done », en titre, en gras ou seule sur sa ligne. Un critère par scénario Gherkin, par élément de liste, par ligne de tableau, sinon par ligne de texte ; 50 au plus. Plusieurs sections : celle en Gherkin l'emporte. Sans section : un bloc Gherkin, un tableau avec une colonne « Résultat attendu », ou le « Résultat attendu » d'un bug avec ses étapes de reproduction. Sinon, le volet montre la description. Le skill [`ticket-recettable`](../skills/ticket-recettable/SKILL.md) décrit ce format.
 - **Liste** : par groupes, ce qui attend le testeur d'abord (réponses reçues, en cours, à retester, à tester, en attente, bugs, validés), et par pages de 20. « En cours » : des critères sont déjà jugés. Seul ce testeur le voit, dans son navigateur.
 - **Colonnes** (`target.review`, dans le hub ou l'app) : `status` (défaut `in_review`), `validatedStatus` (défaut `done`), `bugStatus` (défaut `reopenStatus`, sinon `todo`). `false` laisse le ticket en place. `projectId` est requis. Une colonne choisie par l'app doit figurer dans `appTarget.reviewStatuses`, ou être celle du hub.
 - **État partagé** : gardé dans les métadonnées de l'issue (`snapticket_review` et `snapticket_review_info`), donc commun à tous les testeurs et conservé au redémarrage du hub.
 - **Agent** : question, réponse et bug mentionnent l'agent ou l'équipe en charge du ticket, sinon le dernier agent à y avoir écrit, sinon `agentId`. C'est vrai pour tous les testeurs ; `allowUnverifiedAgent: false` dans le hub le réserve aux auteurs vérifiés. Pour un bug, la consigne demande de vérifier, de corriger s'il est réel, puis de remettre le ticket dans la colonne `status`. Une réponse continue la même discussion. Une validation ne réveille personne. Le changement de colonne après un bug ne relance pas l'agent, déjà appelé par le commentaire.
+- **Garde-fous** (`discussion`, dans le hub) : questions et réponses sont limitées à 30 par heure et par testeur, 10 sur un même ticket, et 3 d'affilée sans réponse de l'agent ou de l'équipe, tous testeurs confondus. Une réponse remet ce dernier compte à zéro ; sans réponse, il expire après une heure. Au-delà : `429`, avec `retryInMs` et `quota: { remaining, resetInMs, reason }` (`reason` : `hour`, `ticket` ou `unanswered`), que rendent aussi `review-ticket` et `review-question`. Le même message n'est pas renvoyé tant qu'il attend une réponse.
+- **À la voix** : le micro d'une réponse ou d'une question ouvre la [dictée](#dictée) dans le champ, avec les mêmes réglages (`dictation`). Le texte s'ajoute au champ, à relire avant l'envoi. Replier ou fermer le volet coupe le micro. `dictation: false` retire le bouton.
 - **Bug hors ligne** : il attend dans le navigateur, comme un retour. Session expirée : il repart à la prochaine connexion. Ticket sorti de la recette entre-temps : il devient un ticket normal.
 - **Limites** : 500 tickets de la colonne, et 200 par état déjà recetté, du plus récent.
 
 **Hors ligne.** Si le serveur est injoignable (réseau, 429, 502, 503, 504), le retour et sa capture sont gardés dans le navigateur (IndexedDB) :
 - ils sont renvoyés au prochain chargement, au retour du réseau, puis toutes les minutes ;
 - 20 retours et 7 jours au plus ;
-- aucun doublon possible, grâce à l'identifiant du rapport.
+- aucun ticket en double, grâce à l'identifiant du rapport. Un retour ajouté à un ticket existant n'a cette garantie qu'avec Multica : ailleurs, un renvoi après une réponse perdue peut répéter le commentaire.
 
 Hors du cahier de recette, les commentaires, validations et réouvertures d'un testeur non vérifié ne déclenchent jamais d'agent.
 
@@ -449,7 +454,7 @@ Par défaut, la transformation est désactivée sur un build de production : les
 ## Limites connues
 
 - La capture est un rendu du DOM. Les iframes d'un autre domaine, les canvas « tainted » et certaines vidéos apparaissent vides.
-- La limite de débit est en mémoire, par instance du hub.
+- Les limites (envois, consultations, discussions) sont en mémoire, par instance du hub, et comptées par adresse IP : une équipe derrière la même adresse se les partage. Avec un auteur vérifié, celles des discussions comptent par personne.
 - Anti-doublon des renvois avec plusieurs instances sans store partagé : la recherche dans l'outil le couvre « au mieux ». L'index de recherche de GitHub a jusqu'à une minute de retard, celui de Multica peut être légèrement décalé.
 - Sans `transcription` sur le hub, la dictée dépend de la reconnaissance vocale du navigateur : sur l'appareil, seul Chrome récent la propose aujourd'hui.
 - Dictée transcrite par le hub : la qualité et la vitesse dépendent du modèle Whisper et du CPU du hub. Le découpage sur les silences suppose un micro raisonnablement calme ; un bruit continu est appris comme fond en 3 s environ.

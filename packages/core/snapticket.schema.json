@@ -121,7 +121,7 @@
         "status": { "$ref": "#/definitions/status" },
         "priority": { "enum": ["urgent", "high", "medium", "low", "none"], "description": "Sans priorité fixée, un bug suit la gravité choisie." },
         "labels": { "$ref": "#/definitions/labels", "description": "Noms de labels Multica existants." },
-        "assignAgent": { "type": "boolean", "description": "Assigne l'issue à l'agent (auteur vérifié seulement)." },
+        "assignAgent": { "type": "boolean", "description": "Assigne un nouveau ticket à l'agent (auteur vérifié seulement)." },
         "runAgent": { "type": "boolean", "description": "Lance l'agent tout de suite. false : assignée, en attente." }
       }
     },
