@@ -25,11 +25,14 @@ export interface Messages {
   titleOptional: string;
   description: string;
   descriptionPlaceholder: string;
+  /** Aide à la rédaction selon le type de retour. Un type propre à l'app garde descriptionPlaceholder. */
+  descriptionPlaceholders: Record<string, string>;
   severity: string;
   severities: Record<Severity, string>;
   screenshot: string;
   noScreenshot: string;
   removeScreenshot: string;
+  removeScreenshotHint: string;
   restoreScreenshot: string;
   imageRemoved: string;
   // Captures multiples
@@ -56,6 +59,9 @@ export interface Messages {
   elementLabel: string;
   pageLabel: string;
   technical: string;
+  /** Ce qui sera joint, compté ; "" s'il n'y a rien. */
+  technicalCount: (steps: number, console: number, network: number) => string;
+  attach: (items: string) => string;
   reporterName: string;
   reporterEmail: string;
   send: string;
@@ -111,6 +117,13 @@ export interface Messages {
   toValidate: (count: number) => string;
 }
 
+/** « 3 étapes, 1 requête en échec » : seulement ce qui existe. */
+const counts = (items: [count: number, one: string, many: string][]) =>
+  items
+    .filter(([count]) => count > 0)
+    .map(([count, one, many]) => `${count} ${count > 1 ? many : one}`)
+    .join(", ");
+
 const fr: Messages = {
   launcher: "Signaler",
   hint: "Dessinez une zone ou cliquez sur un élément",
@@ -131,11 +144,17 @@ const fr: Messages = {
   titleOptional: "Facultatif : la dictée suffit",
   description: "Description",
   descriptionPlaceholder: "Ce que vous avez fait, ce que vous attendiez, ce qui s'est passé",
+  descriptionPlaceholders: {
+    improvement: "Ce qui gêne aujourd'hui, et ce que vous aimeriez à la place",
+    idea: "À quoi ça servirait, et pour qui",
+    question: "Ce que vous cherchez à faire ou à comprendre",
+  },
   severity: "Gravité",
   severities: { blocking: "Bloquant", major: "Majeur", minor: "Mineur" },
   screenshot: "Capture",
   noScreenshot: "Capture indisponible sur cette page",
   removeScreenshot: "Retirer l'image",
+  removeScreenshotHint: "Retirer l'image : l'élément et la légende restent joints",
   restoreScreenshot: "Remettre l'image",
   imageRemoved: "Image retirée : seul le contexte de la capture (page, élément) est joint.",
   captures: "Captures",
@@ -162,6 +181,13 @@ const fr: Messages = {
   elementLabel: "Élément",
   pageLabel: "Page entière",
   technical: "Joindre les étapes, les erreurs console et les requêtes en échec",
+  attach: (items) => `Joindre ${items}`,
+  technicalCount: (steps, console, network) =>
+    counts([
+      [steps, "étape", "étapes"],
+      [console, "message console", "messages console"],
+      [network, "requête en échec", "requêtes en échec"],
+    ]),
   reporterName: "Votre nom",
   reporterEmail: "Votre e-mail",
   send: "Envoyer",
@@ -239,11 +265,17 @@ const en: Messages = {
   titleOptional: "Optional: the dictation is enough",
   description: "Description",
   descriptionPlaceholder: "What you did, what you expected, what happened",
+  descriptionPlaceholders: {
+    improvement: "What gets in the way today, and what you would like instead",
+    idea: "What it would be useful for, and for whom",
+    question: "What you are trying to do or understand",
+  },
   severity: "Severity",
   severities: { blocking: "Blocking", major: "Major", minor: "Minor" },
   screenshot: "Screenshot",
   noScreenshot: "Screenshot unavailable on this page",
   removeScreenshot: "Remove image",
+  removeScreenshotHint: "Remove image: the element and caption stay attached",
   restoreScreenshot: "Restore image",
   imageRemoved: "Image removed: only the screenshot's context (page, element) is attached.",
   captures: "Screenshots",
@@ -270,6 +302,13 @@ const en: Messages = {
   elementLabel: "Element",
   pageLabel: "Whole page",
   technical: "Attach steps, console errors and failed requests",
+  attach: (items) => `Attach ${items}`,
+  technicalCount: (steps, console, network) =>
+    counts([
+      [steps, "step", "steps"],
+      [console, "console message", "console messages"],
+      [network, "failed request", "failed requests"],
+    ]),
   reporterName: "Your name",
   reporterEmail: "Your email",
   send: "Send",

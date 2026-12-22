@@ -363,7 +363,7 @@ describe("rapport : étapes de reproduction", () => {
     document.querySelector<HTMLButtonElement>("#export")!.click();
     instance.open("page");
     await flush();
-    expect($("label.check").textContent).toContain("étapes");
+    expect($("label.check").textContent).toMatch(/^Joindre \d+ étapes?$/); // le compte exact de ce qui part
     const technical = $<HTMLInputElement>("input[name=technical]");
     technical.checked = false;
     technical.dispatchEvent(new Event("change"));

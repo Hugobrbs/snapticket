@@ -96,6 +96,25 @@ describe("widget", () => {
     expect($(".error").textContent).toBe("Le titre est obligatoire.");
   });
 
+  it("formulaire : icône des types connus, texte seul pour un type maison, aide à la rédaction selon le type", async () => {
+    instance = init({ endpoint: "/x", project: "demo", locale: "fr", types: [{ id: "bug", severity: true }, { id: "idea" }, { id: "constructor", label: "Maison" }] });
+    instance.open("page");
+    await flush();
+    const radio = (id: string) => $<HTMLInputElement>(`input[name="type"][value="${id}"]`);
+    expect(radio("bug").closest("label")!.querySelector("svg")).not.toBeNull();
+    expect(radio("constructor").closest("label")!.querySelector("svg")).toBeNull();
+    const description = $<HTMLTextAreaElement>("textarea[name=description]");
+    const initial = description.placeholder;
+    expect(initial).not.toBe("");
+    for (const [id, placeholder] of [["idea", "À quoi ça servirait, et pour qui"], ["constructor", initial], ["bug", initial]] as const) {
+      radio(id).checked = true;
+      radio(id).dispatchEvent(new Event("change"));
+      expect(description.placeholder).toBe(placeholder);
+    }
+    // L'erreur reste visible : dans le pied, hors de la zone qui défile.
+    expect($(".error").closest(".actions")).not.toBeNull();
+  });
+
   it("envoie un rapport complet en multipart et affiche le ticket créé", async () => {
     const fetchMock = routed(() =>
       Response.json({ id: "1", key: "APP-42", url: "https://multica.test/ws/issues/1" }, { status: 201 }),
