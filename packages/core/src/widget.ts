@@ -20,7 +20,7 @@ import {
 import { captureViewport, preloadCapture, type Screenshot } from "./capture";
 import { acquireRecorder, collectEnvironment, redactUrl, type Recorder } from "./context";
 import type { DictationResult, DictationSession } from "./dictation";
-import { applyStyles, h, icon, ICONS, leave, pageNonce, trapFocus } from "./dom";
+import { applyStyles, h, icon, ICONS, leave, pageNonce, trapFocus, TYPE_ICONS } from "./dom";
 import { deepElementAt, describeElement, hoverLabel } from "./element";
 import { messages, resolveLocale, type Messages } from "./i18n";
 import { cleanMetadata, clip, LIMITS } from "./limits";
@@ -897,9 +897,16 @@ export class Widget {
         "div",
         { class: "choices" },
         ...SEVERITIES.map((severity) =>
-          choice("severity", severity, t.severities[severity], draft.severity === severity, () => {
-            draft.severity = severity;
-          }),
+          choice(
+            "severity",
+            severity,
+            t.severities[severity],
+            draft.severity === severity,
+            () => {
+              draft.severity = severity;
+            },
+            h("i", { class: `severity-dot ${severity}`, "aria-hidden": "true" }),
+          ),
         ),
       ),
     );
@@ -910,18 +917,26 @@ export class Widget {
       h("legend", {}, t.type),
       h(
         "div",
-        { class: "choices" },
+        { class: "choices types" },
         ...this.types.map((type) =>
-          choice("type", type.id, type.label ?? t.types[type.id] ?? type.id, draft.type === type.id, () => {
-            draft.type = type.id;
-            severityField.hidden = !hasSeverity();
-            this.scheduleSimilar(); // les doublons se cherchent parmi les tickets du même type
-          }),
+          choice(
+            "type",
+            type.id,
+            type.label ?? t.types[type.id] ?? type.id,
+            draft.type === type.id,
+            () => {
+              draft.type = type.id;
+              severityField.hidden = !hasSeverity();
+              syncDescription();
+              this.scheduleSimilar(); // les doublons se cherchent parmi les tickets du même type
+            },
+            Object.hasOwn(TYPE_ICONS, type.id) && icon(TYPE_ICONS[type.id]!),
+          ),
         ),
       ),
     );
 
-    const title = h("input", { class: "input", name: "title", maxlength: 200, autocomplete: "off" });
+    const title = h("input", { class: "input title", name: "title", maxlength: 200, autocomplete: "off" });
     title.value = draft.title;
     // Retour dicté : le titre est facultatif tant que la dictée a du texte (le serveur fait la même règle).
     const syncTitle = () => {
@@ -942,8 +957,13 @@ export class Widget {
       class: "input",
       name: "description",
       maxlength: 5000,
-      placeholder: t.descriptionPlaceholder,
     });
+    const syncDescription = () => {
+      description.placeholder = Object.hasOwn(t.descriptionPlaceholders, draft.type)
+        ? t.descriptionPlaceholders[draft.type]!
+        : t.descriptionPlaceholder;
+    };
+    syncDescription();
     description.value = draft.description;
     description.addEventListener("input", () => {
       draft.description = description.value;
@@ -958,8 +978,11 @@ export class Widget {
       draft.technical = technical.checked;
     });
 
+    // Le testeur voit ce qui part : le compte exact plutôt qu'une promesse générale.
+    const attached = t.technicalCount(this.recorder.steps().length, this.recorder.console().length, this.recorder.network().length);
+
     const error = h("p", { class: "error", role: "alert", hidden: true });
-    const sendButton = h("button", { class: "btn primary", type: "submit" }, t.send);
+    const sendButton = h("button", { class: "btn primary", type: "submit" }, ...sendLabel(t));
     const preview = this.renderCaptures(draft);
     const dictation = draft.dictation && this.renderDictation(draft.dictation, syncTitle);
 
@@ -968,21 +991,26 @@ export class Widget {
       { novalidate: true },
       h(
         "div",
-        { class: "body" },
+        { class: "columns" },
         preview.element,
-        typeField,
-        severityField,
-        h("label", { class: "field" }, h("span", {}, t.title), title),
-        similar.element,
-        dictation,
-        h("label", { class: "field" }, h("span", {}, t.description), description),
-        reporterRow,
-        h("label", { class: "check" }, technical, h("span", {}, t.technical)),
-        error,
+        h(
+          "div",
+          { class: "fields" },
+          typeField,
+          h("label", { class: "field" }, h("span", {}, t.title), title),
+          similar.element,
+          dictation,
+          h("label", { class: "field" }, h("span", {}, t.description), description),
+          severityField,
+          reporterRow,
+        ),
       ),
       h(
         "div",
         { class: "actions" },
+        // Dans le pied de la fenêtre, toujours visible : l'erreur ne se cache pas sous le défilement.
+        error,
+        h("label", { class: "check", title: t.technical }, technical, h("span", {}, attached ? t.attach(attached) : t.technical)),
         h("button", { class: "btn", type: "button", onclick: () => this.close() }, t.cancel),
         sendButton,
       ),
@@ -995,7 +1023,12 @@ export class Widget {
 
     const dialog = h(
       "div",
-      { class: "dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": headingId },
+      {
+        class: `dialog report${draft.captures.length ? " split" : ""}`,
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-labelledby": headingId,
+      },
       h(
         "header",
         {},
@@ -1062,6 +1095,8 @@ export class Widget {
       draft.current = Math.max(0, Math.min(draft.current, count - 1));
       const capture = draft.captures[draft.current];
       const full = count >= this.maxCaptures;
+      // Deux colonnes seulement s'il y a une capture à montrer.
+      container.closest(".dialog")?.classList.toggle("split", count > 0);
       const strip =
         count > 1 &&
         h(
@@ -1135,20 +1170,24 @@ export class Widget {
         h(
           "button",
           {
-            class: "btn small ghost toggle-image",
+            // Image jointe : une icône suffit. Image retirée : le texte, pour qu'on sache la remettre.
+            class: `btn small ghost toggle-image${capture.include ? " icon-only" : ""}`,
             type: "button",
+            title: capture.include ? t.removeScreenshotHint : null,
             onclick: () => {
               capture.include = !capture.include;
               render(".toggle-image");
             },
           },
-          capture.include ? t.removeScreenshot : t.restoreScreenshot,
+          capture.include && icon(ICONS.eyeOff),
+          h("span", {}, capture.include ? t.removeScreenshot : t.restoreScreenshot),
         ),
       h(
         "button",
         {
-          class: "btn small ghost danger",
+          class: "btn small ghost danger icon-only",
           type: "button",
+          title: t.deleteCapture,
           "aria-label": `${t.deleteCapture} (${t.captureN(number, draft.captures.length)})`,
           onclick: () => {
             releaseCapture(capture);
@@ -1156,9 +1195,13 @@ export class Widget {
             render(".add");
           },
         },
-        t.deleteCapture,
+        icon(ICONS.trash),
+        h("span", {}, t.deleteCapture),
       ),
     );
+    const image = shown && previewImage(capture.screenshot!, t.screenshot);
+    // Raccourci à la souris ; au clavier, c'est le bouton « Annoter ».
+    if (image) image.addEventListener("click", () => void this.openAnnotator(capture));
     const caption = h("input", {
       class: "input caption",
       maxlength: LIMITS.caption,
@@ -1173,11 +1216,15 @@ export class Widget {
     return h(
       "div",
       { class: "preview" },
-      shown
-        ? previewImage(capture.screenshot!, t.screenshot)
-        : h("p", { class: "preview-note" }, capture.screenshot ? t.imageRemoved : t.noScreenshot),
+      image || h("p", { class: "preview-note" }, capture.screenshot ? t.imageRemoved : t.noScreenshot),
       // Le sélecteur complet reste dans l'infobulle et dans le ticket.
-      h("div", { class: "preview-meta" }, h("span", { title: capture.entry.element?.selector ?? label }, label), actions),
+      h(
+        "div",
+        { class: "preview-meta" },
+        icon(ICONS.target),
+        h("span", { title: capture.entry.element?.selector ?? label }, label),
+        actions,
+      ),
       caption,
     );
   }
@@ -1622,7 +1669,7 @@ export class Widget {
       if (sending) sendButton.setAttribute("aria-busy", "true");
       else sendButton.removeAttribute("aria-busy");
       if (sending) sendButton.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), t.sending);
-      else sendButton.textContent = t.send;
+      else sendButton.replaceChildren(...sendLabel(t));
     };
 
     this.state = "sending";
@@ -1840,14 +1887,19 @@ export class Widget {
 
 // -----------------------------------------------------------------------------
 
-function choice(name: string, value: string, label: string, checked: boolean, onSelect: () => void) {
+function choice(name: string, value: string, label: string, checked: boolean, onSelect: () => void, mark?: Element | false) {
   const input = h("input", { type: "radio", name, value });
   input.checked = checked;
   input.addEventListener("change", () => {
     if (input.checked) onSelect();
   });
-  return h("label", { class: "choice" }, input, h("span", {}, label));
+  return h("label", { class: "choice" }, input, h("span", {}, mark, label));
 }
+
+const isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
+
+/** « Envoyer », et son raccourci clavier pour ceux qui le voient. */
+const sendLabel = (t: Messages): (string | HTMLElement)[] => [t.send, h("kbd", { "aria-hidden": "true" }, isMac() ? "⌘ ↵" : "Ctrl ↵")];
 
 function rectBetween(a: { x: number; y: number }, b: { x: number; y: number }): Rect {
   return {
@@ -1867,12 +1919,12 @@ function rectOf(el: Element): Rect {
 export function parseHotkey(spec: string): (e: KeyboardEvent) => boolean {
   const parts = spec.toLowerCase().split("+").map((part) => part.trim());
   const key = parts.pop() ?? "";
-  const isMac = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
+  const mac = isMac();
   const want = {
     alt: parts.includes("alt") || parts.includes("option"),
     shift: parts.includes("shift"),
-    ctrl: parts.includes("ctrl") || (parts.includes("mod") && !isMac),
-    meta: parts.includes("meta") || parts.includes("cmd") || (parts.includes("mod") && isMac),
+    ctrl: parts.includes("ctrl") || (parts.includes("mod") && !mac),
+    meta: parts.includes("meta") || parts.includes("cmd") || (parts.includes("mod") && mac),
   };
   const code = /^[a-z]$/.test(key) ? `Key${key.toUpperCase()}` : /^[0-9]$/.test(key) ? `Digit${key}` : null;
   return (e) =>

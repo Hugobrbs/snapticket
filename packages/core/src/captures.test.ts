@@ -166,6 +166,7 @@ describe("captures multiples", () => {
     await flush();
     $<HTMLButtonElement>(".btn.danger").click();
     expect($(".preview.empty").textContent).toContain("Aucune capture jointe");
+    expect($(".dialog").classList.contains("split")).toBe(false); // une seule colonne : plus rien à montrer à gauche
     type($("input[name=title]"), "Sans image");
     submitForm();
     await vi.waitFor(() => expect(callsTo(fetchMock, null)).toHaveLength(1));
