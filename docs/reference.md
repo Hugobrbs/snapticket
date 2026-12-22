@@ -171,7 +171,8 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `lookupRateLimit` | 120 / 10 min | Recherche de doublons et « Mes retours », par IP et par projet. |
 | `locale` | `"en"` | Langue des tickets. |
 | `cloudflareAccess` | | `{ teamDomain, audience }` : auteur vérifié par le JWT Cloudflare Access. |
-| `requireIdentity` | `false` | Refuse les retours sans auteur vérifié. |
+| `jwt` | | `{ audience, issuer?, jwksUrl? }` : auteur vérifié par un jeton signé, envoyé dans `Authorization: Bearer …` (option `headers` du widget). Avec `jwksUrl` (et `issuer`, alors obligatoire) : jeton d'un SSO, signature asymétrique. Sans : jeton HS256 signé par le back de l'app avec `SNAPTICKET_JWT_SECRET`. Le jeton doit porter `exp`, l'audience, et `email` ou `name`. Voir [Vérifier les auteurs](../README.md#vérifier-les-auteurs). |
+| `requireIdentity` | `false` | Refuse toute requête sans auteur vérifié : retours, doublons, commentaires, « Mes retours », dictée (`401`). Demande `jwt` ou `cloudflareAccess`. |
 | `rateLimit` | 30 / 10 min | `{ max, windowMs }` par IP et par projet, ou `false`. Derrière `"*"`, chaque nom de projet a son compteur, et toutes ces apps partagent en plus, par IP, un plafond de 10 fois la limite : changer de nom ne la contourne pas. |
 | `trustProxy` | `false` | Nombre de proxys de confiance devant le hub (`true` = 1). L'IP retenue est celle que votre proxy ajoute à `X-Forwarded-For`, jamais celle écrite par le client. |
 | `ipHeader` | | En-tête d'IP posé par la plateforme : `cf-connecting-ip` derrière Cloudflare, `fly-client-ip` sur Fly.io… À utiliser seulement si le hub n'est joignable que par elle. |
@@ -184,6 +185,7 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | Variable | Rôle |
 |---|---|
 | `MULTICA_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `JIRA_TOKEN`, `LINEAR_API_KEY` | Secret de l'outil choisi, du compte qui crée les tickets. |
+| `SNAPTICKET_JWT_SECRET` | Secret partagé avec le back de l'app, 32 caractères aléatoires au moins (`openssl rand -hex 32`). Obligatoire avec `jwt` sans `jwksUrl`. |
 | `SNAPTICKET_DATA_DIR` | Remplace `dataDir`. |
 | `MULTICA_CF_ACCESS_CLIENT_ID` / `_SECRET` | Service token, si l'API Multica est derrière Cloudflare Access. |
 | `PORT`, `HOST` | `3000`. `HOST` vaut `0.0.0.0`, ou `127.0.0.1` en mode memory. |
@@ -194,7 +196,7 @@ Endpoints :
 - `GET /snapticket.schema.json` : schéma de `snapticket.config.json`, pour l'autocomplétion (`"$schema"`) ;
 - `GET /health`.
 
-Au démarrage, le hub avertit d'une configuration risquée : agent sans identité vérifiée, origine `"*"` (plus fort sur l'entrée `"*"`), `allowUnverifiedAgent`, `appTarget` sans `requireIdentity` ni `cloudflareAccess`. Avec `transcription`, il écrit l'hôte de whisper-server et vérifie, sans bloquer, qu'il répond.
+Au démarrage, le hub avertit d'une configuration risquée : agent sans identité vérifiée, origine `"*"` (plus fort sur l'entrée `"*"`), `allowUnverifiedAgent`, hub joignable du réseau ou `appTarget` sans `requireIdentity`, limite de débit désactivée. Il refuse de démarrer avec un `appTarget` sans liste de projets (`true`) si l'auteur n'est pas exigé (`requireIdentity`), sauf s'il n'écoute que sur la machine (`HOST=127.0.0.1`). Avec `transcription`, il écrit l'hôte de whisper-server et vérifie, sans bloquer, qu'il répond.
 
 ## Route serveur sans hub
 
