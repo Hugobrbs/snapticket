@@ -97,29 +97,36 @@ test("changer de type ne fait pas sauter la fenêtre, et garde le ticket proche 
   await expect(page.locator(".similar")).toBeVisible();
   await page.locator(".dialog").evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {}))));
 
-  // Relevé à chaque image pendant le changement : la fenêtre ne bouge pas, la gravité se ferme peu à peu.
+  // Relevé à chaque image pendant le changement : la fenêtre ne bouge pas.
   const watch = (type: string) =>
     page.locator(".dialog").evaluate(async (el, type) => {
       const root = el.getRootNode() as ShadowRoot;
-      const severity = root.querySelector<HTMLInputElement>("input[name=severity]")!.closest("fieldset")!;
-      const frames: { dialog: number; severity: number }[] = [];
-      const snap = () => frames.push({ dialog: el.getBoundingClientRect().height, severity: severity.offsetHeight });
+      const severity = root.querySelector<HTMLElement>(".severity")!;
+      const frames: number[] = [];
+      const snap = () => frames.push(Math.round(el.getBoundingClientRect().height));
       snap();
       root.querySelector<HTMLInputElement>(`input[value=${type}]`)!.click();
+      // Aux deux bouts de l'animation, figée : le bloc part de rien ou finit à rien, sans reste qui sauterait.
+      const [animation] = severity.getAnimations();
+      const ends = [0, 319.9].map((at) => {
+        animation!.currentTime = at;
+        return severity.offsetHeight;
+      });
+      animation!.currentTime = 0;
       const start = performance.now();
       while (performance.now() - start < 1200) {
         await new Promise(requestAnimationFrame);
         snap();
       }
-      return { frames, severity: !severity.hidden, similar: !root.querySelector<HTMLElement>(".similar")!.hidden };
+      return { frames, closed: Math.min(...ends), opened: Math.max(...ends), severity: !severity.hidden, similar: !root.querySelector<HTMLElement>(".similar")!.hidden };
     }, type);
   for (const [type, severity] of [["idea", false], ["bug", true]] as const) {
     const seen = await watch(type);
     expect(seen.severity).toBe(severity);
     expect(seen.similar).toBe(true);
-    expect(new Set(seen.frames.map((frame) => Math.round(frame.dialog))).size).toBe(1);
-    // Au moins quelques hauteurs intermédiaires : une ouverture, pas un saut.
-    expect(new Set(seen.frames.map((frame) => frame.severity)).size).toBeGreaterThan(4);
+    expect(new Set(seen.frames).size).toBe(1);
+    expect(seen.closed).toBeLessThanOrEqual(1);
+    expect(seen.opened).toBeGreaterThan(40);
   }
 
   await expect(page.locator(".logs")).toBeHidden();

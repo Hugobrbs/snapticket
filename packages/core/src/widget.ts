@@ -977,9 +977,9 @@ export class Widget {
 
     const hasSeverity = () => this.types.find((type) => type.id === draft.type)?.severity === true;
 
-    const severityField = h(
+    const severityChoice = h(
       "fieldset",
-      { hidden: !hasSeverity() },
+      {},
       h("legend", {}, t.severity),
       h(
         "div",
@@ -998,6 +998,8 @@ export class Widget {
         ),
       ),
     );
+    // Dans un bloc : Safari ne réduit jamais un fieldset sous la hauteur de sa légende.
+    const severityField = h("div", { class: "severity", hidden: !hasSeverity() }, severityChoice);
 
     const typeField = h(
       "fieldset",

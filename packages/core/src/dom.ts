@@ -133,7 +133,7 @@ export function closestDeep(el: Element, selector: string): Element | null {
 
 const stillness = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-const REVEAL: KeyframeAnimationOptions = { duration: 340, easing: "cubic-bezier(0.16, 1, 0.3, 1)" };
+const REVEAL: KeyframeAnimationOptions = { duration: 320, easing: "cubic-bezier(0.4, 0, 0.2, 1)" };
 /** Ouvertures et fermetures en cours, avec ce qu'elles visent. */
 const revealing = new WeakMap<HTMLElement, { show: boolean; animation: Animation }>();
 

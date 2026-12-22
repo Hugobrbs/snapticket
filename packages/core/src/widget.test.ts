@@ -221,7 +221,7 @@ describe("widget", () => {
     instance = init({ endpoint: "/x", project: "demo" });
     instance.open("page");
     await flush();
-    const severity = shadow().querySelector('input[name="severity"]')!.closest("fieldset")!;
+    const severity = shadow().querySelector<HTMLElement>(".severity")!;
     expect(severity.hidden).toBe(false);
     const question = shadow().querySelector<HTMLInputElement>('input[name="type"][value="question"]')!;
     question.checked = true;
