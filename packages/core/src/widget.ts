@@ -20,7 +20,7 @@ import {
 import { captureViewport, preloadCapture, type Screenshot } from "./capture";
 import { acquireRecorder, collectEnvironment, redactUrl, type Recorder } from "./context";
 import type { DictationResult, DictationSession } from "./dictation";
-import { applyStyles, h, icon, ICONS, leave, pageNonce, trapFocus, TYPE_ICONS } from "./dom";
+import { applyStyles, h, icon, ICONS, leave, pageNonce, trapFocus, TYPE_ICONS, reveal } from "./dom";
 import { deepElementAt, describeElement, hoverLabel } from "./element";
 import { messages, resolveLocale, type Messages } from "./i18n";
 import { cleanMetadata, clip, LIMITS } from "./limits";
@@ -33,6 +33,7 @@ import { SubmitError, sendReport, uuid } from "./submit";
 import { fingerprint, listReview, getReview, sendReview, type ReviewTicket } from "./review-api";
 import type { ReviewMemory } from "./review";
 import { grip, movable } from "./move";
+import { technicalChoice } from "./technical";
 import { busy, similarBox, type SimilarBox } from "./tickets";
 import type {
   CaptureEntry,
@@ -1013,9 +1014,8 @@ export class Widget {
             draft.type === type.id,
             () => {
               draft.type = type.id;
-              severityField.hidden = !hasSeverity();
+              reveal(severityField, hasSeverity());
               syncDescription();
-              this.scheduleSimilar(); // les doublons se cherchent parmi les tickets du même type
             },
             Object.hasOwn(TYPE_ICONS, type.id) && icon(TYPE_ICONS[type.id]!),
           ),
@@ -1059,14 +1059,10 @@ export class Widget {
     const askReporter = this.options.askReporter !== false && !this.user?.email && !this.user?.name;
     const reporterRow = askReporter ? this.renderReporterFields(draft) : null;
 
-    const technical = h("input", { type: "checkbox", name: "technical" });
-    technical.checked = draft.technical;
-    technical.addEventListener("change", () => {
-      draft.technical = technical.checked;
+    // Le testeur voit ce qui part : le compte exact, et le détail s'il le demande.
+    const technical = technicalChoice(t, this.recorder, draft.technical, (checked) => {
+      draft.technical = checked;
     });
-
-    // Le testeur voit ce qui part : le compte exact plutôt qu'une promesse générale.
-    const attached = t.technicalCount(this.recorder.steps().length, this.recorder.console().length, this.recorder.network().length);
 
     const error = h("p", { class: "error", role: "alert", hidden: true });
     const sendButton = h("button", { class: "btn primary", type: "submit" }, ...sendLabel(t));
@@ -1092,12 +1088,13 @@ export class Widget {
           reporterRow,
         ),
       ),
+      technical.details,
       h(
         "div",
         { class: "actions" },
         // Dans le pied de la fenêtre, toujours visible : l'erreur ne se cache pas sous le défilement.
         error,
-        h("label", { class: "check", title: t.technical }, technical, h("span", {}, attached ? t.attach(attached) : t.technical)),
+        technical.choice,
         h("button", { class: "btn", type: "button", onclick: () => this.abandon() }, t.cancel),
         sendButton,
       ),

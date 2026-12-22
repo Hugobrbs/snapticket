@@ -561,7 +561,7 @@ button { cursor: pointer; }
 .dialog .heading { flex: 1; min-width: 0; animation: st-slide-right 0.5s var(--st-ease) 0.1s both; }
 .dialog h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; letter-spacing: -0.011em; }
 .dialog .subtitle { margin: 0; font-size: 13px; color: var(--st-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dialog form { display: flex; flex-direction: column; min-height: 0; }
+.dialog form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -581,8 +581,10 @@ button { cursor: pointer; }
 
 /* Formulaire : la capture à gauche, le retour à décrire à droite. Une colonne sur un écran étroit. */
 .dialog.report { transition: width 0.35s var(--st-ease); }
-.columns { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; overflow-x: hidden; overflow-y: auto; }
-.fields { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 18px; padding: 20px; }
+.columns { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); min-height: 0; overflow-x: hidden; overflow-y: auto; }
+/* flex et non grid : un bloc qui s'ouvre ou se ferme (reveal, dom.ts) emporte aussi son espacement. */
+.fields { display: flex; flex-direction: column; gap: 18px; min-width: 0; padding: 20px; }
+.fields > * { flex-shrink: 0; min-width: 0; }
 .fields > * { animation: st-rise 0.5s var(--st-ease) 0.08s both; }
 .fields > :nth-child(2) { animation-delay: 125ms; }
 .fields > :nth-child(3) { animation-delay: 170ms; }
@@ -682,7 +684,6 @@ button { cursor: pointer; }
 .field-note { display: block; margin-top: 6px; font-size: 12px; color: var(--st-muted); }
 
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
-fieldset:not([hidden]) { animation: st-rise 0.35s var(--st-ease) both; }
 legend, label.field > span { display: block; margin-bottom: 6px; padding: 0; font-size: 14px; font-weight: 500; color: var(--st-fg); }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; }
 .choice { position: relative; }
@@ -764,8 +765,50 @@ textarea.input { border-radius: calc(var(--st-control-radius) + 2px); min-height
 /* Écran tactile sans clavier : le raccourci Échap n'a pas lieu d'être affiché. */
 @media (hover: none) and (pointer: coarse) { .hint kbd, .countdown kbd { display: none; } }
 
-.check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--st-muted); cursor: pointer; }
-.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--st-accent); }
+.check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--st-muted); cursor: pointer; transition: color 0.2s ease; }
+.check:hover { color: var(--st-fg); }
+.check input {
+  appearance: none; -webkit-appearance: none; display: grid; place-items: center; flex-shrink: 0; width: 18px; height: 18px; margin: 0; border-radius: 6px;
+  background: var(--st-bg); box-shadow: 0 0 0 1.5px var(--st-border-strong) inset; cursor: pointer;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease, transform 0.3s var(--st-spring);
+}
+.check:hover input { box-shadow: 0 0 0 1.5px var(--st-accent) inset; }
+.check:active input { transform: scale(0.86); }
+.check input:checked { background: var(--st-accent); box-shadow: var(--st-raised); animation: st-bump 0.45s var(--st-spring); }
+/* La coche se trace de gauche à droite, et s'efface dans l'autre sens. */
+.check input::before {
+  content: ""; width: 12px; height: 12px; background: var(--st-on-accent);
+  clip-path: polygon(14% 47%, 4% 58%, 38% 88%, 97% 24%, 86% 13%, 37% 67%);
+  -webkit-mask: linear-gradient(90deg, #000 50%, transparent 50%) 100% 0 / 200% 100%; mask: linear-gradient(90deg, #000 50%, transparent 50%) 100% 0 / 200% 100%;
+  transition: -webkit-mask-position 0.32s var(--st-ease), mask-position 0.32s var(--st-ease);
+}
+.check input:checked::before { -webkit-mask-position: 0 0; mask-position: 0 0; }
+@media (forced-colors: active) { .check input { appearance: auto; -webkit-appearance: auto; } .check input::before { display: none; } }
+
+/* Ce qui est joint : étapes, console, requêtes */
+.attach { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.log-toggle { display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 4px 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--st-accent-text); font-size: 13px; font-weight: 500; transition: background-color 0.2s ease; }
+.log-toggle:hover { background: var(--st-accent-soft); }
+.log-toggle svg { width: 16px; height: 16px; transform: rotate(180deg); transition: transform 0.35s var(--st-spring); }
+.log-toggle[aria-expanded="true"] svg { transform: none; }
+.logs { flex-shrink: 0; max-height: min(260px, 36dvh); padding: 14px 20px; overflow-y: auto; border-top: 1px solid var(--st-border); background: var(--st-weak); transition: opacity 0.25s ease; }
+.logs:focus-visible { outline-offset: -2px; }
+.logs.off > * { opacity: 0.45; }
+.logs section + section { margin-top: 14px; }
+.logs h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; color: var(--st-fg); font-size: 13px; font-weight: 500; }
+.log-count { min-width: 18px; padding: 0 5px; border-radius: 5px; background: var(--st-border); color: var(--st-muted); font-size: 11px; line-height: 18px; text-align: center; }
+.logs ol { margin: 0; padding: 0; list-style: none; }
+.log { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; align-items: baseline; gap: 10px; padding: 5px 0; border-top: 1px solid var(--st-border); font-size: 13px; animation: st-rise 0.35s var(--st-ease) both; }
+.log:nth-child(1) { border-top: 0; }
+.log:nth-child(2) { animation-delay: 25ms; }
+.log:nth-child(3) { animation-delay: 50ms; }
+.log:nth-child(4) { animation-delay: 75ms; }
+.log:nth-child(n + 5) { animation-delay: 100ms; }
+.log-kind { color: var(--st-muted); }
+.log.is-error .log-kind { color: var(--st-danger-text); }
+.log.is-warn .log-kind { color: var(--st-warning-text); }
+.log-text { overflow-wrap: anywhere; }
+.log time { color: var(--st-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 .error { margin: 0; color: var(--st-danger-text); font-size: 13px; }
 .actions .btn svg { transition: transform 0.3s var(--st-spring); }
@@ -780,7 +823,7 @@ textarea.input { border-radius: calc(var(--st-control-radius) + 2px); min-height
 .actions .btn { min-width: 112px; }
 .report .actions { flex-wrap: wrap; align-items: center; padding: 14px 20px; }
 .report .actions .error { flex-basis: 100%; }
-.report .actions .check { flex: 1 1 220px; min-width: 0; }
+.report .actions .attach { flex: 1 1 220px; min-width: 0; }
 .actions kbd { padding: 0 5px; border-radius: 5px; background: color-mix(in srgb, currentColor 18%, transparent); font-family: inherit; font-size: 11px; line-height: 18px; opacity: 0.85; }
 @media (hover: none) and (pointer: coarse) { .actions kbd { display: none; } }
 @media (max-width: 480px) {
@@ -790,9 +833,10 @@ textarea.input { border-radius: calc(var(--st-control-radius) + 2px); min-height
   .types .choice span { flex-direction: row; min-height: 44px; }
 }
 @media (min-width: 860px) {
-  .dialog.report.split { width: min(1040px, 100%); }
+  /* Hauteur fixe : ni le type choisi ni un ticket proche trouvé après coup ne font bouger la fenêtre. */
+  .dialog.report.split { width: min(1040px, 100%); height: min(780px, calc(100dvh - 32px)); }
   .split .columns { grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); overflow: hidden; }
-  .split .columns > * { min-height: 0; overflow-y: auto; }
+  .split .columns > * { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
   .split .captures { padding: 20px; border-bottom: 0; border-right: 1px solid var(--st-border); }
   .split .preview img { max-height: min(460px, 52dvh); }
   .split .preview-note { display: grid; place-content: center; min-height: 220px; }
@@ -878,7 +922,6 @@ textarea.input { border-radius: calc(var(--st-control-radius) + 2px); min-height
   background: var(--st-weak);
   box-shadow: 0 0 0 1px var(--st-border) inset;
 }
-.similar:not([hidden]) { animation: st-rise 0.45s var(--st-ease) both; }
 .similar-title { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 8px; margin: 0; font-size: 13px; color: var(--st-muted); }
 .similar-title svg { width: 16px; height: 16px; color: var(--st-accent-text); }
 .similar-title strong { font-size: 14px; font-weight: 500; color: var(--st-fg); }

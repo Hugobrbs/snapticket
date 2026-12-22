@@ -226,7 +226,7 @@ describe("widget", () => {
     const question = shadow().querySelector<HTMLInputElement>('input[name="type"][value="question"]')!;
     question.checked = true;
     question.dispatchEvent(new Event("change"));
-    expect(severity.hidden).toBe(true);
+    await vi.waitFor(() => expect(severity.hidden).toBe(true)); // après sa fermeture animée
   });
 });
 

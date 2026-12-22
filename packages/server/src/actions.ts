@@ -180,8 +180,8 @@ async function similar<TTarget>(
     selector: query.selector,
     source: query.source,
   };
+  // Tous types confondus : ce que l'un signale comme un bug, un autre l'écrit comme une amélioration.
   const candidates = (await ctx.store.recent(input.project, SIMILAR_SCAN))
-    .filter((record) => record.type === query.type)
     .map((record) => ({ record, score: similarity(record, probe) }))
     .filter((c) => c.score >= SIMILAR_THRESHOLD - 1e-9)
     .sort((a, b) => b.score - a.score || b.record.createdAt.localeCompare(a.record.createdAt))

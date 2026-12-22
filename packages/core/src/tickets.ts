@@ -1,4 +1,4 @@
-import { h, icon, ICONS } from "./dom";
+import { h, icon, ICONS, resize, reveal } from "./dom";
 import type { Messages } from "./i18n";
 import type { SimilarTicket, TicketStatus } from "./types";
 
@@ -75,10 +75,9 @@ export function similarBox(t: Messages, onSame: (match: SimilarTicket, button: H
       const signature = matches.map((m) => `${m.id}:${m.status}`).join("|");
       if (signature === shown) return;
       shown = signature;
-      element.hidden = matches.length === 0;
       announcer.textContent = matches.length ? t.similarFound(matches.length) : "";
-      list.replaceChildren(
-        ...matches.map((match) => {
+      if (!matches.length) return reveal(element, false); // il se referme sur son contenu
+      const items = matches.map((match) => {
           const same = h("button", { class: "btn small", type: "button", title: t.sameIssueHint }, t.sameIssue);
           same.addEventListener("click", () => onSame(match, same));
           return h(
@@ -92,8 +91,10 @@ export function similarBox(t: Messages, onSame: (match: SimilarTicket, button: H
             ),
             same,
           );
-        }),
-      );
+        });
+      if (element.hidden) list.replaceChildren(...items);
+      else resize(element, () => list.replaceChildren(...items));
+      reveal(element, true);
     },
   };
 }

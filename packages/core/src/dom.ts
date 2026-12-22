@@ -131,12 +131,63 @@ export function closestDeep(el: Element, selector: string): Element | null {
   return null;
 }
 
+const stillness = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const REVEAL: KeyframeAnimationOptions = { duration: 340, easing: "cubic-bezier(0.16, 1, 0.3, 1)" };
+/** Ouvertures et fermetures en cours, avec ce qu'elles visent. */
+const revealing = new WeakMap<HTMLElement, { show: boolean; animation: Animation }>();
+
+/**
+ * Montre ou cache un bloc en ouvrant sa place peu à peu : ce qui suit glisse au lieu de sauter. L'espace entre
+ * les blocs (gap du parent, en flex) s'ouvre avec lui.
+ */
+export function reveal(el: HTMLElement, show: boolean) {
+  const current = revealing.get(el);
+  if ((current ? current.show : !el.hidden) === show) return;
+  const from = el.hidden ? 0 : el.offsetHeight;
+  const faded = el.hidden ? 0 : Number(getComputedStyle(el).opacity) || 1;
+  if (current) {
+    current.animation.finished?.catch(() => {}); // annulée exprès : pas une erreur dans la console de l'app
+    current.animation.cancel();
+    revealing.delete(el);
+  }
+  if (typeof el.animate !== "function" || stillness() || !el.isConnected) {
+    el.hidden = !show;
+    return;
+  }
+  el.hidden = false;
+  el.style.animation = "none"; // l'entrée de la feuille de style se jouerait en double
+  const full = el.offsetHeight;
+  const { paddingTop, paddingBottom } = getComputedStyle(el);
+  const gap = Number.parseFloat(getComputedStyle(el.parentElement!).rowGap) || 0;
+  const at = (height: number, opacity: number): Keyframe => {
+    const part = full ? height / full : 1;
+    const scaled = (value: string) => `${Number.parseFloat(value) * part || 0}px`;
+    return { height: `${height}px`, marginTop: `${-gap * (1 - part)}px`, paddingTop: scaled(paddingTop), paddingBottom: scaled(paddingBottom), opacity };
+  };
+  el.style.overflow = "hidden";
+  const animation = el.animate([at(from, faded), show ? at(full, 1) : at(0, 0)], REVEAL);
+  revealing.set(el, { show, animation });
+  animation.onfinish = () => {
+    revealing.delete(el);
+    el.style.overflow = "";
+    el.hidden = !show;
+  };
+}
+
+/** Change le contenu d'un bloc visible : sa hauteur suit en douceur. */
+export function resize(el: HTMLElement, change: () => void) {
+  const from = el.offsetHeight;
+  change();
+  if (el.hidden || revealing.has(el) || typeof el.animate !== "function" || stillness() || el.offsetHeight === from) return;
+  el.animate([{ height: `${from}px`, overflow: "hidden" }, { height: `${el.offsetHeight}px`, overflow: "hidden" }], REVEAL);
+}
+
 const LEAVE_MS = 200;
 
 /** Retire un élément après son animation de sortie (classe leaving), sauf si le mouvement est réduit. */
 export function leave(el: HTMLElement, animate: boolean) {
-  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (!animate || reduced || !el.isConnected) {
+  if (!animate || stillness() || !el.isConnected) {
     el.remove();
     return;
   }

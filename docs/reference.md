@@ -298,7 +298,7 @@ Trois moteurs, choisis dans cet ordre avec `engine: "auto"` (défaut) :
 
 `engine: "hub"` n'utilise que le hub (jamais un service vocal du navigateur) ; `"browser"` ne le consulte pas. Le micro est coupé à « Terminer », « Annuler », à la fermeture de la page et à `destroy()`.
 
-**Doublons.** À l'ouverture du formulaire et pendant la saisie du titre, le serveur cherche les tickets ouverts du projet proches de celui en cours. Il compare la même page, le même élément ou fichier source, et des mots du titre en commun. Le testeur peut alors choisir « Ajouter à ce ticket » : son message est ajouté en commentaire au ticket existant.
+**Doublons.** À l'ouverture du formulaire et pendant la saisie du titre, le serveur cherche les tickets ouverts du projet proches de celui en cours, quel que soit leur type. Il compare la même page, le même élément ou fichier source, et des mots du titre en commun. Le testeur peut alors choisir « Ajouter à ce ticket » : son message est ajouté en commentaire au ticket existant.
 
 **Mes retours.** Le widget génère une clé aléatoire, gardée dans le navigateur. Le serveur n'en conserve que l'empreinte (SHA-256), et elle seule permet de consulter ses tickets.
 

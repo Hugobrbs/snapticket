@@ -1,4 +1,4 @@
-import type { Locale, Severity, TicketStatus } from "./types";
+import type { Locale, Severity, TicketStatus, StepEntry } from "./types";
 
 export type AnnotationTool = "arrow" | "rect" | "text" | "blur";
 export type AnnotationColor = "red" | "yellow" | "blue" | "black";
@@ -62,6 +62,11 @@ export interface Messages {
   pageLabel: string;
   technical: string;
   /** Ce qui sera joint, compté ; "" s'il n'y a rien. */
+  technicalShow: string;
+  technicalHide: string;
+  technicalDetails: string;
+  logs: Record<"steps" | "console" | "network" | "error" | "warn" | "unreachable", string>;
+  stepTypes: Record<StepEntry["type"], string>;
   technicalCount: (steps: number, console: number, network: number) => string;
   attach: (items: string) => string;
   reporterName: string;
@@ -236,6 +241,11 @@ const fr: Messages = {
   elementLabel: "Élément",
   pageLabel: "Page entière",
   technical: "Joindre les étapes, les erreurs console et les requêtes en échec",
+  technicalShow: "Voir",
+  technicalHide: "Masquer",
+  technicalDetails: "Voir ce qui est joint au retour",
+  logs: { steps: "Étapes", console: "Console", network: "Requêtes en échec", error: "Erreur", warn: "Alerte", unreachable: "Injoignable" },
+  stepTypes: { click: "Clic", input: "Saisie", change: "Choix", submit: "Envoi", navigate: "Page", key: "Touche" },
   attach: (items) => `Joindre ${items}`,
   technicalCount: (steps, console, network) =>
     counts([
@@ -268,7 +278,7 @@ const fr: Messages = {
   annotateError: "L'éditeur d'annotations n'a pas pu s'ouvrir.",
   queued: "Envoyé dès que possible",
   queuedFailed: "Un retour en attente a été refusé par le serveur : il n'est pas parti.",
-  similarTitle: "Ce problème est peut-être déjà signalé",
+  similarTitle: "C'est peut-être déjà signalé",
   similarHint: "Si vous le reconnaissez, ajoutez-y votre message au lieu de créer un doublon. Sinon, continuez.",
   similarFound: (count) => (count > 1 ? `${count} tickets similaires déjà signalés` : "Un ticket similaire déjà signalé"),
   sameIssue: "Ajouter à ce ticket",
@@ -417,6 +427,11 @@ const en: Messages = {
   elementLabel: "Element",
   pageLabel: "Whole page",
   technical: "Attach steps, console errors and failed requests",
+  technicalShow: "View",
+  technicalHide: "Hide",
+  technicalDetails: "See what is attached to the report",
+  logs: { steps: "Steps", console: "Console", network: "Failed requests", error: "Error", warn: "Warning", unreachable: "Unreachable" },
+  stepTypes: { click: "Click", input: "Input", change: "Change", submit: "Submit", navigate: "Page", key: "Key" },
   attach: (items) => `Attach ${items}`,
   technicalCount: (steps, console, network) =>
     counts([

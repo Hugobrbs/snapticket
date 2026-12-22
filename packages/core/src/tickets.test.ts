@@ -94,7 +94,7 @@ describe("Tickets proches", () => {
     instance = init(options({ onSubmitted }));
     instance.open("page");
     await vi.waitFor(() => expect($(".similar").hidden).toBe(false));
-    expect($(".similar-title").textContent).toContain("Ce problème est peut-être déjà signalé");
+    expect($(".similar-title").textContent).toContain("C'est peut-être déjà signalé");
     const items = $$(".similar-item");
     expect(items).toHaveLength(2);
     expect(items[0]!.querySelector(".ticket-key")!.textContent).toBe("APP-3");
@@ -372,6 +372,28 @@ describe("rapport : étapes de reproduction", () => {
     await vi.waitFor(() => expect(callsTo(fetchMock, null)).toHaveLength(1));
     const body = callsTo(fetchMock, null)[0]![1].body as FormData;
     expect(JSON.parse(await (body.get("report") as Blob).text()).steps).toBeUndefined();
+  });
+
+  it("« Voir » montre ce qui part, étape par étape, et le relit à chaque ouverture", async () => {
+    serve({});
+    instance = init(options());
+    document.querySelector<HTMLButtonElement>("#export")!.click();
+    instance.open("page");
+    await flush();
+    const toggle = $<HTMLButtonElement>(".log-toggle");
+    const logs = $(".logs");
+    expect(logs.hidden).toBe(true);
+    toggle.click();
+    expect(logs.hidden).toBe(false);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const before = $$(".log").length;
+    expect($$(".log").at(-1)!.textContent).toMatch(/^Clic.*Exporter/);
+    toggle.click();
+    await vi.waitFor(() => expect(logs.hidden).toBe(true)); // après sa fermeture animée
+    document.querySelector<HTMLButtonElement>("#export")!.click();
+    toggle.click();
+    expect($$(".log")).toHaveLength(before + 1);
+    expect($("label.check").textContent).toContain(String(before + 1));
   });
 
   it("option steps: false : rien n'est enregistré", async () => {
