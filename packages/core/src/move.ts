@@ -108,6 +108,7 @@ export function movable(o: MoveOptions): () => void {
 
     const onMove = (event: PointerEvent) => {
       if (event.pointerId !== e.pointerId) return;
+      if (!event.buttons) return end(); // relâché hors de la fenêtre, sans que la page l'apprenne
       const x = event.clientX - start.x;
       const y = event.clientY - start.y;
       if (!dragging) {
@@ -143,6 +144,8 @@ export function movable(o: MoveOptions): () => void {
     stopDrag = () => {
       stopDrag = null;
       element.classList.remove("moving");
+      // Relâché hors de la fenêtre : le navigateur (Firefox) la garderait, et le clic suivant raterait son bouton.
+      if (element.hasPointerCapture?.(e.pointerId)) element.releasePointerCapture(e.pointerId);
       for (const target of [root, window]) {
         target.removeEventListener("pointermove", onMove as EventListener, true);
         target.removeEventListener("pointerup", onEnd as EventListener, true);

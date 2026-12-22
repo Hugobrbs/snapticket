@@ -102,6 +102,9 @@ export function shieldEvents(host: HTMLElement, root: ShadowRoot, hooks: ShieldH
     e.stopImmediatePropagation();
     // Personne n'écoute touchstart et touchend dans le widget : pas de clone.
     if (consumed || type.startsWith("touch") || target === host || !(target instanceof Node) || !root.contains(target)) return;
+    // Case ou bouton radio : on les suit par « change ». Un clone du clic, annulé, ferait croire à Firefox que
+    // rien n'a changé, et « change » ne viendrait jamais.
+    if (type === "click" && target instanceof HTMLInputElement && (target.type === "radio" || target.type === "checkbox")) return;
     const clone = cloneEvent(e, host);
     if (!clone) return;
     // Le clic d'origine active déjà le bouton, la case ou le lien : annulé d'avance, le clone ne le refait pas.

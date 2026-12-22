@@ -9,7 +9,7 @@ const clicked = vi.fn();
 const BOX = { offsetLeft: 780, offsetTop: 540, offsetWidth: 200, offsetHeight: 40 };
 
 const event = (type: string, x: number, y: number, target: EventTarget = element.lastElementChild!) =>
-  target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, isPrimary: true, button: 0 }));
+  target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1 }));
 const drag = (from: [number, number], to: [number, number]) => {
   event("pointerdown", ...from);
   event("pointermove", ...to);
@@ -49,6 +49,19 @@ describe("déplacement", () => {
     expect(element.classList.contains("moving")).toBe(false);
     start(); // page suivante
     expect(offset()).toEqual(["-300px", "-260px"]);
+  });
+
+  it("relâché hors de la fenêtre : lâché dès le retour de la souris, et le clic suivant compte", () => {
+    start();
+    event("pointerdown", 800, 560);
+    event("pointermove", 500, 300);
+    element.lastElementChild!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 100, clientY: 100, pointerId: 1, buttons: 0 }));
+    expect(element.classList.contains("moving")).toBe(false);
+    expect(offset()).toEqual(["-300px", "-260px"]);
+    event("pointerdown", 500, 300);
+    event("pointerup", 500, 300);
+    (element.lastElementChild as HTMLElement).click();
+    expect(clicked).toHaveBeenCalledTimes(1);
   });
 
   it("un clic qui tremble reste un clic", () => {
