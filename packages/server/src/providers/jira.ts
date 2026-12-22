@@ -220,10 +220,7 @@ export function jira(options: JiraOptions): Provider<JiraTarget> {
       const { report, reporter, target, locale } = input;
       const images = imagesOf(input);
       // snapticket-<id>.<ext> pour la capture 1 (comme avant), snapticket-<id>-<N>.<ext> pour la capture N.
-      const names = images.map((image, i) => {
-        const n = captureNumber(image, i);
-        return `snapticket-${report.id}${n > 1 ? `-${n}` : ""}.${extension(image.type)}`;
-      });
+      const names = attachmentNames(report, images);
       // Sans note : chaque image est annoncée comme pièce jointe (image "attachment:", cf. jira-format).
       const render = (notes: Array<RenderedImage | undefined> = []) => (variant: Report) =>
         renderMarkdown(variant, {
@@ -286,8 +283,20 @@ export function jira(options: JiraOptions): Provider<JiraTarget> {
       return issue && result({ id: issue.id as string, key: issue.key as string });
     },
 
-    async addComment({ ref, markdown, locale }: CommentInput<JiraTarget>): Promise<void> {
-      const body = cloud ? markdownToAdf(markdown, { locale }) : markdownToWiki(markdown, { locale });
+    async addComment({ ref, markdown, locale, attached }: CommentInput<JiraTarget>): Promise<void> {
+      let text = markdown;
+      if (attached) {
+        // Les images d'abord, sur le ticket : le commentaire les cite par leur nom, ou dit laquelle manque.
+        const images = attached.screenshots;
+        const names = attachmentNames(attached.report, images);
+        const errors = images.length ? await attachAll(ref.id, images, names) : [];
+        text = attached.compose(
+          names.map((name, i) =>
+            errors[i] ? rejected({ ...attached, locale }, "Jira", images[i]!, i, errors[i], describe(errors[i])) : { url: `${ATTACHMENT_PREFIX}${name}` },
+          ),
+        );
+      }
+      const body = cloud ? markdownToAdf(text, { locale }) : markdownToWiki(text, { locale });
       await call("POST", `${issuePath(ref)}/comment`, { body });
     },
 
@@ -307,6 +316,13 @@ export function jira(options: JiraOptions): Provider<JiraTarget> {
       await call("POST", `${issuePath(ref)}/transitions`, { transition: { id: transition.id } });
     },
   };
+
+  function attachmentNames(report: Report, images: Screenshot[]): string[] {
+    return images.map((image, i) => {
+      const n = captureNumber(image, i);
+      return `snapticket-${report.id}${n > 1 ? `-${n}` : ""}.${extension(image.type)}`;
+    });
+  }
 
   async function attach(key: string, screenshots: Screenshot[], filenames: string[]): Promise<void> {
     const form = new FormData();

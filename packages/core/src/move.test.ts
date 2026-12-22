@@ -98,6 +98,70 @@ describe("déplacement", () => {
     expect(localStorage.length).toBe(0);
   });
 
+  describe("taille", () => {
+    /** Panneau ancré à droite, comme la recette : sa place d'origine dépend de sa largeur. */
+    const panel = () => {
+      const size = (name: string, fallback: number) => Number.parseFloat(element.style.getPropertyValue(name)) || fallback;
+      const props = { offsetWidth: () => size("--st-w", 400), offsetHeight: () => size("--st-h", 500), offsetLeft: () => 984 - size("--st-w", 400), offsetTop: () => 16 };
+      for (const [name, get] of Object.entries(props)) Object.defineProperty(element, name, { get, configurable: true });
+      start({ resize: { width: 300, height: 260 } });
+    };
+    const size = () => [element.style.getPropertyValue("--st-w"), element.style.getPropertyValue("--st-h")];
+    const pull = (edge: string, x: number, y: number) => {
+      const target = element.querySelector(`.edge-${edge}`)!;
+      event("pointerdown", 500, 300, target);
+      event("pointermove", 500 + x, 300 + y, target);
+      event("pointerup", 500 + x, 300 + y, target);
+    };
+
+    it("un bord tiré change la taille, le bord opposé reste en place, et la taille est retenue", () => {
+      panel();
+      pull("w", -100, 0);
+      expect([...size(), ...offset()]).toEqual(["500px", "", "0px", "0px"]);
+      pull("e", -50, 0); // le bord gauche reste à 484
+      expect([...size(), ...offset()]).toEqual(["450px", "", "-50px", "0px"]);
+      pull("sw", 0, 40);
+      expect(size()).toEqual(["450px", "540px"]);
+      panel(); // page suivante
+      expect(size()).toEqual(["450px", "540px"]);
+      expect(element.querySelector('[data-edge*="n"]')).toBeNull(); // le haut sert à déplacer
+    });
+
+    it("ni trop petit, ni hors de l'écran ; double-clic sur un bord : taille d'origine", () => {
+      panel();
+      pull("w", 900, 0);
+      pull("s", 0, -900);
+      expect(size()).toEqual(["300px", "260px"]);
+      pull("sw", -5000, 0);
+      expect(size()[0]).toBe("976px"); // jusqu'à la marge
+      element.querySelector(".edge-w")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      expect(size()).toEqual(["", ""]);
+      stop!();
+      stop = undefined;
+      expect(element.querySelectorAll(".edge")).toHaveLength(0);
+    });
+
+    it("déplacer ne change jamais la taille, même jusqu'au bas de l'écran", () => {
+      panel();
+      pull("sw", 100, -140);
+      expect(size()).toEqual(["300px", "360px"]);
+      const button = element.querySelector("button:not(.grip)")!;
+      event("pointerdown", 800, 30, button);
+      event("pointermove", 300, 900, button);
+      event("pointerup", 300, 900, button);
+      expect(size()).toEqual(["300px", "360px"]);
+      expect(offset()).toEqual(["-500px", "216px"]); // 600 - 8 de marge - 360 de haut - 16
+    });
+
+    it("au clavier : Maj et les flèches", () => {
+      panel();
+      const press = (key: string) => element.querySelector(".grip")!.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true, cancelable: true }));
+      press("ArrowRight");
+      press("ArrowUp");
+      expect([...size(), ...offset()]).toEqual(["424px", "476px", "0px", "0px"]);
+    });
+  });
+
   it("zone de saisie, exceptions, écran étroit et position illisible", () => {
     localStorage.setItem("snapticket:moved:demo:dock", "{oups");
     start({ handle: "header" });

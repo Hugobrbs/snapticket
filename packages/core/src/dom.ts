@@ -15,6 +15,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(
       el.addEventListener(name.slice(2).toLowerCase(), value as EventListener);
     } else if (name === "class") {
       el.className = String(value);
+    } else if (name === "title") {
+      setTip(el, String(value));
     } else {
       el.setAttribute(name, value === true ? "" : String(value));
     }
@@ -23,6 +25,13 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     if (child !== null && child !== undefined && child !== false) el.append(child);
   }
   return el;
+}
+
+/** Infobulle du widget (tooltip.ts), et son texte pour les lecteurs d'écran s'il n'est pas déjà le nom de l'élément. */
+export function setTip(el: HTMLElement, text: string) {
+  el.dataset.tip = text;
+  if (text === el.getAttribute("aria-label") || text === el.textContent) el.removeAttribute("aria-description");
+  else el.setAttribute("aria-description", text);
 }
 
 /** Icône SVG à partir d'un tracé statique (constantes du code, jamais de données). */
@@ -64,6 +73,10 @@ export const ICONS = {
   check: "M20 6 9 17l-5-5",
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M12 11v5|M12 8h.01",
   copies: "M9 9h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z|M3 15V5a2 2 0 0 1 2-2h10",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z|M20 20l-4-4",
+  send: "M12 19V5|M5 12l7-7 7 7",
+  previous: "M15 18l-6-6 6-6",
+  next: "M9 18l6-6-6-6",
   back: "M19 12H5|M12 19l-7-7 7-7",
   expand: "M6 9l6 6 6-6",
   // Liste cochée : le cahier de recette.
@@ -131,7 +144,23 @@ export function closestDeep(el: Element, selector: string): Element | null {
   return null;
 }
 
-const stillness = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** La personne a demandé moins de mouvement. */
+/** Touche d'une saisie assistée (japonais, chinois, accents composés) : elle valide un mot, pas le message. Safari ne le dit que par le code 229. */
+export const inComposition = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
+
+/** Zoom CSS posé par l'app (html { zoom }) : les places à l'écran le comptent, les longueurs CSS du widget non. */
+export function zoomOf(el: Element): number {
+  const known = (el as { currentCSSZoom?: number }).currentCSSZoom;
+  if (known) return known;
+  // Pas encore donné par tous les navigateurs (WebKit sous Linux) : le produit des zooms, jusqu'à la racine.
+  let zoom = 1;
+  for (let node: Element | null = el; node; node = node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null) {
+    zoom *= Number(getComputedStyle(node).getPropertyValue("zoom")) || 1;
+  }
+  return zoom;
+}
+
+export const stillness = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const REVEAL: KeyframeAnimationOptions = { duration: 320, easing: "cubic-bezier(0.4, 0, 0.2, 1)" };
 /** Ouvertures et fermetures en cours, avec ce qu'elles visent. */

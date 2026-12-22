@@ -1,8 +1,8 @@
 import type { AnnotateSession, Shape } from "./annotate";
 import {
-  addComment,
   ApiError,
-  findSimilar,
+  readLimit,
+  searchTickets,
   isUnsupported,
   KEY_HEADER,
   listMine,
@@ -14,13 +14,12 @@ import {
   voiceSupport,
   type Action,
   type ApiContext,
-  type SimilarQuery,
   type VoiceSupport,
 } from "./api";
 import { captureViewport, preloadCapture, type Screenshot } from "./capture";
 import { acquireRecorder, collectEnvironment, redactUrl, type Recorder } from "./context";
 import type { DictationResult, DictationSession } from "./dictation";
-import { applyStyles, h, icon, ICONS, leave, pageNonce, trapFocus, TYPE_ICONS, reveal } from "./dom";
+import { applyStyles, h, icon, ICONS, inComposition, leave, pageNonce, trapFocus, TYPE_ICONS, reveal } from "./dom";
 import { deepElementAt, describeElement, hoverLabel } from "./element";
 import { messages, resolveLocale, type Messages } from "./i18n";
 import { cleanMetadata, clip, LIMITS } from "./limits";
@@ -28,13 +27,15 @@ import { buildMask } from "./mask";
 import { keepOnTop, type Layers } from "./layer";
 import { isRetryable, startOutbox, type OutboxRunner } from "./outbox";
 import { shieldEvents } from "./shield";
+import { tooltips } from "./tooltip";
 import { styles } from "./styles";
 import { SubmitError, sendReport, uuid } from "./submit";
 import { fingerprint, listReview, getReview, sendReview, type ReviewTicket } from "./review-api";
 import type { ReviewMemory } from "./review";
 import { grip, movable } from "./move";
 import { technicalChoice } from "./technical";
-import { busy, similarBox, type SimilarBox } from "./tickets";
+import { ticketPicker } from "./tickets";
+import { limitPill, minutes } from "./limit";
 import type {
   CaptureEntry,
   CheckedCriterion,
@@ -78,7 +79,6 @@ const MIN_AREA = 8;
 const TOAST_MS = 8000;
 const SEND_TIMEOUT_MS = 60_000;
 /** Anti-rebond de la recherche de doublons pendant la saisie du titre. */
-const SIMILAR_DEBOUNCE_MS = 600;
 /** Premier coup d'œil à « Mes retours » après l'init, pour le point du lanceur. */
 const MINE_CHECK_DELAY_MS = 3000;
 
@@ -163,6 +163,8 @@ interface Draft {
   attempts: number;
   /** Bug constaté en recette : le retour part en commentaire de ce ticket. */
   review?: { ticket: ReviewTicket; criteria: CheckedCriterion[] };
+  /** Ticket existant choisi par le testeur : l'envoi y ajoute le retour, au lieu d'en créer un. */
+  duplicate?: SimilarTicket;
 }
 
 /**
@@ -181,7 +183,8 @@ interface DialogRefs {
   sendButton: HTMLButtonElement;
   error: HTMLElement;
   title: HTMLInputElement;
-  similar: SimilarBox;
+  /** Coupe la recherche de ticket et le compteur d'envois. */
+  stop: () => void;
   /** Redessine les captures (après annotation). */
   refreshPreview: () => void;
 }
@@ -207,6 +210,8 @@ export class Widget {
   private stopMoveDock: (() => void) | null = null;
   private stopMovePanel: (() => void) | null = null;
   private readonly reviewMemory: ReviewMemory & { open?: boolean };
+  /** Avis tels que cet onglet les a lus ou écrits en dernier : ce qui en diffère vient de lui. */
+  private savedChecks: Record<string, string>;
   /** Sélecteur des zones sensibles : masquées sur la capture, texte jamais envoyé. */
   private readonly mask: string;
   private readonly locale: Locale;
@@ -217,6 +222,7 @@ export class Widget {
   /** Top layer : au-dessus des modales, popovers et plein écran de l'app. */
   private readonly layers: Layers;
   private readonly stopShield: () => void;
+  private readonly stopTooltips: () => void;
   /** Décompte de la capture différée, en secondes. */
   private readonly delay: number;
   private readonly maxCaptures: number;
@@ -237,8 +243,6 @@ export class Widget {
   private readonly idleListeners = new Set<() => void>();
   /** Actions que l'endpoint ne connaît pas (404/501) : on ne les redemande plus. */
   private readonly unsupported = new Set<Action>();
-  private similarTimer: ReturnType<typeof setTimeout> | undefined;
-  private similarAbort: AbortController | null = null;
   private mineTimer: ReturnType<typeof setTimeout> | undefined;
   private badgeLoading = false;
   /** Tickets à valider, d'après le dernier « Mes retours ». */
@@ -270,6 +274,7 @@ export class Widget {
     this.delay = captureDelay(options.captureDelay);
     this.maxCaptures = maxCaptures(options.maxCaptures);
     this.reviewMemory = this.canReview ? loadReviewMemory(options.project) : { checks: {} };
+    this.savedChecks = { ...this.reviewMemory.checks };
 
     this.host = document.createElement("snapticket-widget");
     this.host.setAttribute("data-snapticket", "");
@@ -392,6 +397,7 @@ export class Widget {
       throw error;
     }
     this.stopShield = stopShield;
+    this.stopTooltips = tooltips(this.root);
     this.layers = layers;
     // Retour mis de côté par le widget précédent (options changées, nouvel init) : repris tel quel.
     if (stash?.key === this.stashKey) {
@@ -489,7 +495,6 @@ export class Widget {
     this.generation++;
     this.sendAbort?.abort();
     this.sendAbort = null;
-    this.stopSimilar();
     this.annotator?.cancel();
     this.annotator = null;
     // Micro coupé tout de suite, quoi qu'il arrive ensuite.
@@ -564,6 +569,7 @@ export class Widget {
     window.removeEventListener("keydown", this.onWindowKeydown, true);
     this.stopMoveDock?.();
     this.stopShield();
+    this.stopTooltips();
     this.layers.destroy();
     // L'enregistreur s'arrête quelques secondes plus tard, si aucun widget ne le reprend.
     this.recorder.stop();
@@ -764,7 +770,6 @@ export class Widget {
   private addCapture() {
     const draft = this.draft;
     if (this.state !== "editing" || !draft || draft.captures.length >= this.maxCaptures || this.annotating) return;
-    this.stopSimilar();
     this.adding = true;
     this.removeDialog();
     if (this.options.screenshot !== false) void preloadCapture();
@@ -774,7 +779,6 @@ export class Widget {
   /** « Réduire » : le retour passe dans le lanceur ; le testeur navigue (autre page de l'app) et le rouvre. */
   private park() {
     if (this.state !== "editing" || !this.draft || this.annotating) return;
-    this.stopSimilar();
     this.parked = this.draft;
     this.parkedOwner = identityOf(this.user);
     if (this.draft.review) {
@@ -1038,9 +1042,7 @@ export class Widget {
     title.addEventListener("input", () => {
       draft.title = title.value;
       title.removeAttribute("aria-invalid");
-      this.scheduleSimilar();
     });
-    const similar = similarBox(t, (match, button) => void this.sendDuplicate(match, button));
 
     const description = h("textarea", {
       class: "input",
@@ -1067,7 +1069,28 @@ export class Widget {
     });
 
     const error = h("p", { class: "error", role: "alert", hidden: true });
-    const sendButton = h("button", { class: "btn primary", type: "submit" }, ...sendLabel(t));
+    const sendButton = h("button", { class: "btn primary", type: "submit" }, ...sendLabel(t, draft));
+    const picker =
+      !draft.review && !this.unsupported.has("search")
+        ? ticketPicker({
+            t,
+            chosen: draft.duplicate,
+            search: (query, signal) => searchTickets(this.api, query, this.options.target, signal),
+            unsupported: (error) => {
+              if (!isUnsupported(error)) return false;
+              this.unsupported.add("search");
+              return true;
+            },
+            onGone: () => title.focus({ preventScroll: true }),
+            onChange: (ticket) => {
+              if (ticket) draft.duplicate = ticket;
+              else delete draft.duplicate;
+              error.hidden = true;
+              sendButton.replaceChildren(...sendLabel(t, draft));
+            },
+          })
+        : null;
+    const limit = limitPill(t, (signal) => readLimit(this.api, signal));
     const preview = this.renderCaptures(draft);
     const dictation = draft.dictation && this.renderDictation(draft.dictation, syncTitle);
 
@@ -1081,9 +1104,9 @@ export class Widget {
         h(
           "div",
           { class: "fields" },
+          picker?.element,
           !draft.review && typeField,
           h("label", { class: "field" }, h("span", {}, t.title), title),
-          similar.element,
           dictation,
           h("label", { class: "field" }, h("span", {}, t.description), description),
           severityField,
@@ -1100,7 +1123,6 @@ export class Widget {
         h("button", { class: "btn", type: "button", onclick: () => this.abandon() }, t.cancel),
         sendButton,
       ),
-      similar.announcer,
     );
     form.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -1125,6 +1147,7 @@ export class Widget {
           h("h2", { id: headingId }, draft.review ? t.review.bugTitle(draft.review.ticket.key) : t.dialogTitle),
           h("p", { class: "subtitle" }, draft.review?.ticket.title ?? t.dialogSubtitle(location.pathname)),
         ),
+        limit.element,
         // Réduire : le retour attend dans le lanceur, le temps d'aller capturer une autre page de l'app. Un seul
         // retour à la fois : pas de bouton si un autre attend déjà (bug signalé depuis la recette).
         !this.parked && h(
@@ -1147,6 +1170,7 @@ export class Widget {
         e.stopPropagation();
         if (type !== "keydown") return;
         const key = e as KeyboardEvent;
+        if (inComposition(key)) return;
         if (key.key === "Escape") {
           key.preventDefault();
           if (this.state !== "sending") this.abandon(); // pas d'annulation accidentelle d'un envoi
@@ -1161,12 +1185,14 @@ export class Widget {
 
     const backdrop = h("div", { class: "backdrop" }, dialog);
     this.root.append(backdrop);
-    this.dialog = { backdrop, dialog, sendButton, error, title, similar, refreshPreview: preview.refresh };
+    const stop = () => {
+      picker?.stop();
+      limit.stop();
+    };
+    this.dialog = { backdrop, dialog, sendButton, error, title, refreshPreview: preview.refresh, stop };
     // Retour d'un ajout de capture : sa légende ; sinon le titre, ou la dictée à relire s'il est déjà prérempli.
     const focus = added ? dialog.querySelector<HTMLElement>(".caption") : null;
     (focus ?? title).focus({ preventScroll: true });
-    // Tickets proches. Première recherche dès l'ouverture : page et élément suffisent souvent.
-    void this.querySimilar();
   }
 
   /**
@@ -1442,7 +1468,6 @@ export class Widget {
     this.setLauncherVisible(false);
     this.draft = this.newDraft();
     const generation = this.generation;
-    const options = this.options.dictation || {};
     let dictate: typeof import("./dictation").dictate;
     try {
       ({ dictate } = await import("./dictation"));
@@ -1455,27 +1480,9 @@ export class Widget {
       return;
     }
     if (generation !== this.generation || this.state !== "dictating" || this.destroyed) return;
-    const lang = options.lang || dictationLang(this.locale);
     this.dictation = dictate({
-      root: this.root,
-      t: this.t,
-      locale: this.locale,
-      nonce: this.nonce,
-      position: this.position,
+      ...this.dictationHost(),
       movable: this.canMove && `${this.options.project}:dictation`,
-      lang,
-      cloud: options.cloud === true,
-      engine: options.engine === "hub" || options.engine === "browser" ? options.engine : "auto",
-      maxDurationMs: options.maxDurationMs,
-      voice: () => this.voiceSupport(),
-      transcribe: async (wav, signal) => {
-        try {
-          return { text: await transcribeChunk(this.api, wav, lang, signal) };
-        } catch (error) {
-          // Serveur occupé (503) ou réseau : on réessaie. Le reste (format, débit, délai) ne passera pas mieux.
-          return { error: error instanceof ApiError && error.status !== 503 ? "lost" : "retry" };
-        }
-      },
       captures: () => this.draft?.captures.length ?? 0,
       canCapture: () => !!this.draft && this.draft.captures.length < this.maxCaptures,
       addCapture: () => {
@@ -1486,6 +1493,61 @@ export class Widget {
       done: (result, next) => this.finishDictation(result, next),
       cancel: () => this.close(),
     });
+  }
+
+  /** Ce que toute dictée partage : un nouveau retour comme une réponse de recette. */
+  private dictationHost() {
+    const options = this.options.dictation || {};
+    const lang = options.lang || dictationLang(this.locale);
+    return {
+      root: this.root,
+      t: this.t,
+      locale: this.locale,
+      nonce: this.nonce,
+      position: this.position,
+      lang,
+      cloud: options.cloud === true,
+      engine: options.engine === "hub" || options.engine === "browser" ? options.engine : ("auto" as const),
+      maxDurationMs: options.maxDurationMs,
+      voice: () => this.voiceSupport(),
+      transcribe: async (wav: Uint8Array, signal: AbortSignal) => {
+        try {
+          return { text: await transcribeChunk(this.api, wav, lang, signal) };
+        } catch (error) {
+          // Serveur occupé (503) ou réseau : on réessaie. Le reste (format, débit, délai) ne passera pas mieux.
+          return { error: error instanceof ApiError && error.status !== 503 ? ("lost" as const) : ("retry" as const) };
+        }
+      },
+    };
+  }
+
+  /** Dictée d'une réponse, dans le panneau de recette. Le texte revient au champ : rien n'est envoyé. */
+  private dictateReply(slot: HTMLElement, end: (text?: string, failure?: string) => void): () => void {
+    let session: DictationSession | undefined;
+    let stopped = false;
+    import("./dictation").then(
+      ({ dictate }) => {
+        if (stopped) return;
+        session = dictate({
+          ...this.dictationHost(),
+          inline: slot,
+          movable: false,
+          captures: () => 0,
+          canCapture: () => false,
+          addCapture: () => {},
+          done: (result) => end(result.transcript.trim()),
+          cancel: () => end(),
+        });
+      },
+      (error: unknown) => {
+        console.debug?.("[snapticket] dictée indisponible", error);
+        end(undefined, this.t.dictationLoadError);
+      },
+    );
+    return () => {
+      stopped = true;
+      session?.stop();
+    };
   }
 
   /**
@@ -1530,96 +1592,6 @@ export class Widget {
     this.adding = true;
     if (next === "page") void this.selectPage();
     else this.startSelection();
-  }
-
-  // ---------------------------------------------------------------------------
-  // Tickets proches
-  // ---------------------------------------------------------------------------
-
-  private scheduleSimilar() {
-    clearTimeout(this.similarTimer);
-    if (this.unsupported.has("similar")) return;
-    this.similarTimer = setTimeout(() => void this.querySimilar(), SIMILAR_DEBOUNCE_MS);
-  }
-
-  private stopSimilar() {
-    clearTimeout(this.similarTimer);
-    this.similarAbort?.abort();
-    this.similarAbort = null;
-  }
-
-  /** Cherche des tickets proches. Silencieux en cas d'échec : la suggestion ne doit jamais gêner l'envoi. */
-  private async querySimilar() {
-    const draft = this.draft;
-    const dialog = this.dialog;
-    if (!draft || draft.review || !dialog || this.state !== "editing" || this.unsupported.has("similar")) return;
-    this.stopSimilar(); // la requête précédente est annulée
-    const abort = new AbortController();
-    this.similarAbort = abort;
-    const first = draft.captures[0]?.entry;
-    const element = first?.element;
-    const title = clip(draft.title.trim(), LIMITS.title);
-    const query: SimilarQuery = {
-      type: draft.type,
-      page: { url: first?.url ?? redactUrl(location.href) },
-      ...(title && { title }),
-      ...(element?.selector && { selector: element.selector }),
-      ...(element?.source && { source: element.source }),
-    };
-    try {
-      const matches = await findSimilar(this.api, query, abort.signal);
-      if (!abort.signal.aborted && this.dialog === dialog) dialog.similar.show(matches);
-    } catch (error) {
-      if (isUnsupported(error)) this.unsupported.add("similar");
-    } finally {
-      if (this.similarAbort === abort) this.similarAbort = null;
-    }
-  }
-
-  /** « Ajouter à ce ticket » : le retour devient un commentaire sur le ticket existant, au lieu d'un nouveau ticket. */
-  private async sendDuplicate(match: SimilarTicket, button: HTMLButtonElement) {
-    if (this.state !== "editing" || !this.draft || !this.dialog) return;
-    const draft = this.draft;
-    const { error } = this.dialog;
-    const t = this.t;
-    this.state = "sending";
-    this.stopSimilar();
-    error.hidden = true;
-    const restore = busy(button, t.sending);
-    const stillSending = () => this.draft === draft && this.state === "sending";
-    const abort = new AbortController();
-    this.sendAbort = abort;
-
-    // La dictée aussi : sans titre ni description, c'est elle qui décrit le problème.
-    const text = [draft.title.trim(), draft.description.trim(), draft.dictation?.transcript.trim()].filter(Boolean).join("\n\n");
-    const environment = draft.environment;
-    try {
-      const result = await addComment(
-        this.api,
-        {
-          ticketId: match.id,
-          message: clip(text || t.duplicateDefault, LIMITS.message),
-          context: {
-            url: draft.captures[0]?.entry.url ?? redactUrl(location.href),
-            ...(environment?.env && { env: environment.env }),
-            ...(environment?.release && { release: environment.release }),
-            ...(environment?.userAgent && { userAgent: environment.userAgent }),
-          },
-        },
-        abort.signal,
-      );
-      if (!stillSending()) return;
-      this.close();
-      this.showToast(t.commented(match.key), { url: result.url ?? match.url });
-    } catch (err) {
-      if (!stillSending()) return;
-      this.state = "editing";
-      restore();
-      showError(error, t.commentError);
-      this.options.onError?.(err);
-    } finally {
-      if (this.sendAbort === abort) this.sendAbort = null;
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1725,6 +1697,7 @@ export class Widget {
   }
 
   private sentMessage(result: SubmitResult, report: SnapReport): string {
+    if (report.duplicateOf) return this.t.commented(result.key);
     return report.review ? this.t.review.bugSent(result.key, result.agentNotified === true) : this.t.sent(result.key);
   }
 
@@ -1766,6 +1739,7 @@ export class Widget {
       send: (action, input) => sendReview(this.api, target, action, input),
       onLoaded: (tickets) => this.setReviewCount(tickets),
       onBug: (ticket, criteria) => this.reportReviewBug(ticket, criteria),
+      dictate: this.options.dictation === false ? undefined : (slot, end) => this.dictateReply(slot, end),
       explain: (error, ticket) => {
         const { needsIdentity, unavailable, gone, loadError } = this.t.review;
         if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return needsIdentity;
@@ -1785,9 +1759,7 @@ export class Widget {
         name: `${this.options.project}:review`,
         handle: "header",
         ignore: ".icon-btn",
-        byTop: true,
-        // Déplié, il rétrécit en descendant, sans passer sous une hauteur utile.
-        height: () => (element.classList.contains("folded") ? element.offsetHeight : 320),
+        resize: { width: 300, height: 260 },
         // Écran étroit : le panneau est un bandeau en bas de l'écran.
         enabled: () => innerWidth > 560,
       });
@@ -1851,14 +1823,27 @@ export class Widget {
     const memory = this.reviewMemory;
     if (changed || (owner && memory.owner && memory.owner !== owner)) {
       if (this.state === "review") this.close();
-      Object.assign(memory, { checks: {}, ticket: undefined, open: false, owner });
+      Object.assign(memory, { checks: {}, drafts: undefined, ticket: undefined, open: false, owner });
       this.saveReviewMemory();
     } else if (owner && !memory.owner) memory.owner = owner;
   }
 
   private saveReviewMemory() {
     try {
-      sessionStorage.setItem(`${REVIEW_STORAGE_KEY}:${this.options.project}`, JSON.stringify(this.reviewMemory));
+      const { checks, owner } = this.reviewMemory;
+      const key = `${REVIEW_STORAGE_KEY}:${this.options.project}`;
+      const stored = parseReviewMemory(localStorage.getItem(key));
+      if (stored.owner === owner) {
+        // Un autre onglet a pu juger d'autres tickets entre-temps : ses avis restent, sauf où celui-ci a changé les siens.
+        for (const id of new Set([...Object.keys(this.savedChecks), ...Object.keys(stored.checks)])) {
+          if (checks[id] !== this.savedChecks[id]) continue;
+          if (stored.checks[id]) checks[id] = stored.checks[id];
+          else delete checks[id];
+        }
+      }
+      this.savedChecks = { ...checks };
+      sessionStorage.setItem(key, JSON.stringify(this.reviewMemory));
+      localStorage.setItem(key, JSON.stringify({ checks, owner }));
     } catch {
       // Stockage indisponible : la mémoire vit le temps de la page.
     }
@@ -1871,6 +1856,7 @@ export class Widget {
   private removeDialog(animate = false) {
     const current = this.dialog;
     this.dialog = null;
+    current?.stop();
     if (current) leave(current.backdrop, animate);
   }
 
@@ -1897,11 +1883,10 @@ export class Widget {
       if (sending) sendButton.setAttribute("aria-busy", "true");
       else sendButton.removeAttribute("aria-busy");
       if (sending) sendButton.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), t.sending);
-      else sendButton.replaceChildren(...sendLabel(t));
+      else sendButton.replaceChildren(...sendLabel(t, draft));
     };
 
     this.state = "sending";
-    this.stopSimilar();
     error.hidden = true;
     setSending(true);
     // Fermé (ou rouvert sur un autre brouillon) pendant une attente : ce résultat ne concerne plus personne.
@@ -1938,26 +1923,30 @@ export class Widget {
       if (!stillSending()) return;
       saveReporter(draft.reporter);
       // Bug de recette : retour au ticket, où le commentaire apparaît.
-      if (draft.review) delete this.reviewMemory.checks[draft.review.ticket.id];
+      if (draft.review) {
+        delete this.reviewMemory.checks[draft.review.ticket.id];
+        this.reviewMemory.sent = draft.review.ticket.id;
+      }
       this.abandon();
-      this.showToast(this.sentMessage(result, report), { url: result.url });
+      this.showToast(this.sentMessage(result, report), { url: result.url ?? (report.duplicateOf && draft.duplicate?.url) });
       this.options.onSubmitted?.(result, report);
     } catch (err) {
       if (!stillSending()) return; // fermé entre-temps
       // Réseau coupé, serveur saturé ou redémarré : le rapport attend dans le navigateur et repartira seul.
-      if (sent && isRetryable(err) && (await this.outbox.add(sent, screenshots, draft.attempts))) {
+      const waitMs = err instanceof SubmitError ? err.retryInMs : undefined;
+      if (sent && isRetryable(err) && (await this.outbox.add(sent, screenshots, draft.attempts, waitMs))) {
         if (!stillSending()) return;
         saveReporter(draft.reporter);
         this.abandon();
-        this.showToast(t.queued, { tone: "pending" });
+        this.showToast(waitMs ? t.limit.queued(minutes(waitMs)) : t.queued, { tone: "pending" });
         return;
       }
       if (!stillSending()) return;
       this.state = "editing";
       setSending(false);
       const status = err instanceof SubmitError && err.status ? ` (${err.status})` : "";
-      const gone = draft.review && err instanceof SubmitError && err.status === 404;
-      showError(error, gone ? t.review.gone : `${t.error}${status}`);
+      const gone = err instanceof SubmitError && err.status === 404 && (draft.review ? t.review.gone : draft.duplicate && t.targetGone);
+      showError(error, waitMs ? t.limit.refused(minutes(waitMs)) : gone || `${t.error}${status}`);
       this.options.onError?.(err);
     } finally {
       clearTimeout(timer);
@@ -2016,7 +2005,7 @@ export class Widget {
     if (draft.review) {
       const { ticket, criteria } = draft.review;
       report.review = { ticketId: ticket.id, ...(criteria.length && { criteria }) };
-    }
+    } else if (draft.duplicate) report.duplicateOf = { ticketId: draft.duplicate.id };
     return report;
   }
 
@@ -2096,6 +2085,8 @@ export class Widget {
     }
     // L'éditeur d'annotations traite Échap lui-même (abandon du texte en cours, puis fermeture de l'éditeur).
     // Pendant la dictée et la recette, l'app reste utilisable : son Échap lui appartient.
+    // La recherche de ticket se ferme d'abord ; le formulaire, à l'Échap suivant.
+    if (e.key === "Escape" && (e.composedPath?.()[0] as Element | undefined)?.closest?.(".finder")) return false;
     if (e.key === "Escape" && (this.annotating || this.state === "dictating" || this.state === "review")) return false;
     if (e.key === "Escape" && this.state !== "idle" && this.state !== "sending") {
       e.preventDefault();
@@ -2133,8 +2124,8 @@ function choice(name: string, value: string, label: string, checked: boolean, on
 
 const isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
 
-/** « Envoyer », et son raccourci clavier pour ceux qui le voient. */
-const sendLabel = (t: Messages): (string | HTMLElement)[] => [t.send, h("kbd", { "aria-hidden": "true" }, isMac() ? "⌘ ↵" : "Ctrl ↵")];
+/** « Envoyer » ou « Ajouter à APP-12 », et son raccourci clavier pour ceux qui le voient. */
+const sendLabel = (t: Messages, draft: Draft): (string | HTMLElement)[] => [draft.duplicate ? t.addTo(draft.duplicate.key) : t.send, h("kbd", { "aria-hidden": "true" }, isMac() ? "⌘ ↵" : "Ctrl ↵")];
 
 function rectBetween(a: { x: number; y: number }, b: { x: number; y: number }): Rect {
   return {
@@ -2186,13 +2177,28 @@ function loadReporter(): Reporter {
   }
 }
 
-/** Mémoire du panneau de recette, revalidée comme tout ce qui vient d'un stockage. */
+/** Mémoire du panneau de recette : l'onglet d'abord ; sinon les avis d'une visite précédente, un ticket commencé reste « En cours ». */
 function loadReviewMemory(project: string): ReviewMemory & { open?: boolean } {
   try {
-    const value = JSON.parse(sessionStorage.getItem(`${REVIEW_STORAGE_KEY}:${project}`) ?? "null") as Record<string, unknown> | null;
+    const key = `${REVIEW_STORAGE_KEY}:${project}`;
+    return parseReviewMemory(sessionStorage.getItem(key) ?? localStorage.getItem(key));
+  } catch {
+    return { checks: {} };
+  }
+}
+
+/** Revalidée comme tout ce qui vient d'un stockage. */
+function parseReviewMemory(saved: string | null): ReviewMemory & { open?: boolean } {
+  try {
+    const value = JSON.parse(saved ?? "null") as Record<string, unknown> | null;
     const checks = Object.entries(value?.checks ?? {}).filter(([, marks]) => typeof marks === "string" && /^[0-9a-z]{1,7}:[01-]{1,50}$/.test(marks));
+    const text = (draft: unknown) => (typeof draft === "string" && draft ? draft.slice(0, 5000) : undefined);
+    const drafts = Object.entries(value?.drafts ?? {})
+      .slice(-50)
+      .map(([id, draft]) => [id, { reply: text((draft as ReviewDraft | null)?.reply), question: text((draft as ReviewDraft | null)?.question) }]);
     return {
       checks: Object.fromEntries(checks.slice(-200)) as Record<string, string>,
+      ...(drafts.length && { drafts: Object.fromEntries(drafts) as Record<string, ReviewDraft> }),
       ...(typeof value?.ticket === "string" && { ticket: value.ticket }),
       ...(typeof value?.owner === "string" && { owner: value.owner }),
       ...(value?.open === true && { open: true }),
@@ -2201,6 +2207,7 @@ function loadReviewMemory(project: string): ReviewMemory & { open?: boolean } {
     return { checks: {} };
   }
 }
+type ReviewDraft = NonNullable<ReviewMemory["drafts"]>[string];
 
 function saveReporter(reporter: Reporter) {
   const clean = cleanReporter(reporter);

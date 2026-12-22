@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { appText, byType, MAX_APP_LABELS } from "../app-target";
-import { renderMarkdown, ticketTitle } from "../markdown";
+import { renderMarkdown, ticketTitle, type RenderedImage } from "../markdown";
 import type { Report } from "../schema";
 import type {
   CommentInput,
@@ -164,6 +164,15 @@ export function linear(options: LinearOptions): Provider<LinearTarget> {
     return file.assetUrl;
   }
 
+  /** Un fileUpload et un PUT par image, en parallèle : chaque URL signée est indépendante. */
+  async function uploadAll(input: Pick<TicketInput<LinearTarget>, "screenshots" | "screenshot" | "locale" | "onWarning">): Promise<RenderedImage[]> {
+    const images = imagesOf(input);
+    const uploads = await Promise.allSettled(images.map((image) => upload(image)));
+    return uploads.map((outcome, i) =>
+      outcome.status === "fulfilled" ? { url: outcome.value } : rejected(input, "Linear", images[i]!, i, outcome.reason, describe(outcome.reason)),
+    );
+  }
+
   return {
     name: "linear",
 
@@ -171,13 +180,7 @@ export function linear(options: LinearOptions): Provider<LinearTarget> {
 
     async createTicket(input: TicketInput<LinearTarget>): Promise<TicketResult> {
       const { report, reporter, target, locale } = input;
-      // Un fileUpload et un PUT par image, en parallèle : chaque URL signée est indépendante.
-      const images = imagesOf(input);
-      const uploads = await Promise.allSettled(images.map((image) => upload(image)));
-      const screenshots = uploads.map((outcome, i) =>
-        outcome.status === "fulfilled" ? { url: outcome.value } : rejected(input, "Linear", images[i]!, i, outcome.reason, describe(outcome.reason)),
-      );
-
+      const screenshots = await uploadAll(input);
       const markdown = renderMarkdown(report, { locale, reporter, screenshots, agentBrief: input.agentBrief });
       // Linear ne prend que des UUID de labels : les libellés ajoutés par le serveur (input.labels, par nom)
       // ne s'appliquent pas ici. Seul target.labelIds, par type de retour, est utilisé.
@@ -205,9 +208,10 @@ export function linear(options: LinearOptions): Provider<LinearTarget> {
       return linearStatus(issue?.state, target.toValidateState);
     },
 
-    async addComment({ ref, markdown }: CommentInput<LinearTarget>): Promise<void> {
+    async addComment({ ref, markdown, locale, attached }: CommentInput<LinearTarget>): Promise<void> {
+      const text = attached ? attached.compose(await uploadAll({ ...attached, locale })) : markdown;
       const { commentCreate } = await graphql<{ commentCreate?: { success?: boolean } }>("commentCreate", COMMENT_CREATE, {
-        input: { issueId: ref.id, body: plainDestinations(markdown) },
+        input: { issueId: ref.id, body: plainDestinations(text) },
       });
       if (!commentCreate?.success) throw new LinearError("Linear commentCreate → refusé", 502);
     },

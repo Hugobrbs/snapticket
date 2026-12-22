@@ -7,6 +7,7 @@
 //   app.post("/api/snapticket", toNodeListener(handler)); // Express, sans body-parser sur cette route
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isIP } from "node:net";
 import { Readable } from "node:stream";
 import { attachClientIp } from "./http";
 
@@ -62,8 +63,10 @@ function toRequest(req: IncomingMessage, hops: number, ipHeader: string | undefi
   // IP du client : la socket, ou le saut ajouté par notre propre proxy. Jamais l'entrée de gauche
   // de X-Forwarded-For, que le client écrit lui-même.
   let ip = req.socket.remoteAddress;
-  if (ipHeader && headers.get(ipHeader)) {
-    ip = headers.get(ipHeader)!.split(",")[0]!.trim();
+  // Une valeur qui n'est pas une adresse est ignorée : elle servirait à fabriquer des clés de limitation à volonté.
+  const given = ipHeader ? headers.get(ipHeader)?.split(",")[0]?.trim() : undefined;
+  if (given && isIP(given)) {
+    ip = given;
   } else if (trustProxy) {
     const chain = (headers.get("x-forwarded-for") ?? "").split(",").map((part) => part.trim()).filter(Boolean);
     ip = chain[chain.length - hops] ?? ip;

@@ -151,6 +151,8 @@ export interface SnapReport {
   metadata?: Metadata;
   /** Bug constaté en recette : le rapport devient un commentaire de ce ticket. */
   review?: { ticketId: string; criteria?: CheckedCriterion[] };
+  /** Ticket existant choisi par le testeur : le rapport y est ajouté, au lieu d'en créer un. */
+  duplicateOf?: { ticketId: string };
   /** Cible choisie par l'app (option target), telle quelle. */
   target?: Record<string, unknown>;
   createdAt: string;
@@ -175,7 +177,7 @@ export interface SubmitResult {
 /** Statut d'un ticket, ramené à un vocabulaire commun par le serveur. */
 export type TicketStatus = "open" | "in_progress" | "to_validate" | "done" | "closed" | "unknown";
 
-/** Ticket proche du retour en cours (proposé avant l'envoi). */
+/** Ticket existant, trouvé par la recherche du formulaire. */
 export interface SimilarTicket {
   id: string;
   key?: string;

@@ -20,6 +20,7 @@ test("valide un ticket après avoir jugé ses critères, l'app restant utilisabl
   // Le panneau n'est pas modal : le bouton de l'app reçoit bien le clic.
   await page.getByTestId("export").click({ trial: true });
   await panel(page).getByRole("button", { name: "Conforme : Le total affiché est TTC", exact: true }).click();
+  await expect(panel(page).getByText("En cours 1/2")).toBeVisible(); // commencé, pas encore jugé
   // Changement de page : le ticket et l'avis sont toujours là.
   await page.reload();
   await expect(panel(page).getByRole("button", { name: "Conforme : Le total affiché est TTC", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -41,11 +42,24 @@ test("pose une question, et affiche la réponse de l'agent", async ({ page, requ
   await panel(page).getByRole("textbox", { name: "Votre question" }).fill("Et en anglais ?");
   await panel(page).getByRole("button", { name: "Envoyer" }).click();
   await expect(panel(page).getByText("Question envoyée à l'agent.")).toBeVisible();
+  await expect(panel(page).locator(".bubble", { hasText: "Et en anglais ?" })).toBeInViewport();
   await expect(panel(page).getByText("En attente de la réponse")).toBeVisible();
 
   await request.post("/__reply/r1", { data: "Oui, **toujours** le point-virgule." });
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(panel(page).locator(".from-agent strong")).toHaveText("toujours");
+
+  // La discussion continue sous la réponse, sans rouvrir de question.
+  const answer = panel(page).getByRole("textbox", { name: /^Répondre à/ });
+  await answer.fill("Et pour les dates ?");
+  await answer.press("Enter");
+  await expect(panel(page).getByText("Réponse envoyée à l'agent.")).toBeVisible();
+  await expect(panel(page).locator(".bubble", { hasText: "Et pour les dates ?" })).toBeInViewport();
+  await expect(answer).toBeHidden();
+  await request.post("/__reply/r1", { data: "Au format ISO." });
+  await page.waitForTimeout(1_000); // le panneau relit le ticket un instant après l'envoi
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(panel(page).getByText("Au format ISO.")).toBeVisible();
   await panel(page).getByRole("button", { name: "Retour à la liste" }).click();
   await expect(panel(page).getByRole("button", { name: /Réponse reçue/ })).toBeVisible();
 });
@@ -69,3 +83,30 @@ test("signale un bug dans le ticket existant, avec capture, sans créer de ticke
   expect(ticket.comments[0]).toContain("Le bouton reste actif");
   expect(ticket.comments[0]).toContain("- ❌ Liste vide");
 });
+
+test("la description se déplie et se replie en douceur", async ({ page }) => {
+  await open(page, /Exporter les commandes/);
+  const toggle = panel(page).getByRole("button", { name: "Description" });
+  const content = panel(page).locator("#st-review-description");
+  await expect(content).toBeHidden();
+  /** Hauteurs pendant l'animation : elles passent par des valeurs intermédiaires, toujours dans le même sens. */
+  const heights = () =>
+    content.evaluate(async (el) => {
+      const button = el.parentElement!.querySelector("button")!;
+      button.click();
+      const seen: number[] = [];
+      for (const start = performance.now(); performance.now() - start < 600; await new Promise(requestAnimationFrame)) seen.push((el as HTMLElement).offsetHeight);
+      return seen;
+    });
+  const opening = await heights();
+  const full = Math.max(...opening);
+  expect(full).toBeGreaterThan(20);
+  expect(opening.some((height) => height > 0 && height < full)).toBe(true);
+  expect(opening).toEqual([...opening].sort((a, b) => a - b));
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const closing = await heights();
+  expect(closing.some((height) => height > 0 && height < full)).toBe(true);
+  expect(closing.at(-1)).toBe(0);
+  await expect(content).toBeHidden();
+});
+

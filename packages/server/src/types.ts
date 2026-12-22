@@ -96,6 +96,33 @@ export interface CommentInput<TTarget> {
   /** Auteur vérifié par le serveur. Sinon, aucun agent ne doit être déclenché par ce commentaire. */
   trusted: boolean;
   locale: Locale;
+  /** Retour entier ajouté à un ticket existant : ses images, et de quoi écrire le commentaire avec leurs adresses. */
+  attached?: AttachedReport;
+}
+
+export interface AttachedReport {
+  report: Report;
+  screenshots: Screenshot[];
+  /** Le même texte que markdown, avec les images déposées (ou une note pour une image refusée), dans l'ordre. */
+  compose: (images: RenderedImage[]) => string;
+  onWarning?: TicketInput<unknown>["onWarning"];
+}
+
+/** Ticket trouvé par une recherche. */
+export interface FoundTicket extends TicketResult {
+  title: string;
+  status: TicketStatus;
+  createdAt: string;
+}
+
+/** Recherche dans l'outil. Ne rend que des tickets du projet désigné par la cible. */
+export interface TicketSearch<TTarget> {
+  /** Faux : cette cible ne permet pas de chercher dans l'outil (projet absent). On se limite aux tickets de Snapticket. */
+  enabled?(target: TTarget): boolean;
+  /** Tickets ouverts dont le numéro ou le titre correspond. */
+  find(input: { query: string; target: TTarget; limit: number }): Promise<FoundTicket[]>;
+  /** undefined : ticket inconnu, ou d'un autre projet. */
+  get(input: { id: string; target: TTarget }): Promise<TicketResult | undefined>;
 }
 
 export interface StatusChangeInput<TTarget> {
@@ -141,7 +168,7 @@ export interface ReviewMessage {
   /** tester : écrit depuis le widget ; agent ; team : un humain, dans l'outil de tickets. */
   author: "tester" | "agent" | "team";
   name?: string;
-  /** Verdict porté par un commentaire du testeur. */
+  /** Verdict porté par un commentaire du testeur. Absent : un retour ajouté au ticket. */
   outcome?: "validated" | "bug" | "question";
   /** Texte simple pour tester, Markdown sinon. */
   text: string;
@@ -160,11 +187,13 @@ export interface ReviewRecordInput<TTarget> {
   target: TTarget;
   outcome: "validated" | "bug" | "question";
   /** Markdown du commentaire. mention : syntaxe de l'outil pour appeler l'agent, absente si rien ne l'appelle. */
-  compose(parts: { images: RenderedImage[]; mention?: string }): string;
+  compose(parts: { images: RenderedImage[]; mention?: string; column?: string }): string;
+  /** Répond au dernier message : à poster dans la même discussion. */
+  reply?: boolean;
   locale: Locale;
   /** Captures d'un bug. */
   screenshots?: Screenshot[];
-  /** Auteur vérifié. Sinon, aucun agent ne doit être appelé ni réveillé. */
+  /** Auteur vérifié. */
   trusted: boolean;
   /** Nom du testeur, gardé avec l'état. */
   by?: string;
@@ -209,6 +238,8 @@ export interface Provider<TTarget = unknown> {
   getStatus?(ref: TicketRef, target: TTarget): Promise<TicketStatusInfo>;
   addComment?(input: CommentInput<TTarget>): Promise<void>;
   setStatus?(input: StatusChangeInput<TTarget>): Promise<void>;
+  /** Absent : la recherche se limite aux tickets créés par Snapticket. */
+  search?: TicketSearch<TTarget>;
   /**
    * Ticket déjà créé pour ce rapport, cherché dans l'outil (un renvoi arrivé sur une autre instance, ou après
    * un redémarrage). Doit vérifier que le ticket trouvé porte bien l'identifiant exact : une recherche plein

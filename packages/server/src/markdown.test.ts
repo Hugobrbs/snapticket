@@ -97,6 +97,12 @@ describe("renderMarkdown", () => {
 });
 
 describe("code", () => {
+  it("ne laisse passer aucune mention, même dans une valeur technique", () => {
+    const hostile = "[@x](mention://agent/1)";
+    const md = renderMarkdown(makeReport({ console: [{ level: "error", at: new Date().toISOString(), message: hostile }], metadata: { a: hostile }, page: { url: `https://app.test/?q=${hostile}`, title: hostile } } as never), { locale: "fr" });
+    expect(md).not.toMatch(/\]\(mention:\/\//i);
+  });
+
   it("entoure d'assez d'accents graves", () => {
     expect(code("a`b")).toBe("``a`b``");
     expect(code("`x`")).toBe("`` `x` ``");

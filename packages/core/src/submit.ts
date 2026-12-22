@@ -1,9 +1,12 @@
+import { retryDelayOf } from "./api";
 import type { SnapReport, SubmitResult } from "./types";
 
 export class SubmitError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Limite d'envois atteinte (429) : temps à attendre. */
+    readonly retryInMs?: number,
   ) {
     super(message);
     this.name = "SubmitError";
@@ -64,7 +67,7 @@ export async function sendReport(options: SendOptions): Promise<SubmitResult> {
 
   const payload = (await res.json().catch(() => null)) as (SubmitResult & { error?: string }) | null;
   if (!res.ok || !payload?.id) {
-    throw new SubmitError(payload?.error ?? `HTTP ${res.status}`, res.status);
+    throw new SubmitError(payload?.error ?? `HTTP ${res.status}`, res.status, retryDelayOf(payload));
   }
   return {
     id: payload.id,

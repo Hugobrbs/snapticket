@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { appLabel, appLabels, byType } from "../app-target";
-import { renderMarkdown, ticketTitle } from "../markdown";
+import { renderMarkdown, ticketTitle, type RenderedImage } from "../markdown";
 import type {
   CommentInput,
   FindByReportInput,
@@ -136,6 +136,15 @@ export function gitlab(options: GitLabOptions): Provider<GitLabTarget> {
     return file.url;
   }
 
+  /** Un dépôt par image (l'API n'en prend qu'une par appel), en parallèle : ils sont indépendants. */
+  async function uploadAll(input: Pick<TicketInput<GitLabTarget>, "screenshots" | "screenshot" | "target" | "locale" | "onWarning">): Promise<RenderedImage[]> {
+    const images = imagesOf(input);
+    const uploads = await Promise.allSettled(images.map((image) => upload(image, input.target)));
+    return uploads.map((outcome, i) =>
+      outcome.status === "fulfilled" ? { url: outcome.value } : rejected(input, "GitLab", images[i]!, i, outcome.reason, describe(outcome.reason)),
+    );
+  }
+
   return {
     name: "gitlab",
 
@@ -143,12 +152,7 @@ export function gitlab(options: GitLabOptions): Provider<GitLabTarget> {
 
     async createTicket(input: TicketInput<GitLabTarget>): Promise<TicketResult> {
       const { report, reporter, target, locale } = input;
-      // Un dépôt par image (l'API n'en prend qu'une par appel), en parallèle : ils sont indépendants.
-      const images = imagesOf(input);
-      const uploads = await Promise.allSettled(images.map((image) => upload(image, target)));
-      const screenshots = uploads.map((outcome, i) =>
-        outcome.status === "fulfilled" ? { url: outcome.value } : rejected(input, "GitLab", images[i]!, i, outcome.reason, describe(outcome.reason)),
-      );
+      const screenshots = await uploadAll(input);
 
       // GitLab crée les labels absents (ex. « dictée » ajouté par le serveur) ; la virgule les sépare.
       const labels = mergeLabels(gitlabLabels(report.type, target), input.labels).filter((label) => !label.includes(","));
@@ -165,8 +169,9 @@ export function gitlab(options: GitLabOptions): Provider<GitLabTarget> {
       return gitlabStatus(await call<GitLabIssue>("GET", issuePath(ref, target)), target.toValidateLabel ?? DEFAULT_TO_VALIDATE);
     },
 
-    async addComment({ ref, target, markdown }: CommentInput<GitLabTarget>): Promise<void> {
-      await call("POST", `${issuePath(ref, target)}/notes`, { body: noQuickActions(markdown) });
+    async addComment({ ref, target, markdown, locale, attached }: CommentInput<GitLabTarget>): Promise<void> {
+      const body = attached ? attached.compose(await uploadAll({ ...attached, target, locale })) : markdown;
+      await call("POST", `${issuePath(ref, target)}/notes`, { body: noQuickActions(body) });
     },
 
     /**

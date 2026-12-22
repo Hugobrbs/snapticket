@@ -92,6 +92,7 @@ export function createHub(config: HubConfig, provider?: Provider<unknown>) {
     locale: config.locale,
     requireIdentity: config.requireIdentity,
     ...(config.rateLimit !== undefined && { rateLimit: config.rateLimit }),
+    ...(config.discussion !== undefined && { discussion: config.discussion }),
     ...(config.lookupRateLimit !== undefined && { lookupRateLimit: config.lookupRateLimit }),
     ...(config.maxScreenshots !== undefined && { maxScreenshots: config.maxScreenshots }),
     ...(config.maxConcurrent !== undefined && { maxConcurrent: config.maxConcurrent }),

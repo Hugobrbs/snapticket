@@ -237,7 +237,7 @@ export function github(options: GitHubOptions): Provider<GitHubTarget> {
    * d'appeler l'API des contenus en série (des appels parallèles se marchent dessus : 409).
    * Dépôt public sans allowPublicScreenshots : aucune image déposée, une note pour chacune.
    */
-  async function uploadAll(input: TicketInput<GitHubTarget>): Promise<RenderedImage[]> {
+  async function uploadAll(input: Pick<TicketInput<GitHubTarget>, "report" | "screenshots" | "screenshot" | "target" | "locale" | "onWarning">): Promise<RenderedImage[]> {
     const images = imagesOf(input);
     if (!images.length) return [];
     let info: RepoInfo;
@@ -288,8 +288,9 @@ export function github(options: GitHubOptions): Provider<GitHubTarget> {
       return githubStatus(await call<GitHubIssue>("GET", issuePath(ref, target)), target.toValidateLabel ?? DEFAULT_TO_VALIDATE);
     },
 
-    async addComment({ ref, target, markdown }: CommentInput<GitHubTarget>): Promise<void> {
-      await call("POST", `${issuePath(ref, target)}/comments`, { body: markdown });
+    async addComment({ ref, target, markdown, locale, attached }: CommentInput<GitHubTarget>): Promise<void> {
+      const body = attached ? attached.compose(await uploadAll({ ...attached, target, locale })) : markdown;
+      await call("POST", `${issuePath(ref, target)}/comments`, { body });
     },
 
     /**

@@ -195,6 +195,16 @@ describe("multica : tickets existants", () => {
     expect(multicaStatus(undefined)).toEqual({ status: "unknown", label: "" });
   });
 
+  it("colonne ajoutée par l'espace de travail : sa catégorie et son nom ; la colonne de recette attend le testeur", async () => {
+    const issue = { id: "iss-1", status: "pret_a_dev", status_category: "todo", status_name: "Prêt à dev" };
+    expect(await fakeIssues(issue).provider.getStatus!(REF, target)).toEqual({ status: "open", label: "Prêt à dev" });
+    const own = { ...target, review: { status: "en_recette" } };
+    expect(await fakeIssues({ ...issue, status: "en_recette", status_category: "in_progress" }).provider.getStatus!(REF, own)).toMatchObject({ status: "to_validate" });
+    const parse = fakeIssues().provider.parseAppTarget!;
+    expect(parse({ review: { status: "en_recette", bugStatus: "pret_a_dev" } })).toEqual({ review: { status: "en_recette", bugStatus: "pret_a_dev" } });
+    expect(() => parse({ reopenStatus: "todo&x=1" })).toThrow();
+  });
+
   it("getStatus remonte l'erreur de Multica (le handler en fait un statut unknown)", async () => {
     const { provider } = fakeIssues(new Response("ko", { status: 500 }));
     await expect(provider.getStatus!(REF, target)).rejects.toThrow(/500/);

@@ -118,7 +118,7 @@ describe("avertissements de configuration", () => {
       SNAPTICKET_CONFIG_JSON: JSON.stringify({
         multica: { apiUrl: "https://api.multica.test", workspace: "acme" },
         projects: {
-          a: { target: { agentId: PROJECT } },
+          a: { origins: ["https://a.test"], target: { agentId: PROJECT } },
           b: { origins: ["*"], target: { agentId: PROJECT, allowUnverifiedAgent: true } },
         },
       }),
@@ -156,7 +156,7 @@ describe("config dans le projet : entrée \"*\" et appTarget", () => {
   it("charge l'entrée \"*\" et appTarget ; refuse un appTarget mal écrit", () => {
     const config = hubConfig();
     expect(config.projects["*"]).toMatchObject({ appTarget: { projectIds: [APP_PROJECT] }, dictationBrief: "Rédige le ticket." });
-    expect(hubConfig({}, { nomme: { appTarget: true } }, { HOST: "127.0.0.1" }).projects.nomme!.appTarget).toBe(true);
+    expect(hubConfig({}, { nomme: { origins: ["https://a.test"], appTarget: true } }, { HOST: "127.0.0.1" }).projects.nomme!.appTarget).toBe(true);
     for (const bad of [{ appTarget: "oui" }, { appTarget: { projects: [] } }, { appTarget: { projectIds: [""] } }]) {
       expect(() => hubConfig({}, { nomme: bad })).toThrow(/appTarget/);
     }
@@ -257,7 +257,7 @@ describe("config dans le projet : entrée \"*\" et appTarget", () => {
     expect((await read({ origins: ["*"], allowUnverifiedReview: true })).warnings).toMatch(/allowUnverifiedReview avec origins/);
     expect(() => hubConfig({}, { recette: { target: { review: { statut: "x" } } } })).toThrow(/review/);
     const limits = { projectIds: [APP_PROJECT], reviewStatuses: ["in_review"] };
-    expect(hubConfig({}, { recette: { target, appTarget: limits } }).projects.recette!.appTarget).toEqual(limits);
+    expect(hubConfig({}, { recette: { origins: ["https://a.test"], target, appTarget: limits } }).projects.recette!.appTarget).toEqual(limits);
   });
 
   it("un retour d'une app non listée passe par \"*\" avec la cible de son snapticket.config.json", async () => {
@@ -368,6 +368,12 @@ describe("autres outils de tickets", () => {
     expect(() => createHub(loaded)).not.toThrow();
   });
 
+  it("origins est obligatoire : sans liste, un nom de domaine détourné vers le hub suffirait à lire les tickets", () => {
+    for (const app of [{ target: { owner: "acme", repo: "app" } }, { origins: [], target: { owner: "acme", repo: "app" } }]) {
+      expect(() => loadConfig({ SNAPTICKET_CONFIG_JSON: json({ provider: "github", projects: { app } }), GITHUB_TOKEN: "x" })).toThrow(/projects\.app\.origins/);
+    }
+  });
+
   it("une faute de frappe dans la cible est signalée au démarrage", () => {
     const config = { provider: "github", projects: { app: { target: { owner: "acme", repository: "app" } } } };
     expect(() => loadConfig({ SNAPTICKET_CONFIG_JSON: json(config), GITHUB_TOKEN: "x" })).toThrow(/projects\.app\.target \(github\)/);
@@ -375,15 +381,15 @@ describe("autres outils de tickets", () => {
 
   it("Jira exige baseUrl ; GitLab et Linear se créent avec leur seul secret", () => {
     expect(() =>
-      loadConfig({ SNAPTICKET_CONFIG_JSON: json({ provider: "jira", projects: { a: { target: { projectKey: "APP" } } } }), JIRA_TOKEN: "x" }),
+      loadConfig({ SNAPTICKET_CONFIG_JSON: json({ provider: "jira", projects: { a: { origins: ["https://a.test"], target: { projectKey: "APP" } } } }), JIRA_TOKEN: "x" }),
     ).toThrow(/jira/);
     const gitlabConfig = loadConfig({
-      SNAPTICKET_CONFIG_JSON: json({ provider: "gitlab", projects: { a: { target: { projectId: 42 } } } }),
+      SNAPTICKET_CONFIG_JSON: json({ provider: "gitlab", projects: { a: { origins: ["https://a.test"], target: { projectId: 42 } } } }),
       GITLAB_TOKEN: "x",
     });
     expect(() => createHub(gitlabConfig)).not.toThrow();
     const linearConfig = loadConfig({
-      SNAPTICKET_CONFIG_JSON: json({ provider: "linear", projects: { a: { target: { teamId: "t" } } } }),
+      SNAPTICKET_CONFIG_JSON: json({ provider: "linear", projects: { a: { origins: ["https://a.test"], target: { teamId: "t" } } } }),
       LINEAR_API_KEY: "x",
     });
     expect(() => createHub(linearConfig)).not.toThrow();

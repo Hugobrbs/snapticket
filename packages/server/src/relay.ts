@@ -32,18 +32,28 @@ export interface RelayOptions {
   maxBodyBytes?: number;
   /** IP du testeur transmise au hub (voir clientIp du handler). Défaut : celle posée par toNodeListener. */
   clientIp?: (request: Request) => string | null | undefined;
+  /**
+   * Adresse publique de l'app (https://recette.app.fr), pour les lectures : le navigateur n'y joint pas Origin.
+   * Défaut : celle du Referer, sinon celle de la requête, souvent fausse derrière un proxy TLS (http://…).
+   */
+  origin?: string;
   timeoutMs?: number;
   fetch?: typeof fetch;
 }
 
 /** Actions du hub lues en GET : « Mes retours », et ce que le hub sait transcrire. */
-const GET_ACTIONS = new Set(["mine", "voice"]);
+const GET_ACTIONS = new Set(["mine", "voice", "limits"]);
 // x-snapticket-key : clé du testeur (Mes retours, validation) ; le hub ne garde que son empreinte.
 // x-snapticket-attempt : numéro d'essai du widget (renvoi) ; le hub ignore une valeur invalide.
 // x-snapticket-lang : langue d'un passage dicté.
 // Le corps part tel quel (multipart compris : toutes les parts "screenshot", avec la frontière du content-type).
 const REQUEST_HEADERS = ["content-type", "origin", "x-snapticket-key", "x-snapticket-attempt", "x-snapticket-lang"];
 const RESPONSE_HEADERS = ["content-type", "cache-control", "etag", "retry-after"];
+
+function refererOrigin(request: Request): string | undefined {
+  const referer = request.headers.get("referer") ?? "";
+  return /^https?:/i.test(referer) && URL.canParse(referer) ? new URL(referer).origin : undefined;
+}
 
 export function createRelay(options: RelayOptions) {
   if (typeof options.authorize !== "function") {
@@ -99,7 +109,7 @@ export function createRelay(options: RelayOptions) {
     else headers.delete(CLIENT_IP_HEADER);
     // Un GET de même origine part sans en-tête Origin : le relais indique la sienne, que le hub contrôle
     // comme pour un POST (un navigateur envoie toujours Origin en cross-origin, donc rien n'est contourné).
-    if (isGet && !headers.has("origin")) headers.set("origin", origin);
+    if (isGet && !headers.has("origin")) headers.set("origin", options.origin ? new URL(options.origin).origin : (refererOrigin(request) ?? origin));
 
     const body = isGet ? undefined : await readLimited(request, maxBody);
     if (body === null) return json({ error: "Payload too large" }, 413);

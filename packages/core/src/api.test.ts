@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   actionUrl,
-  addComment,
   ApiError,
-  findSimilar,
+  readLimit,
+  searchTickets,
   generateKey,
   isUnsupported,
   listMine,
@@ -62,22 +62,23 @@ describe("clé du testeur", () => {
 describe("actions", () => {
   it("passent par l'endpoint du widget avec ?project= et &action=", () => {
     expect(actionUrl("/api/snapticket", "demo", "mine")).toBe(`${location.origin}/api/snapticket?project=demo&action=mine`);
-    expect(actionUrl("https://hub.test/v1?x=1", "a b", "similar")).toBe("https://hub.test/v1?x=1&project=a+b&action=similar");
+    expect(actionUrl("https://hub.test/v1?x=1", "a b", "search")).toBe("https://hub.test/v1?x=1&project=a+b&action=search");
   });
 
-  it("mêmes en-têtes et credentials que l'envoi, clé du testeur pour mine / comment / validate / reopen", async () => {
+  it("mêmes en-têtes et credentials que l'envoi, clé du testeur pour mine / validate / reopen", async () => {
     const fetchMock = vi.fn(async () => Response.json({ tickets: [], matches: [], ok: true }));
     vi.stubGlobal("fetch", fetchMock);
     await listMine(ctx({ Authorization: "Bearer t" }));
-    await findSimilar(ctx({ Authorization: "Bearer t" }), { type: "bug", page: { url: "https://app.test/" } });
+    await searchTickets(ctx({ Authorization: "Bearer t" }), " 78 ", { projectId: "p" });
     await reopenTicket(ctx(), "42", "  toujours cassé  ");
-    const [mine, similar, reopen] = fetchMock.mock.calls as unknown as Array<[string, RequestInit]>;
+    const [mine, search, reopen] = fetchMock.mock.calls as unknown as Array<[string, RequestInit]>;
     expect(mine![1]).toMatchObject({ method: "GET", credentials: "include" });
     expect(header(mine![1], "authorization")).toBe("Bearer t");
     expect(header(mine![1], "x-snapticket-key")).toBe(localStorage.getItem("snapticket:key"));
-    expect(similar![1].method).toBe("POST");
-    expect(header(similar![1], "content-type")).toBe("application/json");
-    expect(header(similar![1], "x-snapticket-key")).toBeNull(); // pas utile pour chercher des doublons
+    expect(search![1].method).toBe("POST");
+    expect(header(search![1], "content-type")).toBe("application/json");
+    expect(header(search![1], "x-snapticket-key")).toBeNull(); // pas utile pour chercher
+    expect(jsonBody(search![1])).toEqual({ query: "78", target: { projectId: "p" } });
     expect(jsonBody(reopen![1])).toEqual({ ticketId: "42", message: "toujours cassé" });
   });
 
@@ -110,11 +111,20 @@ describe("actions", () => {
     expect(isUnsupported(new ApiError("x", 500))).toBe(false);
 
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ nope: true })));
-    await expect(findSimilar(ctx(), { type: "bug", page: { url: "https://app.test/" } })).rejects.toBeInstanceOf(ApiError);
+    await expect(searchTickets(ctx(), "x", undefined)).rejects.toBeInstanceOf(ApiError);
   });
 
-  it("comment : renvoie l'URL du ticket seulement si elle est http(s)", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true, url: "data:text/html,x" }, { status: 201 })));
-    expect(await addComment(ctx(), { ticketId: "1", message: "m" })).toEqual({});
+  it("limits : ce qui reste d'envois, ou rien si le serveur ne limite pas ; 429 : temps à attendre", async () => {
+    const answer = (body: unknown, status = 200) => vi.stubGlobal("fetch", vi.fn(async () => Response.json(body, { status })));
+    answer({ reports: { max: 30, remaining: 4, windowMs: 600_000, resetInMs: 1000 } });
+    expect(await readLimit(ctx())).toMatchObject({ remaining: 4 });
+    for (const body of [{ reports: null }, { reports: { max: "30" } }, {}]) {
+      answer(body);
+      expect(await readLimit(ctx())).toBeNull();
+    }
+    answer({ error: "Too many", retryInMs: 5000 }, 429);
+    expect(await listMine(ctx()).catch((e: ApiError) => [e.status, e.retryInMs])).toEqual([429, 5000]);
+    answer({ error: "Too many", retryInMs: "demain" }, 429);
+    expect(await listMine(ctx()).catch((e: ApiError) => e.retryInMs)).toBeUndefined();
   });
 });

@@ -3,6 +3,9 @@ import type { Locale, Severity, TicketStatus, StepEntry } from "./types";
 export type AnnotationTool = "arrow" | "rect" | "text" | "blur";
 export type AnnotationColor = "red" | "yellow" | "blue" | "black";
 
+/** Durée courte : « 40 min », « 1 h », « 1 h 20 ». */
+export const span = (minutes: number) => (minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60}` : ""}`);
+
 export interface Messages {
   launcher: string;
   hint: string;
@@ -48,6 +51,7 @@ export interface Messages {
   minimize: string;
   move: string;
   moveHint: string;
+  resizeHint: string;
   minimizeHint: string;
   resume: string;
   resumeLabel: (captures: number) => string;
@@ -98,14 +102,26 @@ export interface Messages {
   queued: string;
   queuedFailed: string;
   // Doublons
-  similarTitle: string;
-  similarHint: string;
-  similarFound: (count: number) => string;
-  sameIssue: string;
-  sameIssueHint: string;
-  duplicateDefault: string;
+  existing: string;
+  findLabel: string;
+  findPlaceholder: string;
+  findHint: string;
+  findNone: string;
+  findFound: (count: number) => string;
+  findError: string;
+  findClose: string;
+  chosen: string;
+  unchoose: string;
+  addTo: (key?: string) => string;
+  targetGone: string;
+  limit: {
+    left: (count: number) => string;
+    hint: (max: number, windowMinutes: number, resetMinutes: number) => string;
+    full: (minutes: number) => string;
+    queued: (minutes: number) => string;
+    refused: (minutes: number) => string;
+  };
   commented: (key?: string) => string;
-  commentError: string;
   // Mes retours
   mine: string;
   mineSubtitle: string;
@@ -135,10 +151,21 @@ export interface Messages {
     filter: string;
     filters: Record<"all" | "test" | "question" | "bug" | "validated", string>;
     states: Record<"pending" | "question" | "answered" | "bug" | "retest" | "validated", string>;
+    started: (done: number, total: number) => string;
+    startedHint: string;
     outcomes: Record<"validated" | "bug", string>;
     progress: (done: number, total: number) => string;
     empty: string;
     emptyFilter: string;
+    groups: Record<"answered" | "started" | "retest" | "pending" | "question" | "bug" | "validated", string>;
+    page: (from: number, to: number, total: number) => string;
+    previous: string;
+    next: string;
+    reply: (name: string) => string;
+    sendReply: string;
+    dictate: string;
+    replied: string;
+    repliedQuietly: string;
     truncated: string;
     now: string;
     by: (name: string) => string;
@@ -152,6 +179,9 @@ export interface Messages {
     agent: string;
     team: string;
     waiting: string;
+    /** Messages encore possibles avant une pause : raison, nombre, minutes à attendre une fois à zéro. */
+    quota: (reason: "hour" | "ticket" | "unanswered", left: number, minutes: number) => string;
+    alreadyAsked: string;
     answered: string;
     validate: string;
     validateAnyway: string;
@@ -227,6 +257,7 @@ const fr: Messages = {
   minimize: "Réduire",
   move: "Déplacer",
   moveHint: "Glissez pour déplacer, ou utilisez les flèches du clavier. Double-clic : position d'origine",
+  resizeHint: "Glissez pour déplacer. Pour changer la taille, étirez un côté ou le bas du panneau. Au clavier : les flèches, avec Maj pour la taille. Double-clic : place et taille d'origine",
   minimizeHint: "Réduire : naviguez dans l'application, puis reprenez ce retour depuis le bouton",
   resume: "Reprendre",
   resumeLabel: (captures) =>
@@ -278,14 +309,27 @@ const fr: Messages = {
   annotateError: "L'éditeur d'annotations n'a pas pu s'ouvrir.",
   queued: "Envoyé dès que possible",
   queuedFailed: "Un retour en attente a été refusé par le serveur : il n'est pas parti.",
-  similarTitle: "C'est peut-être déjà signalé",
-  similarHint: "Si vous le reconnaissez, ajoutez-y votre message au lieu de créer un doublon. Sinon, continuez.",
-  similarFound: (count) => (count > 1 ? `${count} tickets similaires déjà signalés` : "Un ticket similaire déjà signalé"),
-  sameIssue: "Ajouter à ce ticket",
-  sameIssueHint: "Votre titre et votre description y seront ajoutés en commentaire, sans les captures",
-  duplicateDefault: "Constaté à nouveau.",
+  existing: "Ajouter à un ticket existant",
+  findLabel: "Chercher un ticket",
+  findPlaceholder: "Numéro ou mots du titre",
+  findHint: "Votre retour sera ajouté au ticket choisi, au lieu d'en créer un nouveau.",
+  findNone: "Aucun ticket ouvert ne correspond.",
+  findFound: (count) => (count > 1 ? `${count} tickets trouvés` : "1 ticket trouvé"),
+  findError: "La recherche a échoué. Réessayez.",
+  findClose: "Fermer la recherche",
+  chosen: "Votre retour sera ajouté à ce ticket",
+  unchoose: "Ne plus ajouter à ce ticket",
+  addTo: (key) => (key ? `Ajouter à ${key}` : "Ajouter au ticket"),
+  targetGone: "Ce ticket est introuvable, il a peut-être été supprimé. Choisissez-en un autre, ou retirez-le pour créer un ticket.",
+  limit: {
+    left: (count) => (count > 1 ? `${count} envois restants` : "1 envoi restant"),
+    hint: (max, window, reset) =>
+      `${max} envois au plus ${window === 60 ? "par heure" : `par période de ${span(window)}`}, pour éviter les envois en rafale.${reset ? ` Le compteur repart à zéro dans ${span(reset)}.` : ""}`,
+    full: (minutes) => `Limite atteinte, ${span(minutes)}`,
+    queued: (minutes) => `Limite d'envois atteinte : votre retour est gardé, il partira tout seul dans ${span(minutes)} environ.`,
+    refused: (minutes) => `Limite d'envois atteinte. Réessayez dans ${span(minutes)}.`,
+  },
   commented: (key) => (key ? `Ajouté au ticket ${key}` : "Ajouté au ticket existant"),
-  commentError: "L'ajout au ticket a échoué. Réessayez, ou envoyez un nouveau ticket.",
   mine: "Mes retours",
   mineSubtitle: "Signalés depuis ce navigateur",
   mineEmpty: "Aucun retour pour l'instant.",
@@ -327,10 +371,29 @@ const fr: Messages = {
       retest: "À retester",
       validated: "Validé",
     },
+    started: (done, total) => `En cours ${done}/${total}`,
+    startedHint: "Vous avez commencé à tester ce ticket",
     outcomes: { validated: "a validé", bug: "a signalé un bug" },
     progress: (done, total) => `${done} validé${done > 1 ? "s" : ""} sur ${total}`,
     empty: "Rien à recetter pour l'instant. Les tickets apparaîtront ici dès qu'ils arrivent dans la colonne.",
     emptyFilter: "Aucun ticket dans cette catégorie.",
+    groups: {
+      answered: "Réponses reçues",
+      started: "En cours",
+      retest: "À retester",
+      pending: "À tester",
+      question: "En attente de réponse",
+      bug: "Bugs signalés",
+      validated: "Validés",
+    },
+    page: (from, to, total) => `${from} à ${to} sur ${total}`,
+    previous: "Page précédente",
+    next: "Page suivante",
+    reply: (name) => `Répondre à ${name}`,
+    sendReply: "Envoyer la réponse",
+    dictate: "Dicter le message",
+    replied: "Réponse envoyée à l'agent.",
+    repliedQuietly: "Réponse ajoutée au ticket. Aucun agent n'a été prévenu.",
     truncated: "La colonne contient d'autres tickets, plus anciens.",
     now: "à l'instant",
     by: (name) => `par ${name}`,
@@ -344,6 +407,13 @@ const fr: Messages = {
     agent: "Agent",
     team: "Équipe",
     waiting: "En attente de la réponse, elle s'affichera ici.",
+    quota: (reason, left, minutes) => {
+      const more = left > 1 ? `Encore ${left} messages possibles` : "Encore 1 message possible";
+      if (left) return reason === "unanswered" ? `${more} avant d'avoir une réponse.` : `${more} pour l'instant${reason === "ticket" ? " sur ce ticket" : ""}.`;
+      if (reason === "unanswered") return `Vos messages attendent une réponse. Vous pourrez écrire à nouveau dès qu'elle arrive, sinon dans ${span(minutes)}.`;
+      return `${reason === "ticket" ? "Beaucoup de messages sur ce ticket" : "Beaucoup de messages en une heure"} : vous pourrez écrire à nouveau dans ${span(minutes)}.`;
+    },
+    alreadyAsked: "Ce message est déjà envoyé, la réponse s'affichera ici.",
     answered: "Une réponse est arrivée.",
     validate: "Valider",
     validateAnyway: "Valider quand même",
@@ -413,6 +483,7 @@ const en: Messages = {
   minimize: "Minimize",
   move: "Move",
   moveHint: "Drag to move, or use the arrow keys. Double-click: original position",
+  resizeHint: "Drag to move. To change the size, stretch a side or the bottom of the panel. With the keyboard: arrow keys, plus Shift for the size. Double-click: original position and size",
   minimizeHint: "Minimize: browse the app, then resume this report from the button",
   resume: "Resume",
   resumeLabel: (captures) =>
@@ -464,14 +535,26 @@ const en: Messages = {
   annotateError: "The annotation editor could not be opened.",
   queued: "Will be sent as soon as possible",
   queuedFailed: "A pending report was refused by the server: it was not sent.",
-  similarTitle: "This may already be reported",
-  similarHint: "If you recognise it, add your message there instead of creating a duplicate. Otherwise, carry on.",
-  similarFound: (count) => (count > 1 ? `${count} similar tickets already reported` : "One similar ticket already reported"),
-  sameIssue: "Add to this ticket",
-  sameIssueHint: "Your title and description will be added as a comment, without the screenshots",
-  duplicateDefault: "Seen again.",
+  existing: "Add to an existing ticket",
+  findLabel: "Find a ticket",
+  findPlaceholder: "Number or words from the title",
+  findHint: "Your feedback will be added to the chosen ticket instead of creating a new one.",
+  findNone: "No open ticket matches.",
+  findFound: (count) => (count > 1 ? `${count} tickets found` : "1 ticket found"),
+  findError: "The search failed. Try again.",
+  findClose: "Close the search",
+  chosen: "Your feedback will be added to this ticket",
+  unchoose: "Don't add to this ticket",
+  addTo: (key) => (key ? `Add to ${key}` : "Add to the ticket"),
+  targetGone: "This ticket can't be found, it may have been deleted. Choose another one, or remove it to create a ticket.",
+  limit: {
+    left: (count) => (count > 1 ? `${count} reports left` : "1 report left"),
+    hint: (max, window, reset) => `At most ${max} reports ${window === 60 ? "per hour" : `every ${span(window)}`}, to avoid floods.${reset ? ` The counter resets in ${span(reset)}.` : ""}`,
+    full: (minutes) => `Limit reached, ${span(minutes)}`,
+    queued: (minutes) => `Report limit reached: your feedback is kept and will be sent by itself in about ${span(minutes)}.`,
+    refused: (minutes) => `Report limit reached. Try again in ${span(minutes)}.`,
+  },
   commented: (key) => (key ? `Added to ticket ${key}` : "Added to the existing ticket"),
-  commentError: "Couldn't add to the ticket. Retry, or send a new ticket.",
   mine: "My feedback",
   mineSubtitle: "Reported from this browser",
   mineEmpty: "No feedback yet.",
@@ -513,10 +596,29 @@ const en: Messages = {
       retest: "To retest",
       validated: "Validated",
     },
+    started: (done, total) => `In progress ${done}/${total}`,
+    startedHint: "You have started testing this ticket",
     outcomes: { validated: "validated", bug: "reported a bug" },
     progress: (done, total) => `${done} of ${total} validated`,
     empty: "Nothing to review yet. Tickets show up here as soon as they reach the column.",
     emptyFilter: "No ticket in this category.",
+    groups: {
+      answered: "Answers received",
+      started: "In progress",
+      retest: "To retest",
+      pending: "To test",
+      question: "Waiting for an answer",
+      bug: "Bugs reported",
+      validated: "Validated",
+    },
+    page: (from, to, total) => `${from} to ${to} of ${total}`,
+    previous: "Previous page",
+    next: "Next page",
+    reply: (name) => `Reply to ${name}`,
+    sendReply: "Send the reply",
+    dictate: "Dictate the message",
+    replied: "Reply sent to the agent.",
+    repliedQuietly: "Reply added to the ticket. No agent was notified.",
     truncated: "The column holds more, older tickets.",
     now: "just now",
     by: (name) => `by ${name}`,
@@ -530,6 +632,13 @@ const en: Messages = {
     agent: "Agent",
     team: "Team",
     waiting: "Waiting for the answer, it will show up here.",
+    quota: (reason, left, minutes) => {
+      const more = left > 1 ? `${left} more messages` : "1 more message";
+      if (left) return reason === "unanswered" ? `${more} possible before an answer.` : `${more} possible for now${reason === "ticket" ? " on this ticket" : ""}.`;
+      if (reason === "unanswered") return `Your messages are waiting for an answer. You can write again as soon as it arrives, or in ${span(minutes)}.`;
+      return `${reason === "ticket" ? "Many messages on this ticket" : "Many messages in an hour"}: you can write again in ${span(minutes)}.`;
+    },
+    alreadyAsked: "This message is already sent, the answer will show up here.",
     answered: "An answer has arrived.",
     validate: "Validate",
     validateAnyway: "Validate anyway",

@@ -10,12 +10,13 @@ Sur une app en recette, le testeur clique sur **Signaler**, puis sur un élémen
 - les erreurs console et les requêtes en échec.
 
 Côté testeur :
-- **Doublons évités** : le widget propose les tickets proches, pour commenter au lieu de créer un doublon.
+- **Ticket existant** : le testeur cherche un ticket par son numéro ou son titre, et y ajoute son retour au lieu d'en créer un doublon.
 - **« Mes retours »** : le testeur suit ses tickets, et valide ou rouvre ceux qui sont à revalider.
-- **« Recette »** (Multica) : les tickets d'une colonne à vérifier, avec leurs critères d'acceptation, à côté de l'app. Le testeur valide, pose une question à l'agent et lit sa réponse, ou signale un bug, le tout dans le ticket existant (voir [Cahier de recette](#cahier-de-recette)).
+- **« Recette »** (Multica) : les tickets d'une colonne à vérifier, avec leurs critères d'acceptation, à côté de l'app. Le testeur valide, pose une question à l'agent et lit sa réponse, ou signale un bug, le tout dans le ticket existant et avec l'agent qui en a la charge (voir [Cahier de recette](#cahier-de-recette)).
 - **Plusieurs captures par retour** : jusqu'à 5 zones, sur plusieurs pages, chacune avec sa légende.
-- **Dictée** : le testeur décrit le problème à voix haute en utilisant l'app, ajoute des captures s'il le veut, et l'agent Multica rédige le ticket. Avec whisper.cpp à côté du hub, c'est le hub qui transcrit : Chrome, Edge, Firefox et Safari, sous Windows, macOS et Linux, sans rien à installer chez le testeur (voir [Dictée transcrite par le hub](#6-dictée-transcrite-par-le-hub)). Sans lui, la reconnaissance tourne sur l'appareil (Chrome récent) ; ailleurs, un message conseille Chrome.
+- **Dictée** : le testeur décrit le problème à voix haute en utilisant l'app, ajoute des captures s'il le veut, et l'agent Multica rédige le ticket. Avec whisper.cpp à côté du hub, c'est le hub qui transcrit : Chrome, Edge, Firefox et Safari, sous Windows, macOS et Linux, sans rien à installer chez le testeur (voir [Dictée transcrite par le hub](#6-dictée-transcrite-par-le-hub)). Les réponses à l'agent, dans la recette, se dictent aussi. Sans whisper.cpp, la reconnaissance tourne sur l'appareil (Chrome récent) ; ailleurs, un message conseille Chrome.
 - **Hors ligne** : un retour envoyé sans réseau part dès que la connexion revient.
+- **Limites visibles** : le testeur voit combien d'envois il lui reste (30 par heure par défaut), et quand reprendre.
 - Le widget reste utilisable dans les modales, menus, popovers et en plein écran de l'app.
 
 ```
@@ -255,7 +256,7 @@ Voici **toutes les options**. Seul `project` est obligatoire : le reste a une va
   // Où et comment créer les tickets. Le hub doit l'autoriser (appTarget), sinon les retours sont refusés.
   "target": {
     "projectId": "2b7c4c1e-8d3f-4a6b-9f10-5e2d7a1c9b40", // projet Multica de l'app
-    "agentId": "9d0e6f3a-1b2c-4d5e-8f70-a1b2c3d4e5f6",   // assigné seulement si l'auteur est vérifié
+    "agentId": "9d0e6f3a-1b2c-4d5e-8f70-a1b2c3d4e5f6",   // assigné à un nouveau ticket seulement si l'auteur est vérifié
 
     // Par type : colonne (status), priorité, labels existants, agent assigné et lancé tout de suite ou non.
     //   Statuts : backlog, todo, in_progress, in_review, done, blocked, cancelled.
@@ -299,21 +300,27 @@ Voici **toutes les options**. Seul `project` est obligatoire : le reste a une va
 
 ### Cahier de recette
 
-Avec `target.review` (Multica), un bouton **Recette** s'ajoute à côté de « Signaler ». Il ouvre un volet qui laisse l'app utilisable, avec les tickets de la colonne choisie et leur état : à tester, question en attente, réponse reçue, bug signalé, à retester, validé.
+Avec `target.review` (Multica), un bouton **Recette** s'ajoute à côté de « Signaler ». Il ouvre un volet qui laisse l'app utilisable, avec les tickets de la colonne choisie, groupés par état. Ce qui attend le testeur est en haut : réponses reçues, en cours, à retester, à tester. Viennent ensuite les questions en attente, les bugs signalés et les tickets validés. Le volet se déplace par son en-tête, s'étire par ses côtés et le bas, et se replie.
 
-Pour chaque ticket, le testeur voit les **critères d'acceptation**, lus dans la description (section « Critères d'acceptation » ou « Acceptance criteria » : liste, cases à cocher ou Gherkin), et les marque conformes ou non. Ensuite :
+Pour chaque ticket, le testeur voit les **critères d'acceptation**, lus dans la description (section « Critères d'acceptation » ou « Acceptance criteria » : Gherkin, liste, cases à cocher ou tableau), et les marque conformes ou non. Dès le premier, le ticket passe « En cours » dans sa liste. Ensuite :
 
 | Action | Dans le ticket Multica |
 |---|---|
 | **Valider** | Un commentaire « Validé en recette » avec les critères vérifiés, puis la colonne `validatedStatus` |
-| **Question** | Un commentaire qui appelle l'agent. Sa réponse s'affiche dans le volet, et la discussion peut continuer |
+| **Question** | Un commentaire qui appelle l'agent. Sa réponse s'affiche dans le volet, et le testeur répond juste en dessous, au clavier ou à la voix (micro dans le champ) |
 | **Bug** | Le formulaire habituel (captures, console, étapes), posté en commentaire avec appel de l'agent, puis la colonne `bugStatus`. Aucun nouveau ticket |
 
-L'agent appelé est celui du ticket, sinon `target.agentId`. Quand le ticket revient dans la colonne après un bug, il passe « à retester ».
+**Le circuit d'un bug** : l'agent est appelé dans le ticket et vérifie d'abord que le bug est réel. S'il l'est, il passe le ticket en cours, corrige et explique ; sinon, il dit pourquoi. Il remet ensuite le ticket dans la colonne, où le testeur le retrouve « À retester ». S'il lui manque une information, sa question arrive en tête de liste, « Réponse reçue ».
+
+L'agent appelé est celui assigné au ticket (ou son équipe d'agents), sinon le dernier à y avoir écrit, sinon `target.agentId`. Sans aucun des trois, le volet dit que personne n'a été prévenu.
+
+**Garde-fous** : chaque question ou réponse appelle un agent, donc leur nombre est limité : 3 d'affilée sans réponse, 10 par heure sur un même ticket, 30 par heure et par testeur. Le volet dit ce qui reste et quand reprendre ; « Bug » et « Valider » restent possibles. Tout se règle dans le hub (`discussion`).
+
+**Écrire des tickets recettables** : le skill [`ticket-recettable`](skills/ticket-recettable/SKILL.md) donne le format à vos agents, pour créer les tickets comme pour répondre au testeur. Copiez-le dans vos skills Claude Code ou Multica.
 
 **Côté hub**, la colonne doit être permise : `"appTarget": { "projectIds": […], "reviewStatuses": ["in_review"] }`.
 
-**Aucune vérification à régler** : le hub ne répond qu'au réseau interne, donc le volet s'ouvre à tous ceux qui ont accès à l'app. `"allowUnverifiedReview": false` exige un auteur vérifié, et c'est le défaut avec `"origins": ["*"]`. L'agent, lui, n'est appelé que pour un auteur vérifié, ou avec `allowUnverifiedAgent` ([détail](docs/reference.md#cahier-de-recette)).
+**Aucune vérification à régler** : le hub ne répond qu'au réseau interne, donc le volet s'ouvre à tous ceux qui ont accès à l'app. `"allowUnverifiedReview": false` exige un auteur vérifié, et c'est le défaut avec `"origins": ["*"]`. L'agent y est appelé pour tous les testeurs ; `"allowUnverifiedAgent": false` dans le hub le réserve aux auteurs vérifiés ([détail](docs/reference.md#cahier-de-recette)).
 
 ## 3. Activer seulement en préprod
 
@@ -326,7 +333,7 @@ Deux verrous indépendants :
 
 ### L'agent
 
-Un retour est écrit dans un navigateur. Pour que personne ne puisse donner de consignes à un agent sans se nommer, **l'agent n'est assigné que si l'auteur est vérifié**. On vérifie l'auteur avec `jwt` ou `cloudflareAccess` dans la config du hub ([ci-dessous](#vérifier-les-auteurs)), ou avec `identify` dans une route serveur. Les autres retours arrivent non assignés, pour un tri humain.
+Un retour est écrit dans un navigateur. Pour que personne ne puisse donner de consignes à un agent sans se nommer, **l'agent n'est assigné que si l'auteur est vérifié**. On vérifie l'auteur avec `jwt` ou `cloudflareAccess` dans la config du hub ([ci-dessous](#vérifier-les-auteurs)), ou avec `identify` dans une route serveur. Les autres retours arrivent non assignés, pour un tri humain. Le [cahier de recette](#cahier-de-recette) fait exception : il est réservé à l'équipe, et ses questions et ses bugs appellent toujours l'agent.
 
 Par défaut :
 - un bug part en `todo` et lance l'agent ;
@@ -339,14 +346,14 @@ Tout se règle dans `target.routing` : par l'app dans son `snapticket.config.jso
 
 `snapticket.config.json` est public, comme tout le code d'un front. Il ne contient aucun secret : l'UUID d'un projet Multica ne donne accès à rien sans le jeton, et le jeton reste dans le hub.
 
-En revanche, **ce que l'app choisit, un visiteur peut le changer** avant l'envoi. Et `origins` arrête les autres sites web, pas un script lancé hors d'un navigateur, qui écrit l'origine qu'il veut. Quelqu'un qui a accès à l'app ou au réseau interne pourrait donc créer de faux tickets dans les projets permis, et lire ou commenter les tickets proches et ceux de la recette. Il ne peut ni lire le jeton, ni toucher aux réglages du hub, ni lancer l'agent sans auteur vérifié.
+En revanche, **ce que l'app choisit, un visiteur peut le changer** avant l'envoi. Et `origins` arrête les autres sites web, pas un script lancé hors d'un navigateur, qui écrit l'origine qu'il veut. Quelqu'un qui a accès à l'app ou au réseau interne pourrait donc créer de faux tickets dans les projets permis, et lire ou commenter les tickets proches et ceux de la recette. Il ne peut ni lire le jeton, ni toucher aux réglages du hub, ni faire assigner un nouveau ticket à l'agent sans auteur vérifié. Depuis la recette, en revanche, il peut appeler l'agent, dans la limite des garde-fous : si des personnes extérieures à l'équipe ont accès à l'app, mettez `"allowUnverifiedAgent": false` ou exigez un auteur vérifié.
 
 Le réseau interne est la première barrière. Les suivantes :
 
 - **Fermez le chemin du relais** aux utilisateurs connectés : sans ce contrôle, il rouvrirait le hub à Internet.
 - **Vérifiez les auteurs** si vous voulez savoir qui a écrit quoi : `"requireIdentity": true`, avec `jwt` ou `cloudflareAccess`. Sans preuve d'identité, plus rien ne passe : ni retour, ni titres de tickets, ni commentaire, ni dictée.
 - **Limitez les projets** : `"appTarget": { "projectIds": ["…"] }`. Avec `true`, une app peut viser tout projet accessible au jeton.
-- **Gardez la limite de débit** (`rateLimit`), active par défaut.
+- **Gardez les limites** (`rateLimit` pour les envois, `discussion` pour les messages à l'agent), actives par défaut.
 - **Donnez au jeton le minimum de droits** : un compte dédié, membre des seuls projets concernés.
 
 Le hub **refuse de démarrer** avec `"appTarget": true` si n'importe qui peut le joindre sans prouver son identité, et avertit des autres réglages risqués. Le reste est dans [SECURITY.md](SECURITY.md).
@@ -457,7 +464,8 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
         "reopenStatus": "todo",        // statut d'un ticket rouvert par le testeur (« Toujours KO »). Défaut : todo
         // Cahier de recette (bouton « Recette ») : colonne à vérifier, puis où va le ticket. false : il ne bouge pas.
         "review": { "status": "in_review", "validatedStatus": "done", "bugStatus": "todo" },
-        "allowUnverifiedAgent": false, // true : l'agent reçoit aussi les retours d'auteurs non vérifiés. À réserver aux apps que seule l'équipe peut ouvrir
+        // "allowUnverifiedAgent" absent : l'agent est appelé depuis la recette, mais n'est assigné à un nouveau ticket
+        // que si l'auteur est vérifié. true : assigné pour tous (app que seule l'équipe ouvre). false : jamais sans vérification.
       },
 
       // Retours dictés à la voix : consigne de l'équipe placée en tête du ticket, pour l'agent.
@@ -485,7 +493,7 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
     },
   },
 
-  // Auteur vérifié par Cloudflare Access. Sans auteur vérifié, l'agent n'est jamais assigné.
+  // Auteur vérifié par Cloudflare Access. Sans auteur vérifié, un nouveau ticket n'est pas assigné à l'agent.
   "cloudflareAccess": { "teamDomain": "mon-equipe.cloudflareaccess.com", "audience": "AUD-de-l-application" },
   // Ou par un jeton signé, que le widget envoie dans Authorization (option headers). Avec jwksUrl et issuer :
   // jeton d'un SSO (OIDC). Sans eux : jeton signé par le back de l'app avec SNAPTICKET_JWT_SECRET.
@@ -497,9 +505,12 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
   // true : refuse toute requête sans auteur vérifié. Défaut : false
   "requireIdentity": true,
 
-  // Retours par IP et par projet. false : pas de limite. Défaut : 30 par 10 min.
-  "rateLimit": { "max": 30, "windowMs": 600000 },
-  // Consultations (tickets proches, « Mes retours ») par IP et par projet. Défaut : 120 par 10 min.
+  // Retours par IP et par projet. false : pas de limite. Défaut : 30 par heure.
+  "rateLimit": { "max": 30, "windowMs": 3600000 },
+  // Questions et réponses de la recette, qui appellent un agent : par heure et par testeur, sur un même ticket,
+  // et d'affilée sans réponse. false : pas de limite. Défaut : ces valeurs.
+  "discussion": { "perHour": 30, "perTicket": 10, "unanswered": 3 },
+  // Consultations (recherche de tickets, recette, « Mes retours ») par IP et par projet. Défaut : 120 par 10 min.
   "lookupRateLimit": { "max": 120, "windowMs": 600000 },
 
   // Captures par retour, de 1 à 20. Défaut : 5.

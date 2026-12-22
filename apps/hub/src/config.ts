@@ -154,7 +154,19 @@ const Config = z
       .refine((jwt) => !jwt.jwksUrl || jwt.issuer, "issuer est requis avec jwksUrl")
       .optional(),
     requireIdentity: z.boolean().default(false),
+    /** Retours par IP et par projet. Défaut : 30 par heure. */
     rateLimit: RateLimit.optional(),
+    /** Garde-fous des questions et réponses de la recette. Défaut : 30 par heure, 10 par ticket, 3 sans réponse. */
+    discussion: z
+      .union([
+        z.literal(false),
+        z.strictObject({
+          perHour: z.number().int().positive().optional(),
+          perTicket: z.number().int().positive().optional(),
+          unanswered: z.number().int().positive().optional(),
+        }),
+      ])
+      .optional(),
     /** Requêtes de consultation (doublons, « Mes retours ») par IP et par projet. Défaut : 120 / 10 min. */
     lookupRateLimit: RateLimit.optional(),
     /** Captures par retour (1 à 20). Défaut : 5. */
@@ -296,6 +308,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
       throw new Error(`projects.${name}.target (${config.provider}) : ${z.prettifyError(result.error)}`);
     }
     project.target = result.data as Record<string, unknown>;
+    // Sans liste, seul l'hôte de la requête compterait : une page piégée dont le nom de domaine se met à pointer vers
+    // le hub (DNS rebinding) lirait les tickets depuis le navigateur d'un membre de l'équipe.
+    if (!project.origins?.length) throw new Error(`projects.${name}.origins est requis : les adresses de recette de l'app, par exemple ["https://preprod.mon-app.fr"]`);
     project.allowUnverifiedReview ??= !project.origins?.includes("*");
   }
 

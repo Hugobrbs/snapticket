@@ -102,8 +102,10 @@
     "labels": { "type": "array", "maxItems": 10, "items": { "$ref": "#/definitions/label" } },
     "name": { "type": "string", "minLength": 1, "maxLength": 100 },
     "status": {
-      "enum": ["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"],
-      "description": "Statut Multica (colonne du tableau)."
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "examples": ["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"],
+      "description": "Statut Multica (colonne du tableau) : l'un des statuts de base, ou l'identifiant d'une colonne ajoutée à l'espace de travail (ex. en_recette)."
     },
     "labelsByType": {
       "type": "object",
@@ -119,7 +121,7 @@
         "status": { "$ref": "#/definitions/status" },
         "priority": { "enum": ["urgent", "high", "medium", "low", "none"], "description": "Sans priorité fixée, un bug suit la gravité choisie." },
         "labels": { "$ref": "#/definitions/labels", "description": "Noms de labels Multica existants." },
-        "assignAgent": { "type": "boolean", "description": "Assigne l'issue à l'agent (auteur vérifié seulement)." },
+        "assignAgent": { "type": "boolean", "description": "Assigne un nouveau ticket à l'agent (auteur vérifié seulement)." },
         "runAgent": { "type": "boolean", "description": "Lance l'agent tout de suite. false : assignée, en attente." }
       }
     },

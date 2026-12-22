@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { appLabels, byType } from "../app-target";
-import { renderMarkdown, reviewText, ticketTitle, type ReviewOutcome } from "../markdown";
+import { renderMarkdown, reviewText, ticketTitle, type RenderedImage, type ReviewOutcome } from "../markdown";
 import type { Report } from "../schema";
 import type {
   CommentInput,
@@ -22,6 +22,7 @@ import type {
 import { imagesOf } from "../types";
 import { findSince, isReportId, mentionsReport } from "../find";
 import { callSignal } from "../http";
+import { rankTickets } from "../search";
 import { mergeLabels, rejected } from "./shared";
 
 // =============================================================================
@@ -72,7 +73,8 @@ export interface MulticaTarget {
   /**
    * Confie aussi à l'agent les rapports d'auteurs non vérifiés. Défaut : false.
    * Dangereux si le endpoint est joignable par des inconnus : n'importe qui pourrait donner des consignes à l'agent.
-   * S'applique aussi aux commentaires et aux réouvertures.
+   * S'applique aussi aux commentaires et aux réouvertures. Le cahier de recette, réservé à l'équipe, appelle
+   * l'agent pour tous ses testeurs ; false l'en empêche aussi.
    */
   allowUnverifiedAgent?: boolean;
   /** Statut Multica d'un ticket rouvert par le testeur (« Toujours KO »). Défaut : "todo". */
@@ -112,8 +114,8 @@ export const DEFAULT_MULTICA_ROUTING: Record<string, MulticaRoute> = {
   question: { status: "backlog", priority: "none", assignAgent: false, labels: ["question"] },
 };
 
-/** Statuts d'une issue Multica (colonnes du tableau). */
-export const MULTICA_STATUSES = ["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"] as const;
+/** Statut d'une issue (colonne du tableau) : ceux de Multica, ou ceux ajoutés par l'espace de travail (« en_recette »). */
+const statusName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, "Identifiant de statut Multica attendu (minuscules, chiffres, _ et -)");
 
 /**
  * Ce qu'une app peut choisir (snapticket.config.json, champ target) : son projet et son agent, la colonne,
@@ -126,19 +128,19 @@ const MulticaAppTarget = z.strictObject({
   agentId: z.uuid().optional(),
   routing: byType(
     z.strictObject({
-      status: z.enum(MULTICA_STATUSES).optional(),
+      status: statusName.optional(),
       priority: z.enum(["urgent", "high", "medium", "low", "none"]).optional(),
       labels: appLabels.optional(),
       assignAgent: z.boolean().optional(),
       runAgent: z.boolean().optional(),
     }),
   ).optional(),
-  reopenStatus: z.enum(MULTICA_STATUSES).optional(),
+  reopenStatus: statusName.optional(),
   review: z
     .strictObject({
-      status: z.enum(MULTICA_STATUSES).optional(),
-      validatedStatus: z.union([z.literal(false), z.enum(MULTICA_STATUSES)]).optional(),
-      bugStatus: z.union([z.literal(false), z.enum(MULTICA_STATUSES)]).optional(),
+      status: statusName.optional(),
+      validatedStatus: z.union([z.literal(false), statusName]).optional(),
+      bugStatus: z.union([z.literal(false), statusName]).optional(),
     })
     .optional(),
 });
@@ -170,7 +172,10 @@ interface Issue {
   description?: unknown;
   project_id?: string | null;
   status?: unknown;
+  /** Pour un statut ajouté par l'espace de travail : le statut de Multica dont il relève. */
+  status_category?: unknown;
   status_name?: unknown;
+  created_at?: unknown;
   updated_at?: unknown;
   metadata?: Record<string, unknown> | null;
   parent_issue_id?: string | null;
@@ -205,6 +210,7 @@ interface Comment {
   author_id?: string;
   content?: string;
   type?: string;
+  parent_id?: string | null;
   created_at?: string;
   deleted_at?: string | null;
   /** À la création : ce que chaque mention a donné (queued, coalesced, deferred, blocked). Absent des anciennes versions. */
@@ -216,9 +222,11 @@ const REVIEW_KEY = "snapticket_review";
 const REVIEW_INFO_KEY = "snapticket_review_info";
 const REVIEW_OUTCOMES = ["question", "bug", "validated"] as const;
 /** Tickets lus par état, questions dont on cherche la réponse, et commentaires affichés. */
-const REVIEW_COLUMN_LIMIT = 100;
-const REVIEW_DONE_LIMIT = 50;
-const REVIEW_ANSWER_CHECKS = 20;
+const REVIEW_COLUMN_LIMIT = 500;
+const REVIEW_DONE_LIMIT = 200;
+/** Tickets demandés à la fois à Multica. */
+const REVIEW_PAGE = 100;
+const REVIEW_ANSWER_CHECKS = 40;
 const REVIEW_MESSAGES = 20;
 const REVIEW_FIELDS = "id,identifier,title,status,status_name,project_id,metadata,updated_at";
 
@@ -231,6 +239,10 @@ const ReviewInfo = z.object({
   thread: z.string().max(100).optional().catch(undefined),
   /** Identifiant du dernier envoi. */
   request: z.string().max(100).optional().catch(undefined),
+  /** Question posée pendant la correction d'un bug : le ticket reviendra « à retester ». */
+  bug: z.boolean().optional().catch(undefined),
+  /** L'agent appelé n'a pas pu l'être : un renvoi le redit. */
+  blocked: z.boolean().optional().catch(undefined),
 });
 
 function readReview(issue: Issue): (z.infer<typeof ReviewInfo> & { outcome: ReviewOutcome }) | undefined {
@@ -314,18 +326,38 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     return (res && "issue" in res && res.issue ? res.issue : (res as Issue | undefined)) ?? {};
   }
 
-  /** {} si le ticket n'existe pas (ou plus). */
-  const findIssue = (id: string): Promise<Issue> =>
-    getIssue({ id }).catch((error: unknown) => {
+  /**
+   * {} si le ticket n'existe pas (ou plus). Un même ticket ne répond qu'à son identifiant, jamais à son numéro :
+   * sinon les limites comptées par ticket se contourneraient en alternant les deux.
+   */
+  const findIssue = async (id: string): Promise<Issue> => {
+    try {
+      const issue = await getIssue({ id });
+      return issue.id?.toLowerCase() === id.toLowerCase() ? issue : {};
+    } catch (error) {
       if (error instanceof MulticaError && error.status === 404) return {};
       throw error;
-    });
+    }
+  };
 
   async function upload(screenshot: Screenshot): Promise<Attachment> {
     const form = new FormData();
     const bytes = new Uint8Array(screenshot.data); // copie : Blob attend un ArrayBuffer non partagé
     form.append("file", new Blob([bytes], { type: screenshot.type }), screenshot.filename);
     return call<Attachment>("POST", "/api/upload-file", form, false);
+  }
+
+  /** Les images en parallèle, une pièce jointe chacune. Une image refusée devient une note. */
+  async function uploadAll(input: Pick<TicketInput<unknown>, "screenshots" | "screenshot" | "locale" | "onWarning">) {
+    const images = imagesOf(input);
+    const uploads = await Promise.allSettled(images.map((image) => upload(image)));
+    const attachments: Attachment[] = [];
+    const rendered = uploads.map((outcome, i): RenderedImage => {
+      if (outcome.status === "rejected") return rejected(input, "Multica", images[i]!, i, outcome.reason, describe(outcome.reason));
+      attachments.push(outcome.value);
+      return { url: outcome.value.markdown_url || outcome.value.url };
+    });
+    return { attachments, rendered };
   }
 
   async function labelIds(names: string[]): Promise<string[]> {
@@ -372,42 +404,70 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     const review = readReview(issue);
     if (!review) return "pending";
     const { column, validated, bug } = reviewColumns(target);
-    if (review.outcome === "question") {
-      const since = review.at;
-      const replies = known ?? (since ? await comments(issue.id!, since).catch(() => []) : []);
-      const answered = replies.some((c) => c.id !== review.comment && !isTester(c) && (!since || Date.parse(c.created_at ?? "") > Date.parse(since)));
-      return answered ? "answered" : "question";
-    }
     // Déplacé par le verdict, puis revenu dans la colonne : à tester à nouveau.
-    const moved = review.outcome === "bug" ? bug : validated;
-    return issue.status === column && moved !== false && moved !== column ? "retest" : review.outcome;
+    const moved = review.outcome === "bug" || review.bug ? bug : review.outcome === "validated" ? validated : false;
+    if (issue.status === column && moved !== false && moved !== column) return "retest";
+    if (review.outcome === "validated") return "validated";
+    // Question, ou bug sur lequel l'agent demande une précision : le testeur doit voir qu'on lui a répondu.
+    const since = review.at;
+    const replies = known ?? (since ? await comments(issue.id!, since).catch(() => []) : []);
+    const answered = replies.some((c) => c.id !== review.comment && !isTester(c) && (!since || Date.parse(c.created_at ?? "") > Date.parse(since)));
+    return answered ? "answered" : review.outcome;
   }
 
   async function reviewTicket(issue: Issue, target: MulticaTarget, known?: Comment[]): Promise<ReviewTicket> {
     const by = readReview(issue)?.by;
-    const label = typeof issue.status_name === "string" && issue.status_name ? issue.status_name.slice(0, 50) : multicaStatus(issue.status).label;
     return {
       ...result({ id: issue.id!, ...(issue.identifier && { identifier: issue.identifier }) }),
       title: typeof issue.title === "string" ? issue.title : "",
       state: await reviewState(issue, target, known),
-      statusLabel: label,
+      statusLabel: statusOf(issue).label,
       updatedAt: typeof issue.updated_at === "string" ? issue.updated_at : "",
       ...(by && { by }),
     };
   }
 
   async function listIssues(target: MulticaTarget, filter: Record<string, string>, limit: number) {
-    const query = new URLSearchParams({
-      project_id: target.projectId!,
-      sort: "updated_at",
-      direction: "desc",
-      fields: REVIEW_FIELDS,
-      limit: String(limit),
-      ...filter,
-    });
-    const res = await call<{ issues?: Issue[]; total?: number }>("GET", `/api/issues?${query}`);
-    const issues = res?.issues ?? [];
-    return { issues, truncated: typeof res?.total === "number" && res.total > issues.length };
+    const page = async (offset: number) => {
+      const query = new URLSearchParams({
+        project_id: target.projectId!,
+        sort: "updated_at",
+        direction: "desc",
+        fields: REVIEW_FIELDS,
+        limit: String(REVIEW_PAGE),
+        ...(offset && { offset: String(offset) }),
+        ...filter,
+      });
+      const res = await call<{ issues?: Issue[]; total?: number }>("GET", `/api/issues?${query}`);
+      return { issues: res?.issues ?? [], total: res?.total };
+    };
+    // La première page dit combien il y en a ; les suivantes partent ensemble. Un ticket qui change de page
+    // entre-temps peut arriver deux fois : l'appelant dédoublonne.
+    const first = await page(0);
+    const total = first.total;
+    if (typeof total !== "number") {
+      // Sans total : page après page, tant qu'elles sont pleines.
+      const issues = [...first.issues];
+      let full = first.issues.length >= REVIEW_PAGE;
+      while (full && issues.length < limit) {
+        const next = await page(issues.length);
+        issues.push(...next.issues);
+        full = next.issues.length >= REVIEW_PAGE;
+      }
+      return { issues, truncated: full };
+    }
+    const rest: number[] = [];
+    for (let offset = REVIEW_PAGE; offset < Math.min(total, limit); offset += REVIEW_PAGE) rest.push(offset);
+    const issues = [first, ...(await Promise.all(rest.map(page)))].flatMap((part) => part.issues);
+    return { issues, truncated: total > issues.length };
+  }
+
+  /** Qui s'occupe du ticket : l'agent ou l'équipe d'agents assignés, sinon le dernier agent à y avoir écrit, sinon celui du projet. */
+  async function agentOf(issue: Issue, target: MulticaTarget): Promise<{ type: string; id: string } | undefined> {
+    if ((issue.assignee_type === "agent" || issue.assignee_type === "squad") && issue.assignee_id) return { type: issue.assignee_type, id: issue.assignee_id };
+    const last = (await comments(issue.id!).catch(() => [])).filter((c) => c.author_type === "agent" && c.author_id).at(-1);
+    const id = last?.author_id ?? target.agentId;
+    return id ? { type: "agent", id } : undefined;
   }
 
   async function recordReview(input: ReviewRecordInput<MulticaTarget>) {
@@ -416,36 +476,33 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     if (!inReview(issue, target)) return undefined;
     const ref = { id: issue.id! };
     const ticket = result({ id: issue.id!, ...(issue.identifier && { identifier: issue.identifier }) });
-    const trusted = input.trusted || target.allowUnverifiedAgent === true;
+    // Le cahier de recette n'est ouvert qu'à l'équipe (hub sur un réseau interne) : l'agent y est appelé pour tous,
+    // sauf refus explicite du serveur. Pour un nouveau ticket, la règle reste l'inverse.
+    const trusted = input.trusted || target.allowUnverifiedAgent !== false;
     const previous = readReview(issue);
-
-    // L'agent (ou l'équipe d'agents) en charge du ticket, sinon celui du projet.
-    const own = (issue.assignee_type === "agent" || issue.assignee_type === "squad") && issue.assignee_id;
-    const agent = own ? { type: issue.assignee_type!, id: own } : target.agentId ? { type: "agent", id: target.agentId } : undefined;
-    const notify = trusted && outcome !== "validated" ? agent : undefined;
+    const notify = trusted && outcome !== "validated" ? await agentOf(issue, target) : undefined;
 
     // Nouvel essai d'un envoi déjà allé au bout (réponse perdue) : rien à refaire.
-    const done = { ticket, agentNotified: !!notify };
+    const done = { ticket, agentNotified: !!notify && !(previous?.request === input.requestId && previous?.blocked) };
     if (input.requestId && previous?.request === input.requestId) return done;
     // Commentaire déjà posté par un essai précédent : on ne reposte pas, mais on finit (colonne, état), sauf si
     // le ticket a été recetté depuis.
     const sent = input.resentReportId && (await comments(issue.id!)).find((c) => mentionsReport(c.content, input.resentReportId!));
     if (sent && previous?.at && !(Date.parse(previous.at) < Date.parse(sent.created_at ?? ""))) return done;
 
-    const images = sent ? [] : (input.screenshots ?? []);
-    const uploads = await Promise.allSettled(images.map((image) => upload(image)));
-    const attachments = uploads.flatMap((u) => (u.status === "fulfilled" ? [u.value] : []));
-    const rendered = uploads.map((u, i) => {
-      if (u.status === "fulfilled") return { url: u.value.markdown_url || u.value.url };
-      return rejected({ onWarning: input.onWarning, locale: input.locale }, "Multica", images[i]!, i, u.reason, describe(u.reason));
-    });
+    const { attachments, rendered } = await uploadAll({ screenshots: sent ? [] : (input.screenshots ?? []), locale: input.locale, onWarning: input.onWarning });
 
     const name = notify && ((await agentNames()).get(notify.id) ?? "agent").replace(/[^\p{L}\p{N} ._-]/gu, "").trim();
     const mention = notify && `[@${name || "agent"}](mention://${notify.type}/${notify.id})`;
     // Sans agent à appeler, le commentaire ne doit réveiller personne. Un auteur non vérifié ne répond pas
     // dans la discussion : une réponse à un agent le relancerait.
     const quiet = [...new Set([target.agentId, issue.assignee_type === "agent" && issue.assignee_id])].filter((id): id is string => !!id);
-    const parent = notify && outcome === "question" && previous?.outcome === "question" ? previous.thread : undefined;
+    let parent = notify && outcome === "question" && (input.reply || previous?.outcome === "question") ? previous?.thread : undefined;
+    if (notify && outcome === "question" && input.reply && !parent) {
+      // L'agent a écrit le premier : on lui répond dans sa discussion.
+      const last = (await comments(issue.id!).catch(() => [])).filter((c) => !isTester(c)).at(-1);
+      parent = last && (last.parent_id ?? last.id);
+    }
     // Une équipe en charge : on ne connaît pas son meneur, et /note en tête ne réveille aucun agent.
     const prefix = !notify && issue.assignee_type === "squad" ? "/note\n\n" : "";
     const post = (parentId?: string) =>
@@ -453,7 +510,7 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
         "POST",
         `${issuePath(ref)}/comments`,
         JSON.stringify({
-          content: prefix + input.compose({ images: rendered, ...(mention && { mention }) }),
+          content: prefix + input.compose({ images: rendered, ...(mention && { mention, column: reviewColumns(target).column }) }),
           ...(parentId && { parent_id: parentId }),
           ...(attachments.length && { attachment_ids: attachments.map((a) => a.id) }),
           ...(!notify && quiet.length && { suppress_agent_ids: quiet }),
@@ -467,11 +524,18 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     const comment =
       sent ||
       (await post(parent).catch((error: unknown) => {
-        if (parent && error instanceof MulticaError && (error.status === 400 || error.status === 404)) return post();
+        if (parent && error instanceof MulticaError && (error.status === 400 || error.status === 404)) {
+          parent = undefined;
+          return post();
+        }
         throw error;
       }));
     // Agent archivé, hors ligne ou interdit à ce compte : le commentaire est là, mais personne ne répondra.
     const blocked = comment?.trigger_outcomes?.some((o) => o.status === "blocked" && (!o.target_id || o.target_id === notify?.id));
+
+    // Renvoi d'un ancien message (Multica rend alors le premier commentaire) : le ticket a été recetté depuis, par
+    // un autre testeur peut-être. Son état et sa colonne ne reviennent pas en arrière.
+    if (previous?.at && comment?.id !== previous.comment && Date.parse(previous.at) > Date.parse(comment?.created_at ?? "")) return done;
 
     // Le commentaire est posté : un échec ensuite est signalé, sans faire recommencer le testeur (doublon).
     let incomplete = false as boolean;
@@ -485,24 +549,29 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     };
     const { validated, bug } = reviewColumns(target);
     const status = outcome === "validated" ? validated : outcome === "bug" ? bug : false;
-    // suppress_run : l'agent est déjà appelé par la mention, le changement de colonne ne doit pas le lancer deux fois.
-    if (status !== false && status !== issue.status && !trusted && issue.parent_issue_id) {
-      // Le changement de colonne d'un sous-ticket peut lancer l'agent du ticket parent : pas pour un inconnu.
-      incomplete = true;
-    } else if (status !== false && status !== issue.status) {
-      await attempt(() => call("PUT", issuePath(ref), JSON.stringify({ status, suppress_run: true })));
-    }
     const info = {
       at: comment?.created_at ?? new Date().toISOString(),
       ...(input.by && { by: input.by.slice(0, 200) }),
-      ...(comment?.id && { comment: comment.id, thread: parent && previous?.thread ? previous.thread : comment.id }),
+      ...(comment?.id && { comment: comment.id, thread: parent ?? comment.id }),
       ...(input.requestId && { request: input.requestId }),
+      ...(outcome === "question" && issue.status !== reviewColumns(target).column && (previous?.outcome === "bug" || previous?.bug) && { bug: true }),
+      ...(blocked && { blocked }),
     };
     const save = (key: string, value: string) => call("PUT", `${issuePath(ref)}/metadata/${key}`, JSON.stringify({ value }));
+    // L'état d'abord : sorti de la colonne sans lui, le ticket disparaîtrait de la recette.
     await attempt(async () => {
       await save(REVIEW_INFO_KEY, JSON.stringify(info));
       await save(REVIEW_KEY, outcome);
     });
+    // suppress_run : l'agent est déjà appelé par la mention, le changement de colonne ne doit pas le lancer deux fois.
+    if (incomplete || status === false || status === issue.status) {
+      // Rien à déplacer, ou pas sans état.
+    } else if (!trusted && issue.parent_issue_id) {
+      // Le changement de colonne d'un sous-ticket peut lancer l'agent du ticket parent : pas pour un inconnu.
+      incomplete = true;
+    } else {
+      await attempt(() => call("PUT", issuePath(ref), JSON.stringify({ status, suppress_run: true })));
+    }
     return { ticket, agentNotified: !!notify && !blocked, ...(incomplete && { incomplete }) };
   }
 
@@ -522,7 +591,8 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
       let checks = 0;
       const tickets = await Promise.all(
         [...issues.values()].map((issue) => {
-          const skip = readReview(issue)?.outcome === "question" && ++checks > REVIEW_ANSWER_CHECKS;
+          const waits = ["question", "bug"].includes(readReview(issue)?.outcome ?? "");
+          const skip = waits && ++checks > REVIEW_ANSWER_CHECKS;
           return reviewTicket(issue, target, skip ? [] : undefined);
         }),
       );
@@ -566,16 +636,8 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
       const { report, reporter, target, locale } = input;
       const route = resolveRoute(report, target);
 
-      // Les images d'abord, en parallèle (une pièce jointe chacune) : leurs URL doivent figurer dans la
-      // description. Une image refusée devient une note ; les autres sont jointes quand même.
-      const images = imagesOf(input);
-      const uploads = await Promise.allSettled(images.map((image) => upload(image)));
-      const attachments: Attachment[] = [];
-      const rendered = uploads.map((outcome, i) => {
-        if (outcome.status === "rejected") return rejected(input, "Multica", images[i]!, i, outcome.reason, describe(outcome.reason));
-        attachments.push(outcome.value);
-        return { url: outcome.value.markdown_url || outcome.value.url };
-      });
+      // Les images d'abord : leurs URL doivent figurer dans la description.
+      const { attachments, rendered } = await uploadAll(input);
 
       // Un label manquant ou une API de labels indisponible ne doit pas bloquer le ticket. Les labels
       // ajoutés par le serveur (dictée) doivent exister dans Multica, comme ceux du routage.
@@ -630,24 +692,57 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
       return issue && result({ id: issue.id as string, ...(typeof issue.identifier === "string" && { identifier: issue.identifier }) });
     },
 
-    async getStatus(ref: TicketRef): Promise<TicketStatusInfo> {
-      return multicaStatus((await getIssue(ref)).status);
+    async getStatus(ref: TicketRef, target: MulticaTarget): Promise<TicketStatusInfo> {
+      return statusOf(await getIssue(ref), target);
     },
 
-    async addComment({ ref, target, markdown, trusted }: CommentInput<MulticaTarget>): Promise<void> {
+    search: {
+      // La recherche de Multica lit aussi descriptions et commentaires : seuls le numéro et le titre comptent ici.
+      // Sans projet, elle couvrirait tout l'espace de travail.
+      enabled: (target) => !!target.projectId,
+      async find({ query, target, limit }) {
+        const params = new URLSearchParams({ q: query, project_id: target.projectId!, include_closed: "false", limit: "20" });
+        const res = await call<{ issues?: Issue[] }>("GET", `/api/issues/search?${params}`);
+        const issues = (res?.issues ?? []).flatMap((issue) =>
+          issue.id && typeof issue.title === "string" && issue.project_id?.toLowerCase() === projectOf(target)
+            ? [{ ...result({ id: issue.id, ...(issue.identifier && { identifier: issue.identifier }) }), title: issue.title, status: statusOf(issue, target).status, createdAt: typeof issue.created_at === "string" ? issue.created_at : "" }]
+            : [],
+        );
+        return rankTickets(query, issues).slice(0, limit);
+      },
+      async get({ id, target }) {
+        const issue = target.projectId ? await findIssue(id) : {};
+        if (!issue.id || issue.project_id?.toLowerCase() !== projectOf(target)) return undefined;
+        return result({ id: issue.id, ...(issue.identifier && { identifier: issue.identifier }) });
+      },
+    },
+
+    async addComment({ ref, target, markdown, trusted, locale, attached }: CommentInput<MulticaTarget>): Promise<void> {
       // Un commentaire sur une issue assignée à un agent le réveille. Auteur non vérifié : aucun agent,
       // ni celui du projet, ni celui qu'un humain a pu assigner depuis (lu sur l'issue ; si la lecture
       // échoue, le commentaire n'est pas posté plutôt que posté sans garde).
       let suppress: string[] = [];
+      let prefix = "";
       if (!trusted && !target.allowUnverifiedAgent) {
         const issue = await getIssue(ref);
         const assigned = issue.assignee_type === "agent" && typeof issue.assignee_id === "string" ? issue.assignee_id : undefined;
         suppress = [...new Set([target.agentId, assigned].filter((id): id is string => !!id))];
+        // Une équipe en charge : on ne connaît pas son meneur, et /note en tête ne réveille aucun agent.
+        if (issue.assignee_type === "squad") prefix = "/note\n\n";
       }
+      const images = attached && (await uploadAll({ ...attached, locale }));
       await call(
         "POST",
         `${issuePath(ref)}/comments`,
-        JSON.stringify({ content: markdown, ...(suppress.length && { suppress_agent_ids: suppress }) }),
+        JSON.stringify({
+          content: prefix + (images ? attached.compose(images.rendered) : markdown),
+          ...(images?.attachments.length && { attachment_ids: images.attachments.map((attachment) => attachment.id) }),
+          ...(suppress.length && { suppress_agent_ids: suppress }),
+        }),
+        true,
+        undefined,
+        // Un même retour n'est ajouté qu'une fois, même si la réponse s'est perdue.
+        attached && { "Idempotency-Key": `snapticket:${attached.report.id}` },
       );
     },
 
@@ -668,6 +763,14 @@ export function multicaStatus(raw: unknown): TicketStatusInfo {
     ? STATUS_LABELS[raw]!
     : raw.replace(/[^\w -]/g, "").replace(/_/g, " ").slice(0, 50).replace(/^./, (c) => c.toUpperCase());
   return { status, label };
+}
+
+/** Statut d'une issue. La colonne de recette attend le testeur, quel que soit son nom. */
+function statusOf(issue: Issue, target?: MulticaTarget): TicketStatusInfo {
+  const known = multicaStatus(issue.status);
+  const own = typeof issue.status === "string" && !Object.hasOwn(STATUS_MAP, issue.status) && typeof issue.status_category === "string";
+  const status = target?.review && issue.status === reviewColumns(target).column ? "to_validate" : own && known.status !== "unknown" ? multicaStatus(issue.status_category).status : known.status;
+  return { status, label: typeof issue.status_name === "string" && issue.status_name ? issue.status_name.slice(0, 50) : known.label };
 }
 
 /** Routage effectif : défaut du type, surchargé par la configuration du projet, puis gravité. */

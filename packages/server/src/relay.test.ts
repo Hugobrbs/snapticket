@@ -36,6 +36,25 @@ describe("createRelay", () => {
     expect(called).toBe(false);
   });
 
+  it("lecture sans Origin : l'adresse publique de l'app, même derrière un proxy TLS", async () => {
+    const origins: Array<string | null> = [];
+    const relay = (origin?: string) =>
+      createRelay({
+        authorize: () => true,
+        target: "http://hub.test/v1/reports",
+        origin,
+        fetch: async (_input, init) => {
+          origins.push(new Headers(init?.headers).get("origin"));
+          return Response.json({});
+        },
+      });
+    const read = (referer?: string) => new Request("http://localhost:3000/snapticket/v1/reports?action=limits", { headers: referer ? { referer } : {} });
+    await relay("https://app.test/")(read());
+    await relay()(read("https://app.test/commandes?x=1"));
+    await relay()(read());
+    expect(origins).toEqual(["https://app.test", "https://app.test", "http://localhost:3000"]);
+  });
+
   it("transmet l'IP établie par l'adaptateur, jamais un X-Forwarded-For du client, et le projet annoncé", async () => {
     let seen: { ip: string | null; forwarded: string | null; url: string } | undefined;
     const relay = createRelay({
