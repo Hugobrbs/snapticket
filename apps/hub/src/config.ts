@@ -305,6 +305,9 @@ export function configWarnings(config: HubConfig): string[] {
   if (!config.dataDir && config.provider !== "memory") {
     warnings.push("pas de dataDir : doublons et « Mes retours » sont oubliés à chaque redémarrage");
   }
+  if (config.multica && !config.multica.webUrl && Object.values(config.projects).some((project) => project.login)) {
+    warnings.push("login sans multica.webUrl : si le site de Multica n'a pas la même adresse que son API, la connexion y sera refusée");
+  }
   for (const [name, project] of Object.entries(config.projects)) {
     const verified = Boolean(project.jwt || project.login || config.cloudflareAccess || config.jwt);
     if (project.origins?.includes("*")) {

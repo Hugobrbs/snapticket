@@ -87,7 +87,7 @@ docker run --name snapticket-hub --network mon-reseau -v snapticket-data:/data \
 |---|---|
 | `multica.apiUrl` | L'URL de l'API de votre instance Multica. |
 | `multica.workspace` | Le slug du workspace, visible dans l'URL de Multica. |
-| `multica.webUrl` | L'URL de l'interface, pour le lien renvoyé au testeur. |
+| `multica.webUrl` | L'adresse du site Multica, celle que vous voyez dans votre navigateur. Sert au lien des tickets, et obligatoire pour [se connecter avec Multica](#se-connecter-avec-multica) si elle diffère de `apiUrl`. |
 | `MULTICA_TOKEN` | Un jeton personnel (**Settings → Tokens**) du compte qui créera les tickets. Il se passe dans l'environnement, jamais dans le fichier. |
 | `projectId`, `agentId` | Les UUID du projet et de l'agent dans Multica (dans l'URL de leur page). |
 
@@ -433,7 +433,19 @@ Donnez à chaque app son entrée dans `projects`, avec **son propre secret**. Sa
 
 Avec Multica, vous pouvez exiger en plus que chaque testeur soit **membre de votre workspace**. Avoir accès à la préproduction ne suffit alors plus : au premier retour, le widget ouvre Multica, qui demande de se connecter (sauf si on l'est déjà), puis d'autoriser. Les tickets portent le nom de ce compte.
 
-1. Dans le hub, sur l'entrée du projet, l'adresse de `/v1/reports` **vue du navigateur** (celle du relais dans le back de l'app) :
+1. Dans le hub, **les deux adresses de Multica**, une fois pour toutes les apps. Beaucoup d'installations en ont une pour l'API et une pour le site :
+
+```json
+"multica": {
+  "apiUrl": "https://api.multica.example.com",
+  "webUrl": "https://multica.example.com",
+  "workspace": "mon-equipe"
+}
+```
+
+`webUrl` est l'adresse que vous voyez dans votre navigateur quand vous utilisez Multica. Sans elle, Multica affiche « Impossible d'autoriser le client : resource origin does not match this Multica server ». Une seule adresse pour les deux : `apiUrl` suffit.
+
+2. Toujours dans le hub, sur l'entrée du projet, l'adresse de `/v1/reports` **vue du navigateur** (celle du relais dans le back de l'app) :
 
 ```json
 "app-a": {
@@ -443,12 +455,11 @@ Avec Multica, vous pouvez exiger en plus que chaque testeur soit **membre de vot
 }
 ```
 
-2. Dans le `snapticket.config.json` de l'app : `"login": true`.
+3. Dans le `snapticket.config.json` de l'app : `"login": true`.
 
 - Rien à créer dans Multica : le hub s'y enregistre à la première connexion, sous le nom « Snapticket ».
 - L'autorisation demandée est en lecture seule. Elle sert à savoir qui se connecte, puis elle est révoquée aussitôt.
 - Une connexion dure 30 jours et se prolonge tant qu'on s'en sert, comme sur Multica. Si votre Multica a un autre `AUTH_TOKEN_TTL`, reportez-le dans `login.sessionHours`. Une personne retirée du workspace perd l'accès en 5 minutes environ. Se déconnecter de Multica ne ferme pas la connexion à Snapticket : le formulaire a son propre « Se déconnecter ».
-- Si l'app web de Multica et son API ont deux adresses, renseignez `multica.webUrl` : la page d'autorisation n'accepte que la sienne.
 - Il faut un Multica qui propose OAuth : `https://<api multica>/.well-known/oauth-authorization-server` doit répondre.
 - Un relais écrit à la main doit aussi transmettre l'en-tête `X-Snapticket-Session`.
 
@@ -472,7 +483,7 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
   "multica": {
     "apiUrl": "https://api.multica.example.com", // ou l'adresse interne du cluster si le hub tourne à côté de Multica
     "workspace": "mon-equipe",                    // slug du workspace, visible dans l'URL de Multica
-    "webUrl": "https://multica.example.com",      // pour le lien renvoyé au testeur
+    "webUrl": "https://multica.example.com",      // le site, vu du navigateur : lien des tickets, et connexion avec Multica
   },
 
   // Les autres outils : seule la section désignée par "provider" est lue.

@@ -399,7 +399,7 @@ Les labels `bug`, `improvement`, `idea` et `question` sont retrouvés par leur n
 
 | `provider` | Section | Secret | `target` de chaque projet |
 |---|---|---|---|
-| `multica` | `{ apiUrl, workspace, webUrl? }` | `MULTICA_TOKEN` | `{ projectId?, agentId?, routing?, allowUnverifiedAgent?, reopenStatus?, review? }` |
+| `multica` | `{ apiUrl, workspace, webUrl? }` (`webUrl` : le site, s'il n'a pas la même adresse que l'API ; nécessaire à `login`) | `MULTICA_TOKEN` | `{ projectId?, agentId?, routing?, allowUnverifiedAgent?, reopenStatus?, review? }` |
 | `github` | `{ apiUrl? }` (GitHub Enterprise) | `GITHUB_TOKEN` | `{ owner, repo, labels?, assignees?, toValidateLabel?, allowPublicScreenshots? }` |
 | `gitlab` | `{ apiUrl? }` (`https://gitlab.com/api/v4`) | `GITLAB_TOKEN` | `{ projectId, labels?, toValidateLabel? }` |
 | `jira` | `{ baseUrl, email?, deployment?, webUrl? }` | `JIRA_TOKEN` | `{ projectKey, issueTypes?, labels?, priorities?, toValidateStatus?, transitions? }` |

@@ -632,6 +632,14 @@ describe("connexion avec Multica (projects.<clé>.login)", () => {
     expect([refused.status, await refused.json()]).toEqual([401, { error: "Login required" }]);
   });
 
+  it("prévient quand l'adresse du site de Multica manque", () => {
+    const login = { callbackUrl: "https://api.test/v1/reports" };
+    const multica = { apiUrl: "https://api.multica.test", workspace: "acme" };
+    expect(configWarnings(config(login)).join("\n")).toContain("login sans multica.webUrl");
+    expect(configWarnings(config(login, { multica: { ...multica, webUrl: "https://multica.test" } })).join("\n")).not.toContain("webUrl");
+    expect(configWarnings(config(undefined)).join("\n")).not.toContain("webUrl");
+  });
+
   it("refuse une configuration dangereuse", () => {
     const ok = { callbackUrl: "https://api.test/v1/reports" };
     expect(() => config(ok)).not.toThrow();
