@@ -94,8 +94,11 @@ export function movable(o: MoveOptions): () => void {
   };
 
   let stopDrag: (() => void) | null = null;
+  /** Le clic produit par le relâchement est encore attendu. */
+  let release: (() => void) | null = null;
 
   const onDown = (e: PointerEvent) => {
+    release?.(); // un nouvel appui : son clic est voulu, même juste après un déplacement
     const target = e.target as Element;
     if (stopDrag || e.button !== 0 || !e.isPrimary || o.enabled?.() === false) return;
     if ((o.handle && !target.closest(o.handle)) || (o.ignore && target.closest(o.ignore))) return;
@@ -126,9 +129,15 @@ export function movable(o: MoveOptions): () => void {
       const swallow = (event: Event) => {
         event.preventDefault();
         event.stopImmediatePropagation();
+        release?.();
       };
-      element.addEventListener("click", swallow, { capture: true, once: true });
-      setTimeout(() => element.removeEventListener("click", swallow, { capture: true }), 50);
+      const timer = setTimeout(() => release?.(), 50);
+      release = () => {
+        release = null;
+        clearTimeout(timer);
+        element.removeEventListener("click", swallow, { capture: true });
+      };
+      element.addEventListener("click", swallow, { capture: true });
     };
     const onEnd = (event: PointerEvent) => event.pointerId === e.pointerId && end();
     stopDrag = () => {
@@ -171,6 +180,7 @@ export function movable(o: MoveOptions): () => void {
 
   return () => {
     stopDrag?.();
+    release?.();
     observer?.disconnect();
     window.removeEventListener("resize", apply);
     element.removeEventListener("pointerdown", onDown);
