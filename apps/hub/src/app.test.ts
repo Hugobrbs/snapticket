@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { memoryProvider, multica, type MulticaTarget, type Provider } from "@snapticket/server";
 import { checkTranscription, createHub } from "./app";
@@ -132,8 +133,9 @@ describe("avertissements de configuration", () => {
 
 describe("config dans le projet : entrée \"*\" et appTarget", () => {
   const APP_PROJECT = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-  const hubConfig = (extra: object = {}, projects: object = {}) =>
+  const hubConfig = (extra: object = {}, projects: object = {}, vars: Record<string, string> = {}) =>
     loadConfig({
+      ...vars,
       MULTICA_TOKEN: "mul_test",
       SNAPTICKET_CONFIG_JSON: JSON.stringify({
         locale: "fr",
@@ -154,20 +156,79 @@ describe("config dans le projet : entrée \"*\" et appTarget", () => {
   it("charge l'entrée \"*\" et appTarget ; refuse un appTarget mal écrit", () => {
     const config = hubConfig();
     expect(config.projects["*"]).toMatchObject({ appTarget: { projectIds: [APP_PROJECT] }, dictationBrief: "Rédige le ticket." });
-    expect(hubConfig({}, { nomme: { appTarget: true } }).projects.nomme!.appTarget).toBe(true);
+    expect(hubConfig({}, { nomme: { appTarget: true } }, { HOST: "127.0.0.1" }).projects.nomme!.appTarget).toBe(true);
     for (const bad of [{ appTarget: "oui" }, { appTarget: { projects: [] } }, { appTarget: { projectIds: [""] } }]) {
       expect(() => hubConfig({}, { nomme: bad })).toThrow(/appTarget/);
     }
   });
 
   it("avertit : appTarget sans identité vérifiée, origine \"*\" sur l'entrée \"*\"", () => {
-    const warnings = configWarnings(hubConfig({}, { libre: { appTarget: true, origins: ["https://libre.example.com"] } })).join("\n");
-    expect(warnings).toMatch(/\* : appTarget sans requireIdentity ni cloudflareAccess .* projets de appTarget\.projectIds/);
-    expect(warnings).toMatch(/libre : appTarget sans requireIdentity ni cloudflareAccess .* n'importe quel projet du workspace/);
-    const verified = configWarnings(hubConfig({ cloudflareAccess: { teamDomain: "acme.cloudflareaccess.com", audience: "aud" } })).join("\n");
-    expect(verified).not.toMatch(/appTarget/);
-    const open = configWarnings(hubConfig({}, { "*": { origins: ["*"], appTarget: true } })).join("\n");
+    const local = { HOST: "127.0.0.1" };
+    const warnings = configWarnings(hubConfig({}, { libre: { appTarget: true, origins: ["https://libre.example.com"] } }, local)).join("\n");
+    expect(warnings).toMatch(/\* : appTarget sans requireIdentity .* projets de appTarget\.projectIds/);
+    expect(warnings).toMatch(/libre : appTarget sans requireIdentity .* n'importe quel projet du workspace/);
+    const access = { cloudflareAccess: { teamDomain: "acme.cloudflareaccess.com", audience: "aud" }, requireIdentity: true };
+    expect(configWarnings(hubConfig(access)).join("\n")).not.toMatch(/appTarget|requireIdentity/);
+    const open = configWarnings(hubConfig({}, { "*": { origins: ["*"], appTarget: true } }, local)).join("\n");
     expect(open).toMatch(/\* : origins \["\*"\] accepte les rapports de n'importe quel site, sous n'importe quel nom de projet/);
+  });
+
+  it("refuse de démarrer : joignable du réseau, auteur non vérifié, appTarget sans liste de projets", () => {
+    const secret = { SNAPTICKET_JWT_SECRET: "s".repeat(32) };
+    const jwt = { jwt: { audience: "snapticket" } };
+    for (const appTarget of [true, {}]) {
+      const libre = { libre: { origins: ["https://libre.example.com"], appTarget } };
+      expect(() => hubConfig({}, libre)).toThrow(/projects\.libre\.appTarget .*requireIdentity.*projectIds/);
+      expect(() => hubConfig({}, libre, { HOST: "10.0.0.4" })).toThrow(/appTarget/);
+      // Un jeton facultatif ne suffit pas : un retour sans jeton passerait quand même.
+      expect(() => hubConfig(jwt, libre, secret)).toThrow(/appTarget/);
+      expect(() => hubConfig({ ...jwt, requireIdentity: true }, libre, secret)).not.toThrow();
+      expect(() => hubConfig({}, libre, { HOST: "127.0.0.1" })).not.toThrow();
+    }
+    // Liste de projets : permis, avec un avertissement tant que l'auteur n'est pas vérifié.
+    expect(configWarnings(hubConfig()).join("\n")).toMatch(/requireIdentity désactivé : quiconque joint le hub/);
+    expect(configWarnings(hubConfig({ rateLimit: false })).join("\n")).toMatch(/rateLimit désactivé/);
+  });
+
+  it("jwt : secret long obligatoire, issuer avec jwksUrl, requireIdentity demande un moyen de vérifier", () => {
+    const jwt = { jwt: { audience: "snapticket" } };
+    expect(() => hubConfig(jwt)).toThrow(/SNAPTICKET_JWT_SECRET/);
+    expect(() => hubConfig(jwt, {}, { SNAPTICKET_JWT_SECRET: "court" })).toThrow(/32 caractères/);
+    expect(() => hubConfig({ jwt: { audience: "a", jwksUrl: "https://sso.test/jwks" } })).toThrow(/issuer/);
+    expect(() => hubConfig({ jwt: { audience: "a", secret: "dans le fichier" } })).toThrow(/secret/);
+    expect(hubConfig({ jwt: { audience: "a", issuer: "https://sso.test", jwksUrl: "https://sso.test/jwks" } })).not.toHaveProperty("jwtSecret");
+    expect(() => hubConfig({ requireIdentity: true })).toThrow(/requireIdentity demande jwt ou cloudflareAccess/);
+  });
+
+  it("requireIdentity avec jwt : sans jeton valide, rien ne passe (retour, doublons, suivi) ; avec, l'auteur est vérifié", async () => {
+    const createTicket = vi.fn(async (_input: unknown) => ({ id: "1", key: "APP-1" }));
+    const secret = "un-secret-de-test-d-au-moins-32-octets";
+    const config = hubConfig({ jwt: { audience: "snapticket" }, requireIdentity: true }, {}, { SNAPTICKET_JWT_SECRET: secret });
+    const hub = createHub(config, { name: "fake", createTicket, parseAppTarget: (raw: unknown) => raw as object });
+    const b64 = (value: object | Buffer) => (Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value))).toString("base64url");
+    const sign = (claims: object, key = secret) => {
+      const body = `${b64({ alg: "HS256", typ: "JWT" })}.${b64(claims)}`;
+      return `${body}.${b64(createHmac("sha256", key).update(body).digest())}`;
+    };
+    const exp = Math.floor(Date.now() / 1000) + 120;
+    const send = (query: string, body: object, token?: string) =>
+      hub(
+        new Request(`https://hub.test/v1/reports${query}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: "http://localhost:5173", ...(token && { authorization: `Bearer ${token}` }) },
+          body: JSON.stringify(body),
+        }),
+      );
+    const app = { ...report, project: "app", page: { url: "http://localhost:5173/", title: "App" } };
+    const user = { aud: "snapticket", email: "camille@acme.test", name: "Camille", exp };
+
+    for (const token of [undefined, sign(user, "un-autre-secret-de-32-octets-minimum"), sign({ ...user, aud: "autre" }), sign({ ...user, exp: exp - 600 })]) {
+      expect((await send("", app, token)).status).toBe(401);
+      expect((await send("?project=app&action=similar", { type: "bug", page: { url: app.page.url } }, token)).status).toBe(401);
+    }
+    expect(createTicket).not.toHaveBeenCalled();
+    expect((await send("", app, sign(user))).status).toBe(201);
+    expect(createTicket.mock.calls[0]![0]).toMatchObject({ reporter: { email: "camille@acme.test", name: "Camille", verified: true } });
   });
 
   it("un retour d'une app non listée passe par \"*\" avec la cible de son snapticket.config.json", async () => {
