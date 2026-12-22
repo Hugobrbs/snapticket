@@ -48,7 +48,7 @@ test("les boutons se déplacent : pas de clic au relâchement, place gardée apr
   await expect(page.getByTestId("snapticket-overlay")).toBeVisible();
 });
 
-test("le panneau de recette se déplace par son en-tête, réduit ou déplié", async ({ page, request }) => {
+test("le panneau de recette se déplace par son en-tête sans changer de taille, réduit ou déplié", async ({ page, request }) => {
   await request.post("/__reset");
   await request.post("/__seed");
   await page.goto("/recette");
@@ -56,19 +56,88 @@ test("le panneau de recette se déplace par son en-tête, réduit ou déplié", 
   const panel = page.locator(".review-panel");
   await settled(panel);
   const start = (await panel.boundingBox())!;
-  await dragBy(page, panel.locator("h2"), -500, 120);
+  await dragBy(page, panel.locator("h2"), -500, 20);
   const moved = (await panel.boundingBox())!;
   expect(Math.round(moved.x - start.x)).toBe(-500);
-  expect(Math.round(moved.y - start.y)).toBe(120);
-  expect(Math.round(moved.y + moved.height)).toBe(Math.round(start.y + start.height)); // rétrécit, sans sortir
+  expect(Math.round(moved.y - start.y)).toBe(20);
+  expect([moved.width, moved.height]).toEqual([start.width, start.height]);
+
+  // Jusqu'au bas de l'écran : il s'arrête au bord, à la même taille.
+  await dragBy(page, panel.locator("h2"), 0, 300);
+  const low = (await panel.boundingBox())!;
+  expect([low.width, low.height]).toEqual([start.width, start.height]);
+  expect(low.y + low.height).toBeLessThanOrEqual(page.viewportSize()!.height);
 
   await panel.locator(".fold").click();
+  await expect(panel).not.toHaveClass(/folding/);
   await dragBy(page, panel.locator("h2"), 0, 2000);
   const folded = (await panel.boundingBox())!;
   expect(folded.y + folded.height).toBeLessThanOrEqual(page.viewportSize()!.height);
   await panel.locator(".fold").click();
-  await expect.poll(async () => (await panel.boundingBox())!.height).toBeGreaterThanOrEqual(300);
+  await expect.poll(async () => (await panel.boundingBox())!.height).toBe(start.height);
+  const reopened = (await panel.boundingBox())!;
+  expect(reopened.y + reopened.height).toBeLessThanOrEqual(page.viewportSize()!.height); // remonté en s'ouvrant
 
   await panel.getByRole("button", { name: "Déplacer" }).dblclick();
   expect(Math.round((await panel.boundingBox())!.x)).toBe(Math.round(start.x));
+});
+
+test("le panneau de recette s'étire par ses côtés et par le bas, et garde sa taille", async ({ page, request }) => {
+  await request.post("/__reset");
+  await request.post("/__seed");
+  await page.goto("/recette");
+  await page.getByRole("button", { name: /^Recette/ }).click();
+  const panel = page.locator(".review-panel");
+  await settled(panel);
+  const start = (await panel.boundingBox())!;
+  await dragBy(page, panel.locator(".edge-w"), -150, 60);
+  const wide = (await panel.boundingBox())!;
+  expect(Math.round(wide.width - start.width)).toBe(150);
+  expect(wide.height).toBe(start.height);
+  expect(Math.round(wide.x + wide.width)).toBe(Math.round(start.x + start.width)); // le bord opposé ne bouge pas
+  await dragBy(page, panel.locator(".edge-sw"), 50, -200);
+  const small = (await panel.boundingBox())!;
+  expect([Math.round(small.width - start.width), Math.round(small.height - start.height), Math.round(small.y)]).toEqual([100, -200, Math.round(start.y)]);
+
+  await dragBy(page, panel.locator("h2"), -300, 100); // déplacer garde la taille choisie
+  const moved = (await panel.boundingBox())!;
+  expect([moved.width, moved.height]).toEqual([small.width, small.height]);
+  await page.reload();
+  await settled(panel);
+  expect(await panel.boundingBox()).toEqual(moved);
+  await panel.getByRole("button", { name: "Déplacer" }).dblclick();
+  await expect.poll(() => panel.boundingBox()).toEqual(start);
+});
+
+test("replier et déplier : la hauteur suit en douceur, sans saut ni sortie de l'écran", async ({ page, request }) => {
+  await request.post("/__reset");
+  await request.post("/__seed");
+  await page.goto("/recette");
+  await page.getByRole("button", { name: /^Recette/ }).click();
+  const panel = page.locator(".review-panel");
+  await settled(panel);
+  const full = (await panel.boundingBox())!.height;
+  const watch = () =>
+    panel.evaluate(async (el) => {
+      const seen: Array<{ height: number; bottom: number }> = [];
+      el.querySelector<HTMLElement>(".fold")!.click();
+      const start = performance.now();
+      while (performance.now() - start < 700) {
+        // Après l'affichage de l'image : c'est ce que voit le testeur.
+        await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+        const box = el.getBoundingClientRect();
+        seen.push({ height: Math.round(box.height), bottom: Math.round(box.bottom) });
+      }
+      return seen;
+    });
+  const closing = await watch();
+  expect(closing[0]!.height).toBeGreaterThan(full * 0.5); // part de sa hauteur
+  expect(closing.at(-1)!.height).toBeLessThan(90);
+  expect(new Set(closing.map((frame) => frame.height)).size).toBeGreaterThan(4);
+  await dragBy(page, panel.locator("h2"), 0, 500);
+  const opening = await watch();
+  expect(opening.at(-1)!.height).toBe(Math.round(full));
+  expect(new Set(opening.map((frame) => frame.height)).size).toBeGreaterThan(4);
+  // Déplié près du bas, il remonte à mesure qu'il s'ouvre.
+  expect(Math.max(...opening.map((frame) => frame.bottom))).toBeLessThanOrEqual(page.viewportSize()!.height);
 });

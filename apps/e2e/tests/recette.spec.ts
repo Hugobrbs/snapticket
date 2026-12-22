@@ -1,8 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { feedback, kpi, launcher, pick, report, send, tickets, TITLE } from "./helpers";
 
 // Parcours d'un testeur sur la page de démo, dans un vrai Chromium : sélection, capture, envoi,
-// annotations, doublons, « Mes retours » et file hors ligne.
+// annotations, ajout à un ticket existant, « Mes retours » et file hors ligne.
 
 test.beforeEach(async ({ page, request }) => {
   await request.post("/__reset");
@@ -89,12 +89,12 @@ test("une annotation se déplace, se réoriente et s'efface avant l'envoi", asyn
   expect((await tickets(request))[0]!.screenshot?.type).toBe("image/jpeg"); // annotée, donc réencodée
 });
 
-test("changer de type ne fait pas sauter la fenêtre, et garde le ticket proche ; les étapes jointes se lisent", async ({ page }) => {
+test("changer de type ne fait pas sauter la fenêtre, et garde le ticket choisi ; les étapes jointes se lisent", async ({ page }) => {
   await report(page, kpi(page, "Masse salariale"), "La masse salariale affiche NaN");
   await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
   await pick(page, kpi(page, "Masse salariale"));
   const dialog = feedback(page);
-  await expect(page.locator(".similar")).toBeVisible();
+  await choose(page, "masse", /DEMO-1/);
   await page.locator(".dialog").evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {}))));
 
   // Relevé à chaque image pendant le changement : la fenêtre ne bouge pas.
@@ -118,12 +118,12 @@ test("changer de type ne fait pas sauter la fenêtre, et garde le ticket proche 
         await new Promise(requestAnimationFrame);
         snap();
       }
-      return { frames, closed: Math.min(...ends), opened: Math.max(...ends), severity: !severity.hidden, similar: !root.querySelector<HTMLElement>(".similar")!.hidden };
+      return { frames, closed: Math.min(...ends), opened: Math.max(...ends), severity: !severity.hidden, chosen: !root.querySelector<HTMLElement>(".chosen")!.hidden };
     }, type);
   for (const [type, severity] of [["idea", false], ["bug", true]] as const) {
     const seen = await watch(type);
     expect(seen.severity).toBe(severity);
-    expect(seen.similar).toBe(true);
+    expect(seen.chosen).toBe(true);
     expect(new Set(seen.frames).size).toBe(1);
     expect(seen.closed).toBeLessThanOrEqual(1);
     expect(seen.opened).toBeGreaterThan(40);
@@ -132,33 +132,66 @@ test("changer de type ne fait pas sauter la fenêtre, et garde le ticket proche 
   await expect(page.locator(".logs")).toBeHidden();
   await dialog.getByRole("button", { name: "Voir ce qui est joint au retour" }).click();
   await expect(page.locator(".log").first()).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Envoyer" })).toBeInViewport();
+  await expect(dialog.getByRole("button", { name: "Ajouter à DEMO-1" })).toBeInViewport();
+
+  // À la souris, comme un testeur : Firefox perdait le choix quand le clic était rejoué dans le widget.
+  await dialog.getByText("Idée", { exact: true }).click();
+  await expect(page.locator("input[value=idea]")).toBeChecked();
+  await expect(page.locator(".severity")).toBeHidden();
 });
 
-test("« Tickets proches » propose le ticket proche et le commente au lieu d'en créer un", async ({ page, request }) => {
+/** « Ajouter à un ticket existant » : cherche, puis choisit. */
+async function choose(page: Page, query: string, name: RegExp) {
+  const dialog = feedback(page);
+  await dialog.getByRole("button", { name: "Ajouter à un ticket existant" }).click();
+  await dialog.getByRole("combobox", { name: "Chercher un ticket" }).fill(query);
+  await dialog.getByRole("option", { name }).click();
+  await expect(page.locator(".chosen")).toBeVisible();
+}
+
+test("ajouter à un ticket existant : trouvé par son numéro ou son titre, et rien ne part avant l'envoi", async ({ page, request }) => {
   await report(page, kpi(page, "Masse salariale"), "La masse salariale affiche NaN");
   await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
+  await report(page, page.getByTestId("leave-table"), "Les dates de Louis sont inversées");
+  await expect(page.getByText("Ticket DEMO-2 créé")).toBeVisible();
 
-  // Écran bas : le formulaire défile, l'encadré ne doit pas être écrasé par la grille.
+  // Écran bas : le formulaire défile, le bouton d'envoi reste accessible.
   await page.setViewportSize({ width: 1280, height: 640 });
   await pick(page, kpi(page, "Masse salariale"));
   const dialog = feedback(page);
-  await dialog.getByPlaceholder(TITLE).fill("Masse salariale à NaN");
-  await expect(dialog.getByText("C'est peut-être déjà signalé")).toBeVisible();
-  await expect(dialog.getByText("La masse salariale affiche NaN")).toBeVisible();
-  const box = page.locator(".similar");
-  // Hors animations d'entrée : un élément encore décalé compterait comme du contenu qui dépasse.
-  await box.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
-  const sizes = await box.evaluate((el: HTMLElement) => ({ height: el.offsetHeight, content: el.scrollHeight }));
-  expect(sizes.height).toBeGreaterThanOrEqual(sizes.content); // rien de coupé
-  expect(sizes.height).toBeGreaterThan(60);
-  await dialog.getByRole("button", { name: "Ajouter à ce ticket" }).click();
-  await expect(page.getByText("Ajouté au ticket DEMO-1")).toBeVisible();
+  await dialog.getByRole("button", { name: "Ajouter à un ticket existant" }).click();
+  const search = dialog.getByRole("combobox", { name: "Chercher un ticket" });
+  await expect(search).toBeFocused();
+  await search.fill("dates inversees"); // sans les accents
+  await expect(dialog.getByRole("option")).toHaveText([/DEMO-2/]);
+  await search.fill("1");
+  await expect(dialog.getByRole("option")).toHaveText([/DEMO-1/]);
+  await search.press("Escape"); // ferme la recherche, pas le formulaire
+  await expect(search).toBeHidden();
+  await dialog.getByRole("button", { name: "Ajouter à un ticket existant" }).click();
+  await search.press("Enter"); // choisit, sans envoyer
+  await expect(dialog.getByText("Votre retour sera ajouté à ce ticket")).toBeVisible();
+  expect((await tickets(request))[0]!.comments).toHaveLength(0);
 
+  await dialog.getByPlaceholder(TITLE).fill("Aussi à NaN en février");
+  await dialog.getByRole("button", { name: "Ajouter à DEMO-1" }).click();
+  await expect(page.getByText("Ajouté au ticket DEMO-1")).toBeVisible();
   const list = await tickets(request);
-  expect(list).toHaveLength(1);
+  expect(list).toHaveLength(2);
   expect(list[0]!.comments).toHaveLength(1);
-  expect(list[0]!.comments[0]).toContain("Masse salariale à NaN");
+  expect(list[0]!.comments[0]).toContain("Aussi à NaN en février");
+});
+
+test("le formulaire dit combien d'envois il reste", async ({ page }) => {
+  let remaining = 3;
+  await page.route("**/api/snapticket?*action=limits*", (route) => route.fulfill({ json: { reports: { max: 30, remaining, windowMs: 600_000, resetInMs: 240_000 } } }));
+  await pick(page, kpi(page, "Masse salariale"));
+  await expect(feedback(page).getByText("3 envois restants")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(feedback(page)).toHaveCount(0); // sa fermeture est animée
+  remaining = 0;
+  await pick(page, kpi(page, "Masse salariale"));
+  await expect(feedback(page).getByText("Limite atteinte, 4 min")).toBeVisible();
 });
 
 test("« Mes retours » : le testeur valide un ticket et en rouvre un autre", async ({ page, request }) => {

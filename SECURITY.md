@@ -35,7 +35,7 @@ Le hub ne répond qu'au réseau interne ; les testeurs l'atteignent par le back 
 | Lecture ou modification des tickets d'un autre testeur (« Mes retours », valider, rouvrir) | Chaque navigateur a une clé aléatoire de 256 bits. Le serveur n'en garde que l'empreinte SHA-256 et ne montre à une clé que ses propres tickets. Le serveur vérifie le statut du ticket avant de le valider ou de le rouvrir. |
 | Commentaire, validation ou réouverture qui relance un agent | Pour un auteur non vérifié, le commentaire est posté sans déclencher l'agent, et la réouverture ne relance aucune exécution. |
 | Lecture des tickets par le cahier de recette (`?action=review…`) | Il montre la description et les commentaires des tickets : le hub, fermé à Internet, l'ouvre à ceux qui ont accès à l'app, sauf avec `allowUnverifiedReview: false` ou `origins: ["*"]` ; dans une route sans hub, `403` pour un auteur non vérifié, sauf `allowUnverifiedReview: true`. Seuls répondent les tickets du projet qui sont dans la colonne ou déjà recettés ; les autres répondent `404`, comme un ticket inconnu. Une app ne choisit le projet et la colonne lus que dans les listes du serveur (`appTarget.projectIds` et `reviewStatuses`, vide par défaut). Ces listes valent pour toutes les apps d'une même entrée : pour isoler deux projets, donnez à chacun son entrée dans `projects`. |
-| Agent appelé depuis le cahier de recette | Question et bug n'appellent l'agent que pour un auteur vérifié (ou avec `allowUnverifiedAgent`). La mention et une consigne fixe sont écrites par le serveur, avant l'avertissement ; le texte du testeur vient après, échappé : il ne peut ni mentionner un agent ni imiter un verdict. |
+| Agent appelé depuis le cahier de recette | Question, réponse et bug appellent l'agent même pour un auteur non vérifié : le hub ne répond qu'au réseau interne, et le cahier est réservé à l'équipe. `allowUnverifiedAgent: false` limite l'appel aux auteurs vérifiés, `allowUnverifiedReview: false` ferme le cahier aux autres. La mention et une consigne fixe sont écrites par le serveur, avant l'avertissement ; le texte du testeur vient après, échappé : il ne peut ni mentionner un agent ni imiter un verdict. |
 | Contenu d'un ticket affiché dans le widget | Le Markdown est rendu sans aucun HTML : texte posé tel quel, liens `http(s)` seulement, images remplacées par un lien (rien n'est chargé depuis la page). |
 | Requêtes de consultation forgées depuis un autre site | Elles exigent un `Content-Type: application/json` ou un en-tête dédié : le navigateur fait donc un préflight CORS, refusé hors des origines autorisées. Elles ont leur propre limite de débit. |
 | Commandes cachées dans le texte (commandes rapides GitLab, wiki Jira, Copilot sur GitHub) | Commandes rapides neutralisées, wiki entièrement échappé. Copilot n'est assigné que pour un auteur vérifié. |
@@ -60,13 +60,13 @@ Pour la même raison, `allowPublicScreenshots` (GitHub) et `assignees` (assigner
 - Exiger des auteurs vérifiés : `requireIdentity` avec `jwt` ou `cloudflareAccess` dans le hub, ou `identify` dans une route serveur.
 - Ne donner au hub ni Ingress, ni port publié, et réserver le relais de l'app aux utilisateurs connectés.
 - Donner aux jetons `jwt` une durée de quelques minutes, et garder `SNAPTICKET_JWT_SECRET` hors du front et du dépôt.
-- Garder `allowUnverifiedAgent` désactivé, sauf si seule l'équipe peut ouvrir l'app. Mettre `allowUnverifiedReview` à `false` si des personnes extérieures y ont accès.
+- Garder `allowUnverifiedAgent` désactivé, sauf si seule l'équipe peut ouvrir l'app. Mettre `allowUnverifiedReview` à `false` si des personnes extérieures y ont accès : sinon, elles pourraient aussi appeler l'agent depuis le cahier de recette.
 - N'activer `appTarget` qu'avec des auteurs vérifiés, et le limiter aux projets concernés avec `projectIds`.
 - Régler `trustProxy` à `true` derrière le relais de l'app, ou sur le nombre exact de proxys internes devant le hub.
 - Ne jamais utiliser `"provider": "memory"` en production : le hub le refuse quand `NODE_ENV=production`.
 - Donner au compte du hub le minimum de droits : un membre dédié, limité aux projets concernés (jeton GitHub à grain fin, jeton de projet GitLab…).
 - Sur GitHub, garder `allowPublicScreenshots` désactivé pour un dépôt public : les captures seraient visibles de tous.
-- La recherche de doublons montre les titres des tickets ouverts du projet aux origines autorisées. N'autorisez que vos domaines de recette.
+- La recherche de tickets montre les titres des tickets ouverts du projet aux origines autorisées. N'autorisez que vos domaines de recette.
 
 ## Dépôt
 

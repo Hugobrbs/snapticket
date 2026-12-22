@@ -10,7 +10,7 @@ Sur une app en recette, le testeur clique sur **Signaler**, puis sur un élémen
 - les erreurs console et les requêtes en échec.
 
 Côté testeur :
-- **Doublons évités** : le widget propose les tickets proches, pour commenter au lieu de créer un doublon.
+- **Ticket existant** : le testeur cherche un ticket par son numéro ou son titre, et y ajoute son retour au lieu d'en créer un doublon.
 - **« Mes retours »** : le testeur suit ses tickets, et valide ou rouvre ceux qui sont à revalider.
 - **« Recette »** (Multica) : les tickets d'une colonne à vérifier, avec leurs critères d'acceptation, à côté de l'app. Le testeur valide, pose une question à l'agent et lit sa réponse, ou signale un bug, le tout dans le ticket existant (voir [Cahier de recette](#cahier-de-recette)).
 - **Plusieurs captures par retour** : jusqu'à 5 zones, sur plusieurs pages, chacune avec sa légende.
@@ -301,19 +301,23 @@ Voici **toutes les options**. Seul `project` est obligatoire : le reste a une va
 
 Avec `target.review` (Multica), un bouton **Recette** s'ajoute à côté de « Signaler ». Il ouvre un volet qui laisse l'app utilisable, avec les tickets de la colonne choisie et leur état : à tester, question en attente, réponse reçue, bug signalé, à retester, validé.
 
-Pour chaque ticket, le testeur voit les **critères d'acceptation**, lus dans la description (section « Critères d'acceptation » ou « Acceptance criteria » : liste, cases à cocher ou Gherkin), et les marque conformes ou non. Ensuite :
+Pour chaque ticket, le testeur voit les **critères d'acceptation**, lus dans la description (section « Critères d'acceptation » ou « Acceptance criteria » : Gherkin, liste, cases à cocher ou tableau), et les marque conformes ou non. Dès le premier, le ticket passe « En cours » dans sa liste. Ensuite :
 
 | Action | Dans le ticket Multica |
 |---|---|
 | **Valider** | Un commentaire « Validé en recette » avec les critères vérifiés, puis la colonne `validatedStatus` |
-| **Question** | Un commentaire qui appelle l'agent. Sa réponse s'affiche dans le volet, et la discussion peut continuer |
+| **Question** | Un commentaire qui appelle l'agent. Sa réponse s'affiche dans le volet, et le testeur répond juste en dessous |
 | **Bug** | Le formulaire habituel (captures, console, étapes), posté en commentaire avec appel de l'agent, puis la colonne `bugStatus`. Aucun nouveau ticket |
 
-L'agent appelé est celui du ticket, sinon `target.agentId`. Quand le ticket revient dans la colonne après un bug, il passe « à retester ».
+**Le circuit d'un bug** : l'agent est appelé dans le ticket et vérifie d'abord que le bug est réel. S'il l'est, il passe le ticket en cours, corrige et explique ; sinon, il dit pourquoi. Il remet ensuite le ticket dans la colonne, où le testeur le retrouve « À retester ». S'il lui manque une information, sa question arrive en tête de liste, « Réponse reçue ».
+
+L'agent appelé est celui assigné au ticket (ou son équipe d'agents), sinon le dernier à y avoir écrit, sinon `target.agentId`. Sans aucun des trois, le volet dit que personne n'a été prévenu.
+
+**Écrire des tickets recettables** : le skill [`ticket-recettable`](skills/ticket-recettable/SKILL.md) donne le format à vos agents, pour créer les tickets comme pour répondre au testeur. Copiez-le dans vos skills Claude Code ou Multica.
 
 **Côté hub**, la colonne doit être permise : `"appTarget": { "projectIds": […], "reviewStatuses": ["in_review"] }`.
 
-**Aucune vérification à régler** : le hub ne répond qu'au réseau interne, donc le volet s'ouvre à tous ceux qui ont accès à l'app. `"allowUnverifiedReview": false` exige un auteur vérifié, et c'est le défaut avec `"origins": ["*"]`. L'agent, lui, n'est appelé que pour un auteur vérifié, ou avec `allowUnverifiedAgent` ([détail](docs/reference.md#cahier-de-recette)).
+**Aucune vérification à régler** : le hub ne répond qu'au réseau interne, donc le volet s'ouvre à tous ceux qui ont accès à l'app. `"allowUnverifiedReview": false` exige un auteur vérifié, et c'est le défaut avec `"origins": ["*"]`. L'agent y est appelé pour tous les testeurs ; `"allowUnverifiedAgent": false` dans le hub le réserve aux auteurs vérifiés ([détail](docs/reference.md#cahier-de-recette)).
 
 ## 3. Activer seulement en préprod
 
@@ -326,7 +330,7 @@ Deux verrous indépendants :
 
 ### L'agent
 
-Un retour est écrit dans un navigateur. Pour que personne ne puisse donner de consignes à un agent sans se nommer, **l'agent n'est assigné que si l'auteur est vérifié**. On vérifie l'auteur avec `jwt` ou `cloudflareAccess` dans la config du hub ([ci-dessous](#vérifier-les-auteurs)), ou avec `identify` dans une route serveur. Les autres retours arrivent non assignés, pour un tri humain.
+Un retour est écrit dans un navigateur. Pour que personne ne puisse donner de consignes à un agent sans se nommer, **l'agent n'est assigné que si l'auteur est vérifié**. On vérifie l'auteur avec `jwt` ou `cloudflareAccess` dans la config du hub ([ci-dessous](#vérifier-les-auteurs)), ou avec `identify` dans une route serveur. Les autres retours arrivent non assignés, pour un tri humain. Le [cahier de recette](#cahier-de-recette) fait exception : il est réservé à l'équipe, et ses questions et ses bugs appellent toujours l'agent.
 
 Par défaut :
 - un bug part en `todo` et lance l'agent ;
@@ -457,7 +461,8 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
         "reopenStatus": "todo",        // statut d'un ticket rouvert par le testeur (« Toujours KO »). Défaut : todo
         // Cahier de recette (bouton « Recette ») : colonne à vérifier, puis où va le ticket. false : il ne bouge pas.
         "review": { "status": "in_review", "validatedStatus": "done", "bugStatus": "todo" },
-        "allowUnverifiedAgent": false, // true : l'agent reçoit aussi les retours d'auteurs non vérifiés. À réserver aux apps que seule l'équipe peut ouvrir
+        // "allowUnverifiedAgent" absent : l'agent est appelé depuis la recette, mais n'est assigné à un nouveau ticket
+        // que si l'auteur est vérifié. true : assigné pour tous (app que seule l'équipe ouvre). false : jamais sans vérification.
       },
 
       // Retours dictés à la voix : consigne de l'équipe placée en tête du ticket, pour l'agent.
@@ -499,7 +504,7 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
 
   // Retours par IP et par projet. false : pas de limite. Défaut : 30 par 10 min.
   "rateLimit": { "max": 30, "windowMs": 600000 },
-  // Consultations (tickets proches, « Mes retours ») par IP et par projet. Défaut : 120 par 10 min.
+  // Consultations (recherche de tickets, recette, « Mes retours ») par IP et par projet. Défaut : 120 par 10 min.
   "lookupRateLimit": { "max": 120, "windowMs": 600000 },
 
   // Captures par retour, de 1 à 20. Défaut : 5.

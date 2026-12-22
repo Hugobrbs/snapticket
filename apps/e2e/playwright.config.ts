@@ -2,7 +2,8 @@ import { defineConfig, devices } from "@playwright/test";
 
 // Tests de bout en bout dans un vrai navigateur : capture, Shadow DOM, IndexedDB, fetch…
 // tout ce que happy-dom ne reproduit pas. Prérequis : pnpm build (le widget est servi depuis dist).
-const port = 4849;
+/** E2E_PORT : deux navigateurs en parallèle, chacun son serveur. */
+const port = Number(process.env.E2E_PORT ?? 4849);
 
 export default defineConfig({
   testDir: "./tests",

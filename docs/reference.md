@@ -4,7 +4,7 @@
 - [Frameworks](#frameworks) : React, Vue, Angular, Svelte, Solid, Astro, sans framework
 - [Hub](#hub) : configuration, variables d'environnement, proxy
 - [Route serveur sans hub](#route-serveur-sans-hub) : Next.js, Hono, Express, relais
-- [Côté testeur](#côté-testeur) : étapes, annotations, doublons, « Mes retours », hors ligne
+- [Côté testeur](#côté-testeur) : étapes, annotations, ajout à un ticket, « Mes retours », hors ligne
 - [Multica](#multica) : routage, agent, labels
 - [Outils de tickets](#outils-de-tickets) : GitHub, GitLab, Jira, Linear
 - [Fichier source dans les tickets](#fichier-source-dans-les-tickets)
@@ -26,7 +26,7 @@
 | `theme` | `"light"` | `"light"`, `"dark"`, ou `"auto"` pour suivre le système. |
 | `accentColor`, `cssVars` | | Couleur principale, et variables CSS `--st-*` pour reprendre la charte (voir plus bas). |
 | `launcher` | `true` | `false` pour ouvrir le widget depuis votre propre bouton, avec `open()`. |
-| `movable` | `true` | L'utilisateur déplace les boutons, le panneau de recette et la dictée en les glissant, ou aux flèches depuis la poignée. Double-clic sur la poignée : position d'origine. Sa position est retenue dans son navigateur. `false` pour tout figer. |
+| `movable` | `true` | L'utilisateur déplace les boutons, le panneau de recette et la dictée en les glissant, ou aux flèches depuis la poignée. Le panneau de recette s'étire aussi par ses côtés et par le bas (Maj + flèches au clavier) ; le déplacer ne change pas sa taille. Double-clic sur la poignée : position et taille d'origine. Tout est retenu dans son navigateur. `false` pour tout figer. |
 | `hotkey` | `"alt+shift+s"` | `mod` = Cmd sur macOS, Ctrl ailleurs. `false` pour désactiver. |
 | `screenshot`, `console`, `network`, `steps` | `true` | Capture, erreurs console, requêtes en échec et étapes de reproduction. |
 | `maxCaptures` | `5` | Captures par retour, de 1 à 20. Le serveur doit en accepter autant (`maxScreenshots`). |
@@ -81,9 +81,9 @@ Pour passer l'utilisateur ou des callbacks, chargez le script sans `data-endpoin
 
 S'y ajoute, pour tous les outils, `dictationLabel` (libellé des tickets dictés). `dictationBrief` n'est jamais lu dans `target`.
 
-Statuts Multica permis : `backlog`, `todo`, `in_progress`, `in_review`, `done`, `blocked`, `cancelled`. Une clé de type s'écrit en minuscules (`a-z`, `0-9`, `-`, `_`). Un label fait 50 caractères au plus, sans virgule.
+Statuts Multica permis : `backlog`, `todo`, `in_progress`, `in_review`, `done`, `blocked`, `cancelled`, et l'identifiant d'une colonne propre au projet (`en_recette`, `pret_a_dev`…). Une clé de type s'écrit en minuscules (`a-z`, `0-9`, `-`, `_`). Un label fait 50 caractères au plus, sans virgule.
 
-La cible de l'app est fusionnée sur celle du projet dans le hub : objet par objet, `routing` type par type puis champ par champ. Les champs de l'app l'emportent ; une liste remplace celle du hub (`"labels": []` retire les labels du type). L'agent n'est toujours assigné que pour un auteur vérifié.
+La cible de l'app est fusionnée sur celle du projet dans le hub : objet par objet, `routing` type par type puis champ par champ. Les champs de l'app l'emportent ; une liste remplace celle du hub (`"labels": []` retire les labels du type). Un nouveau ticket n'est toujours assigné à l'agent que pour un auteur vérifié.
 
 Le ticket garde la part de l'app (`appTarget` dans la mémoire des tickets). Statut, « Mes retours », validation, réouverture, commentaires et doublons la réappliquent sur la cible actuelle du hub : un réglage de sécurité durci dans le hub vaut aussi pour les tickets déjà créés.
 
@@ -174,12 +174,12 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `maxScreenshots` | `5` | Captures par retour, de 1 à 20. |
 | `maxConcurrent` | `16` | Retours traités en même temps ; au-delà, `503` et le widget réessaie. Environ 20 Mo de mémoire par retour en cours au pire : `8` pour un conteneur limité à 256 Mo. |
 | `dataDir` | | Dossier où le hub écrit la mémoire des tickets (`tickets.jsonl`). Sans lui, doublons et « Mes retours » repartent de zéro à chaque redémarrage. L'image Docker utilise `/data`. Ignoré en mode memory. |
-| `lookupRateLimit` | 120 / 10 min | Recherche de doublons, « Mes retours » et lecture du cahier de recette, par IP et par projet. |
+| `lookupRateLimit` | 120 / 10 min | Recherche de tickets, « Mes retours » et lecture du cahier de recette, par IP et par projet. |
 | `locale` | `"en"` | Langue des tickets. |
 | `cloudflareAccess` | | `{ teamDomain, audience }` : auteur vérifié par le JWT Cloudflare Access. |
 | `jwt` | | `{ audience, issuer?, jwksUrl? }` : auteur vérifié par un jeton signé, envoyé dans `Authorization: Bearer …` (option `headers` du widget). Avec `jwksUrl` (et `issuer`, alors obligatoire) : jeton d'un SSO, signature asymétrique. Sans : jeton HS256 signé par le back de l'app avec `SNAPTICKET_JWT_SECRET`. Le jeton doit porter `exp`, l'audience, et `email` ou `name`. Voir [Vérifier les auteurs](../README.md#vérifier-les-auteurs). |
 | `requireIdentity` | `false` | Refuse toute requête sans auteur vérifié : retours, doublons, commentaires, « Mes retours », dictée (`401`). Demande `jwt` ou `cloudflareAccess`. |
-| `rateLimit` | 30 / 10 min | `{ max, windowMs }` par IP et par projet, ou `false`. Derrière `"*"`, chaque nom de projet a son compteur, et toutes ces apps partagent en plus, par IP, un plafond de 10 fois la limite : changer de nom ne la contourne pas. |
+| `rateLimit` | 30 / 10 min | `{ max, windowMs }` par IP et par projet, ou `false`. Derrière `"*"`, chaque nom de projet a son compteur, et toutes ces apps partagent en plus, par IP, un plafond de 10 fois la limite : changer de nom ne la contourne pas. Le formulaire affiche les envois restants ; au-delà, le retour est gardé dans le navigateur et part tout seul. |
 | `trustProxy` | `false` | Nombre de proxys de confiance devant le hub (`true` = 1). L'IP retenue est celle que votre proxy ajoute à `X-Forwarded-For`, jamais celle écrite par le client. À `true` avec un [relais](#relais) : elle vient alors de `X-Snapticket-Client-Ip`. |
 | `ipHeader` | | En-tête d'IP posé par un proxy interne, comme `x-real-ip`. |
 | `publicUrl`, `memoryLimit` | | Mode memory : URL des liens, nombre de tickets gardés (200). |
@@ -259,10 +259,15 @@ Le projet, l'origine et le débit sont contrôlés avant la lecture du corps de 
 - Le WAV doit être RIFF/WAVE, PCM 16 bits, mono, 16 000 Hz, avec un bloc `data`, et durer au plus `maxChunkMs`. Erreurs : `415 Audio must be WAV`, `415 Audio must be PCM 16-bit mono 16 kHz`, `400 Malformed WAV: …`, `400 Invalid language`, `413 Audio too long`, `413 Payload too large`, `503 Busy` (avec `Retry-After`), `504 Transcription timed out`, `502 Transcription failed`, `404 Transcription not enabled`.
 - Le son n'est jamais gardé ni journalisé : il ne vit que le temps de la requête.
 
+**Recherche et limite**
+- `POST ?project=…&action=search` (`{ query, target? }`) : `{ matches: [{ id, key?, url?, title, status, createdAt }] }`, 8 tickets ouverts au plus, par numéro (`APP-78`, `78`) ou par mots du titre. Cherche dans l'outil (Multica) si l'auteur a accès au cahier de recette, sinon parmi les tickets créés par Snapticket. `501` si l'outil ne sait pas commenter.
+- Un retour avec `report.duplicateOf: { ticketId }` est ajouté en entier (texte, captures, étapes) au ticket choisi. `404 Ticket not found` s'il n'existe plus.
+- `GET ?project=…&action=limits` : `{ reports: { max, remaining, windowMs, resetInMs } }`, ou `{ reports: null }` sans limite. Une réponse `429` donne le temps à attendre : `retryInMs` dans le corps, et l'en-tête `Retry-After`.
+
 **Cahier de recette** : quatre actions en `POST ?project=…&action=…`, corps JSON avec `target` (celle de l'app, facultative), sans le `store`.
 - `review` : `{ tickets: [{ id, key?, url?, title, state, statusLabel, updatedAt, by? }], truncated }`. Liste gardée 10 s. États : `pending`, `question`, `answered`, `bug`, `retest`, `validated`.
 - `review-ticket` (`ticketId`) : `{ ticket }`, avec en plus `description`, `criteria: [{ text, steps? }]` et `messages` (20 derniers commentaires).
-- `review-validate` (`ticketId`, `requestId?`, `message?`, `criteria?: [{ text, ok }]`) et `review-question` (`message` requis) : `{ id, key?, url?, agentNotified, incomplete? }`. `incomplete` : commentaire posté, mais la colonne ou l'état n'a pas suivi. `requestId` (UUID) : gardé d'un essai à l'autre, il évite un second commentaire.
+- `review-validate` (`ticketId`, `requestId?`, `message?`, `criteria?: [{ text, ok }]`) et `review-question` (`message` requis, `reply?: true` pour répondre au dernier message dans la même discussion) : `{ id, key?, url?, agentNotified, incomplete? }`. `incomplete` : commentaire posté, mais la colonne ou l'état n'a pas suivi. `requestId` (UUID) : gardé d'un essai à l'autre, il évite un second commentaire.
 - Un bug est un retour normal avec `report.review: { ticketId, criteria? }` : il devient un commentaire du ticket, avec la même réponse.
 - Erreurs : `403 Review requires a verified author`, `404 Review requires appTarget.projectIds` ou `appTarget.reviewStatuses` (l'app choisit un projet ou une colonne que le serveur ne liste pas), `404 Review not enabled`, `404 Ticket not found`, `501` si l'outil n'a pas de cahier de recette.
 
@@ -322,7 +327,7 @@ Trois moteurs, choisis dans cet ordre avec `engine: "auto"` (défaut) :
 
 `engine: "hub"` n'utilise que le hub (jamais un service vocal du navigateur) ; `"browser"` ne le consulte pas. Le micro est coupé à « Terminer », « Annuler », à la fermeture de la page et à `destroy()`.
 
-**Doublons.** À l'ouverture du formulaire et pendant la saisie du titre, le serveur cherche les tickets ouverts du projet proches de celui en cours, quel que soit leur type. Il compare la même page, le même élément ou fichier source, et des mots du titre en commun. Le testeur peut alors choisir « Ajouter à ce ticket » : son message est ajouté en commentaire au ticket existant.
+**Ajouter à un ticket existant.** Un lien en haut du formulaire ouvre une recherche par numéro ou par titre. Choisir un ticket n'envoie rien : il s'affiche en haut du formulaire, et « Envoyer » devient « Ajouter à APP-78 ». Le retour entier part alors en commentaire du ticket.
 
 **Mes retours.** Le widget génère une clé aléatoire, gardée dans le navigateur. Le serveur n'en conserve que l'empreinte (SHA-256), et elle seule permet de consulter ses tickets.
 
@@ -341,21 +346,22 @@ Avec une identité vérifiée, ses tickets le suivent d'un navigateur à l'autre
 
 ### Cahier de recette
 
-« Recette » (Multica, avec `target.review`) ouvre un volet non bloquant : le testeur manipule l'app en gardant les critères sous les yeux. Le ticket ouvert et les critères jugés sont gardés le temps de l'onglet (`sessionStorage`), donc au fil des pages, et oubliés au changement de compte. Une réponse attendue est cherchée toutes les 20 s pendant trois minutes, puis toutes les minutes, seulement si l'onglet est visible.
+« Recette » (Multica, avec `target.review`) ouvre un volet non bloquant : le testeur manipule l'app en gardant les critères sous les yeux. Le ticket ouvert et les critères jugés sont gardés le temps de l'onglet (`sessionStorage`), donc au fil des pages ; les critères jugés survivent aussi à sa fermeture (`localStorage`). Tout est oublié au changement de compte. Une réponse attendue est cherchée toutes les 20 s pendant trois minutes, puis toutes les minutes, seulement si l'onglet est visible.
 
-- **Critères** : section « Critères d'acceptation », « Critères de recette », « Acceptance criteria » ou « Definition of done », en titre, en gras ou seule sur sa ligne. Un critère par scénario Gherkin, par élément de liste, sinon par ligne ; 50 au plus. Sans section, le volet montre la description.
+- **Critères** : section « Critères d'acceptation », « Critères de recette », « Acceptance criteria » ou « Definition of done », en titre, en gras ou seule sur sa ligne. Un critère par scénario Gherkin, par élément de liste, par ligne de tableau, sinon par ligne de texte ; 50 au plus. Plusieurs sections : celle en Gherkin l'emporte. Sans section : un bloc Gherkin, un tableau avec une colonne « Résultat attendu », ou le « Résultat attendu » d'un bug avec ses étapes de reproduction. Sinon, le volet montre la description. Le skill [`ticket-recettable`](../skills/ticket-recettable/SKILL.md) décrit ce format.
+- **Liste** : par groupes, ce qui attend le testeur d'abord (réponses reçues, en cours, à retester, à tester, en attente, bugs, validés), et par pages de 20. « En cours » : des critères sont déjà jugés. Seul ce testeur le voit, dans son navigateur.
 - **Colonnes** (`target.review`, dans le hub ou l'app) : `status` (défaut `in_review`), `validatedStatus` (défaut `done`), `bugStatus` (défaut `reopenStatus`, sinon `todo`). `false` laisse le ticket en place. `projectId` est requis. Une colonne choisie par l'app doit figurer dans `appTarget.reviewStatuses`, ou être celle du hub.
 - **État partagé** : gardé dans les métadonnées de l'issue (`snapticket_review` et `snapticket_review_info`), donc commun à tous les testeurs et conservé au redémarrage du hub.
-- **Agent** : question et bug mentionnent l'agent ou l'équipe en charge du ticket, sinon `agentId`. Une question suivante répond dans la même discussion. Une validation ne réveille personne. Le changement de colonne après un bug ne relance pas l'agent, déjà appelé par le commentaire.
+- **Agent** : question, réponse et bug mentionnent l'agent ou l'équipe en charge du ticket, sinon le dernier agent à y avoir écrit, sinon `agentId`. C'est vrai pour tous les testeurs ; `allowUnverifiedAgent: false` dans le hub le réserve aux auteurs vérifiés. Pour un bug, la consigne demande de vérifier, de corriger s'il est réel, puis de remettre le ticket dans la colonne `status`. Une réponse continue la même discussion. Une validation ne réveille personne. Le changement de colonne après un bug ne relance pas l'agent, déjà appelé par le commentaire.
 - **Bug hors ligne** : il attend dans le navigateur, comme un retour. Session expirée : il repart à la prochaine connexion. Ticket sorti de la recette entre-temps : il devient un ticket normal.
-- **Limites** : 100 tickets de la colonne, et 50 par état déjà recetté, du plus récent.
+- **Limites** : 500 tickets de la colonne, et 200 par état déjà recetté, du plus récent.
 
 **Hors ligne.** Si le serveur est injoignable (réseau, 429, 502, 503, 504), le retour et sa capture sont gardés dans le navigateur (IndexedDB) :
 - ils sont renvoyés au prochain chargement, au retour du réseau, puis toutes les minutes ;
 - 20 retours et 7 jours au plus ;
 - aucun doublon possible, grâce à l'identifiant du rapport.
 
-Les commentaires, validations et réouvertures d'un testeur non vérifié ne déclenchent jamais d'agent.
+Hors du cahier de recette, les commentaires, validations et réouvertures d'un testeur non vérifié ne déclenchent jamais d'agent.
 
 ## Multica
 
@@ -368,7 +374,7 @@ Les commentaires, validations et réouvertures d'un testeur non vérifié ne dé
 
 Chaque ligne se modifie par projet : `target.routing.bug = { status, priority, assignAgent, runAgent, labels }`, dans le hub ou dans le `snapticket.config.json` de l'app (les deux sont fusionnés champ par champ).
 
-**L'agent n'est jamais assigné pour un auteur non vérifié.** Le texte d'un ticket peut contenir des consignes écrites par n'importe qui. `allowUnverifiedAgent: true` lève cette règle : à réserver aux apps que seule l'équipe peut ouvrir. En tête de chaque ticket, un avertissement rappelle à l'agent que le contenu est une donnée à analyser.
+**Un nouveau ticket n'est jamais assigné à l'agent pour un auteur non vérifié.** Son texte peut contenir des consignes écrites par n'importe qui. Le cahier de recette, réservé à l'équipe, appelle l'agent pour tous. `allowUnverifiedAgent: true` lève la règle partout, `false` l'étend au cahier de recette. `true` est à réserver aux apps que seule l'équipe peut ouvrir. En tête de chaque ticket, un avertissement rappelle à l'agent que le contenu est une donnée à analyser.
 
 Les labels `bug`, `improvement`, `idea` et `question` sont retrouvés par leur nom, s'ils existent dans Multica. La capture est jointe à l'issue. Si le dépôt échoue, le ticket part quand même, avec une note.
 
@@ -448,4 +454,5 @@ Par défaut, la transformation est désactivée sur un build de production : les
 - Dictée transcrite par le hub : la qualité et la vitesse dépendent du modèle Whisper et du CPU du hub. Le découpage sur les silences suppose un micro raisonnablement calme ; un bruit continu est appris comme fond en 3 s environ.
 - L'historique (console, requêtes, étapes) suit l'onglet pendant 15 minutes, rechargements compris, mais pas un nouvel onglet.
 - `fileStore` suppose un seul processus qui écrit le fichier : une instance de hub par dossier de données.
-- Les doublons ne sont cherchés que parmi les tickets créés par Snapticket.
+- Hors de Multica, on n'ajoute un retour qu'à un ticket créé par Snapticket.
+- La limite d'envois affichée est celle du hub à l'ouverture du formulaire : un autre testeur derrière la même adresse peut la consommer entre-temps.
