@@ -57,7 +57,7 @@ describe("acceptanceCriteria", () => {
       `## Critères d'acceptation\n### Scénario : Connexion\n${list}\n### Scénario : Déconnexion\n${list}`,
       `## Critères d'acceptation\n## Scénario : Connexion\n${list}\n## Scénario : Déconnexion\n${list}\n## Notes\n- non`,
       `**Critères d'acceptation**\n**Scénario : Connexion**\n${plain}\n\n**Scénario n°2 : Déconnexion**\n${plain}\n**Notes**\nnon`,
-      `## Critères d'acceptation\n- **Scénario** : Connexion\n  ${list.replace("\n", "\n  ")}\n- **Scénario** : Déconnexion\n${list}`,
+      `## Critères d'acceptation\n- **Scénario** : Connexion\n  ${list.replaceAll("\n", "\n  ")}\n- **Scénario** : Déconnexion\n${list}`,
     ]) {
       expect(acceptanceCriteria(md), md).toEqual(both);
     }
