@@ -26,6 +26,7 @@
 | `theme` | `"light"` | `"light"`, `"dark"`, ou `"auto"` pour suivre le système. |
 | `accentColor`, `cssVars` | | Couleur principale, et variables CSS `--st-*` pour reprendre la charte (voir plus bas). |
 | `launcher` | `true` | `false` pour ouvrir le widget depuis votre propre bouton, avec `open()`. |
+| `login` | `false` | Demande de se connecter avec Multica avant tout retour. À activer avec `projects.<clé>.login` dans le hub, qui refuse les retours sans connexion quoi que dise cette option. Voir [Se connecter avec Multica](../README.md#se-connecter-avec-multica). |
 | `movable` | `true` | L'utilisateur déplace les boutons, le panneau de recette et la dictée en les glissant, ou aux flèches depuis la poignée. Le panneau de recette s'étire aussi par ses côtés et par le bas (Maj + flèches au clavier) ; le déplacer ne change pas sa taille. Double-clic sur la poignée : position et taille d'origine. Tout est retenu dans son navigateur. `false` pour tout figer. |
 | `hotkey` | `"alt+shift+s"` | `mod` = Cmd sur macOS, Ctrl ailleurs. `false` pour désactiver. |
 | `screenshot`, `console`, `network`, `steps` | `true` | Capture, erreurs console, requêtes en échec et étapes de reproduction. |
@@ -62,7 +63,7 @@ Pour passer l'utilisateur ou des callbacks, chargez le script sans `data-endpoin
 
 `snapticket.config.json` garde dans le code de l'app tout ce qui ne change pas d'un environnement à l'autre : même forme que les options de `init()`, sans les fonctions. Exemple complet : [README](../README.md#config-dans-le-projet).
 
-- **Clés lues** : `project`, `env`, `release`, `locale`, `position`, `offset`, `accentColor`, `theme`, `cssVars`, `zIndex`, `launcher`, `movable`, `hotkey`, `askReporter`, `types`, `screenshot`, `console`, `network`, `steps`, `captureDelay`, `maxCaptures`, `review`, `dictation`, `mask`, `target`. `$schema` est ignoré.
+- **Clés lues** : `project`, `env`, `release`, `locale`, `position`, `offset`, `accentColor`, `theme`, `cssVars`, `zIndex`, `launcher`, `movable`, `hotkey`, `askReporter`, `login`, `types`, `screenshot`, `console`, `network`, `steps`, `captureDelay`, `maxCaptures`, `review`, `dictation`, `mask`, `target`. `$schema` est ignoré.
 - **Restent dans le code** : `endpoint`, `credentials`, `headers`, `user` et `nonce`, avec l'activation (variable d'environnement, balise ajoutée en préprod). Présentes dans le fichier, elles sont ignorées avec un avertissement, comme une clé inconnue.
 - **`data-config="/snapticket.config.json"`** : le widget télécharge le fichier sur l'origine de la page seulement, redirections comprises. Une autre origine est refusée sans être contactée. Les `data-*` de la balise l'emportent ; `dictation` et `offset` sont fusionnés champ par champ.
 - **Erreur** (réseau, HTTP, JSON invalide, valeur du mauvais type, `project` manquant) : un message dans la console, aucun widget, aucune exception dans la page.
@@ -172,6 +173,7 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `projects.<clé>.appTarget.reviewStatuses` | | Colonnes dont l'app peut montrer les tickets dans le [cahier de recette](#cahier-de-recette). Sans elle, seule la colonne de `target.review` écrite dans le hub est lisible. |
 | `projects.<clé>.allowUnverifiedReview` | `true` | [Cahier de recette](#cahier-de-recette) ouvert sans vérifier l'auteur, puisque le hub ne répond qu'au réseau interne. `false` exige un auteur vérifié ; c'est le défaut avec `origins: ["*"]`, où n'importe quel site ouvert depuis le réseau interne lirait les tickets. Leurs questions et bugs appellent l'agent, sauf avec `allowUnverifiedAgent: false`. |
 | `projects.<clé>.jwt` | | Même forme que `jwt`, mais propre à ce projet : il n'accepte que ce jeton, et l'auteur y est toujours exigé. Sans `jwksUrl`, le secret est dans `SNAPTICKET_JWT_SECRET_<CLÉ>` ; avec, donnez une `audience` différente à chaque projet. À utiliser dès que [plusieurs apps](../README.md#plusieurs-apps-sur-un-même-hub) partagent le hub. Refusé sur `"*"`. |
+| `projects.<clé>.login` | | `{ callbackUrl }` : connexion obligatoire avec un compte Multica membre du workspace, en plus de `jwt` ou `cloudflareAccess`. `callbackUrl` est l'adresse de `/v1/reports` vue du navigateur, en https (ou sur localhost). Refusé avec un autre outil que Multica, et avec `origins: ["*"]`. |
 | `maxScreenshots` | `5` | Captures par retour, de 1 à 20. |
 | `maxConcurrent` | `16` | Retours traités en même temps ; au-delà, `503` et le widget réessaie. Environ 20 Mo de mémoire par retour en cours au pire : `8` pour un conteneur limité à 256 Mo. |
 | `dataDir` | | Dossier où le hub écrit la mémoire des tickets (`tickets.jsonl`). Sans lui, doublons et « Mes retours » repartent de zéro à chaque redémarrage. L'image Docker utilise `/data`. Ignoré en mode memory. |
@@ -179,6 +181,7 @@ Configuration : un fichier JSON (`SNAPTICKET_CONFIG=chemin`) ou son contenu (`SN
 | `locale` | `"en"` | Langue des tickets. |
 | `cloudflareAccess` | | `{ teamDomain, audience }` : auteur vérifié par le JWT Cloudflare Access. |
 | `jwt` | | `{ audience, issuer?, jwksUrl? }` : auteur vérifié par un jeton signé, envoyé dans `Authorization: Bearer …` (option `headers` du widget). Avec `jwksUrl` (et `issuer`, alors obligatoire) : jeton d'un SSO, signature asymétrique. Sans : jeton HS256 signé par le back de l'app avec `SNAPTICKET_JWT_SECRET`. Le jeton doit porter `exp`, l'audience, et `email` ou `name`. Voir [Vérifier les auteurs](../README.md#vérifier-les-auteurs). |
+| `login` | | `{ sessionHours }` : durée d'une connexion avec Multica. Défaut : 168 (7 jours), 2160 au plus. Les connexions survivent à un redémarrage avec `dataDir`. |
 | `requireIdentity` | `false` | Refuse toute requête sans auteur vérifié : retours, doublons, commentaires, « Mes retours », dictée (`401`). Demande `jwt` ou `cloudflareAccess`. |
 | `discussion` | `{ perHour: 30, perTicket: 10, unanswered: 3 }` | Garde-fous des questions et réponses de la recette, qui appellent un agent : par heure et par testeur, sur un même ticket, et d'affilée sans réponse (tous testeurs confondus ; oubliés après une heure). Le volet affiche ce qui reste. Les bugs comptent dans `rateLimit`, les validations dans `lookupRateLimit`. `false` les désactive. |
 | `rateLimit` | 30 / heure | `{ max, windowMs }` par IP et par projet, ou `false`. Derrière `"*"`, chaque nom de projet a son compteur, et toutes ces apps partagent en plus, par IP, un plafond de 10 fois la limite : changer de nom ne la contourne pas. Le formulaire affiche les envois restants ; au-delà, le retour est gardé dans le navigateur et part tout seul. |
@@ -304,7 +307,7 @@ Le navigateur n'envoie pas d'`Origin` avec un `GET` vers sa propre origine : le 
 Dans un autre langage, la route doit :
 1. **vérifier la session**, et répondre `401` sinon. C'est elle qui protège le hub d'Internet ;
 2. transmettre `POST` et `GET` de `/v1/reports`, avec leur query (`project`, `action`), et `GET /snapticket.js`, qui peut rester sans session ;
-3. passer le corps tel quel (10 Mo au plus), avec `Content-Type`, `Origin`, `X-Snapticket-Key`, `X-Snapticket-Attempt`, `X-Snapticket-Lang`, et l'en-tête d'identité s'il y en a un. Un `GET` sans `Origin` : ajouter celle de l'app ;
+3. passer le corps tel quel (10 Mo au plus), avec `Content-Type`, `Origin`, `X-Snapticket-Key`, `X-Snapticket-Session`, `X-Snapticket-Attempt`, `X-Snapticket-Lang`, et l'en-tête d'identité s'il y en a un. Un `GET` sans `Origin` : ajouter celle de l'app ;
 4. mettre l'adresse du testeur dans `X-Snapticket-Client-Ip`, avec `"trustProxy": true` dans le hub, et **ne pas recopier** `X-Forwarded-For` et les autres en-têtes d'adresse ;
 5. rendre le statut, le corps, `Content-Type`, `ETag`, `Cache-Control` et `Retry-After`.
 

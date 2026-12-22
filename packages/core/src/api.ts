@@ -50,7 +50,7 @@ export function generateKey(): string | undefined {
   }
 }
 
-export type Action = "search" | "limits" | "mine" | "validate" | "reopen" | "voice" | "transcribe" | "transcribe-live" | "review" | "review-ticket" | "review-validate" | "review-question";
+export type Action = "login" | "login-finish" | "logout" | "search" | "limits" | "mine" | "validate" | "reopen" | "voice" | "transcribe" | "transcribe-live" | "review" | "review-ticket" | "review-validate" | "review-question";
 
 export function actionUrl(endpoint: string, project: string, action: Action): string {
   const base = reportUrl(endpoint, project);
@@ -112,7 +112,12 @@ export interface ApiContext {
   /** En-têtes de l'option headers, réévalués à chaque appel (jeton frais). */
   headers: () => Promise<HeadersInit | undefined>;
   credentials?: RequestCredentials;
+  /** Le serveur demande de se connecter (session absente ou expirée). */
+  onLoginRequired?: () => void;
 }
+
+/** Réponse d'un projet qui demande la connexion, à distinguer d'une session de l'app expirée. */
+export const LOGIN_REQUIRED = "Login required";
 
 interface CallOptions {
   method?: "GET" | "POST";
@@ -154,6 +159,7 @@ export async function call(ctx: ApiContext, action: Action, options: CallOptions
     const payload: unknown = await res.json().catch(() => null);
     if (!res.ok) {
       const error = (payload as { error?: unknown } | null)?.error;
+      if (res.status === 401 && error === LOGIN_REQUIRED) ctx.onLoginRequired?.();
       throw new ApiError(typeof error === "string" ? error : `HTTP ${res.status}`, res.status, retryDelayOf(payload), quotaOf(payload));
     }
     return payload;

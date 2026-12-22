@@ -15,6 +15,7 @@ import {
   type Action,
   type ApiContext,
   type VoiceSupport,
+  LOGIN_REQUIRED,
 } from "./api";
 import { captureViewport, preloadCapture, type Screenshot } from "./capture";
 import { acquireRecorder, collectEnvironment, redactUrl, type Recorder } from "./context";
@@ -25,6 +26,7 @@ import { messages, resolveLocale, type Messages } from "./i18n";
 import { cleanMetadata, clip, LIMITS } from "./limits";
 import { buildMask } from "./mask";
 import { keepOnTop, type Layers } from "./layer";
+import { createLoginGate, type LoginGate } from "./login";
 import { isRetryable, startOutbox, type OutboxRunner } from "./outbox";
 import { shieldEvents } from "./shield";
 import { tooltips } from "./tooltip";
@@ -218,6 +220,8 @@ export class Widget {
   /** Nonce CSP pour les feuilles de style en balise <style> (navigateurs sans adoptedStyleSheets). */
   private readonly nonce: string | undefined;
   private readonly api: ApiContext;
+  /** Connexion avec le compte de l'outil de tickets. */
+  private readonly login: LoginGate;
   private readonly outbox: OutboxRunner;
   /** Top layer : au-dessus des modales, popovers et plein écran de l'app. */
   private readonly layers: Layers;
@@ -362,7 +366,18 @@ export class Widget {
       project: options.project,
       credentials: options.credentials,
       headers: () => this.userHeaders(),
+      onLoginRequired: () => this.loginRequired(),
     };
+    this.login = createLoginGate({
+      root: this.root,
+      required: options.login === true,
+      api: this.api,
+      t: this.t,
+      onChange: () => this.loginChanged(),
+      onClose: () => {
+        if (this.state === "idle") this.launcher?.focus?.({ preventScroll: true });
+      },
+    });
 
     // Sous <html> et non <body> : les routeurs qui remplacent le body (Turbo, Astro, htmx) ne l'emportent pas,
     // et les modales qui masquent les enfants du body (aria-hidden) ne le cachent pas.
@@ -428,8 +443,11 @@ export class Widget {
     });
     if (this.launcher) {
       this.mineTimer = setTimeout(() => {
-        void this.refreshBadge();
-        void this.refreshReviewCount();
+        void this.login.check().then(() => {
+          if (this.login.needed) return;
+          void this.refreshBadge();
+          void this.refreshReviewCount();
+        });
       }, MINE_CHECK_DELAY_MS);
     }
     if (this.canReview) this.claimReview();
@@ -460,6 +478,11 @@ export class Widget {
 
   open(mode: OpenMode = "select") {
     if (this.destroyed || this.state !== "idle") return;
+    if (this.login.needed) {
+      this.layers.sync();
+      this.login.show(() => this.open(mode));
+      return;
+    }
     // Retiré par la page, ou une modale ouverte entre-temps : remis à sa place, au-dessus.
     this.layers.sync();
     const active = document.activeElement;
@@ -556,6 +579,7 @@ export class Widget {
 
   destroy() {
     this.destroyed = true;
+    this.login.close();
     this.idleListeners.clear();
     // Retour mis de côté : le prochain widget du même projet le reprend (update(), nouvel init).
     if (this.parked) {
@@ -1060,8 +1084,9 @@ export class Widget {
       draft.description = description.value;
     });
 
-    const askReporter = this.options.askReporter !== false && !this.user?.email && !this.user?.name;
-    const reporterRow = askReporter ? this.renderReporterFields(draft) : null;
+    const account = this.login.user?.name ?? this.login.user?.email;
+    const askReporter = this.options.askReporter !== false && !account && !this.user?.email && !this.user?.name;
+    const reporterRow = askReporter ? this.renderReporterFields(draft) : account ? this.renderAccount(account) : null;
 
     // Le testeur voit ce qui part : le compte exact, et le détail s'il le demande.
     const technical = technicalChoice(t, this.recorder, draft.technical, (checked) => {
@@ -1359,6 +1384,28 @@ export class Widget {
       h("span", {}, t.dictationField),
       text,
       h("small", { class: "field-note" }, t.dictationMeta(dictation.engine, `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`)),
+    );
+  }
+
+  private renderAccount(name: string): HTMLElement {
+    const t = this.t.login;
+    return h(
+      "p",
+      { class: "account" },
+      icon(ICONS.user),
+      h("span", {}, t.as(name)),
+      h(
+        "button",
+        {
+          class: "link",
+          type: "button",
+          onclick: () => {
+            this.login.logout();
+            this.login.show();
+          },
+        },
+        t.logout,
+      ),
     );
   }
 
@@ -1967,6 +2014,11 @@ export class Widget {
       if (!stillSending()) return;
       this.state = "editing";
       setSending(false);
+      if (err instanceof SubmitError && err.status === 401 && err.message === LOGIN_REQUIRED) {
+        showError(error, t.login.expired);
+        this.loginRequired();
+        return;
+      }
       const status = err instanceof SubmitError && err.status ? ` (${err.status})` : "";
       const gone = err instanceof SubmitError && err.status === 404 && (draft.review ? t.review.gone : draft.duplicate && t.targetGone);
       showError(error, waitMs ? t.limit.refused(minutes(waitMs)) : gone || `${t.error}${status}`);
@@ -2034,7 +2086,20 @@ export class Widget {
 
   /** En-têtes de l'option headers (réévalués à chaque appel : jeton frais). */
   private async userHeaders(): Promise<HeaderMap | undefined> {
-    return typeof this.options.headers === "function" ? await this.options.headers() : this.options.headers;
+    const own = typeof this.options.headers === "function" ? await this.options.headers() : this.options.headers;
+    return { ...own, ...this.login.headers() };
+  }
+
+  /** Session absente ou expirée : redemandée tout de suite si le testeur est en train de faire quelque chose. */
+  private loginRequired() {
+    this.login.expire();
+    if (this.state !== "idle" && !this.destroyed) this.login.show();
+  }
+
+  private loginChanged() {
+    if (this.destroyed || this.login.needed) return;
+    // Les retours refusés faute de connexion peuvent repartir.
+    void this.outbox?.flush(true);
   }
 
   /** En-têtes de l'envoi : ceux de l'app, plus la clé du testeur. */
@@ -2098,6 +2163,13 @@ export class Widget {
 
   /** Raccourci, Échap et touches de défilement. Renvoie true si la touche est consommée (arrêtée ici). */
   private onKey(e: KeyboardEvent): boolean {
+    if (this.login.shown) {
+      if (e.key !== "Escape") return false;
+      e.preventDefault();
+      e.stopPropagation();
+      this.login.close();
+      return true;
+    }
     // Le raccourci ne se déclenche pas pendant une saisie (champ de la page ou du formulaire) : Alt+Maj+S
     // tape un caractère sur macOS, et fermer le formulaire ferait perdre le brouillon.
     if (this.matchesHotkey?.(e) && !isEditable(e.composedPath?.()[0] ?? e.target)) {

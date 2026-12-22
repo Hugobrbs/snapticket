@@ -82,6 +82,9 @@ const TARGETS = {
 
 export type ProviderName = keyof typeof TARGETS;
 
+/** Adresse d'écoute joignable depuis cette machine seulement. */
+const isLoopback = (host: string) => host === "localhost" || host === "::1" || /^127\./.test(host);
+
 const Jwt = z
   .strictObject({
     audience: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
@@ -127,11 +130,26 @@ const Project = z.object({
    * SNAPTICKET_JWT_SECRET_<CLÉ> (mon-app : SNAPTICKET_JWT_SECRET_MON_APP).
    */
   jwt: Jwt.optional(),
+  /**
+   * Connexion obligatoire avec un compte Multica, membre du workspace : l'auteur est alors ce compte. En plus de
+   * jwt et cloudflareAccess s'ils sont là. callbackUrl : l'adresse de /v1/reports vue du navigateur (celle du
+   * relais dans le back de l'app), où Multica renvoie après la connexion.
+   */
+  login: z
+    .strictObject({
+      callbackUrl: z.url().refine((url) => {
+        const { protocol, hostname, hash } = new URL(url);
+        return !hash && (protocol === "https:" || (protocol === "http:" && isLoopback(hostname.replace(/^\[|\]$/g, ""))));
+      }, "https obligatoire, sauf sur localhost"),
+    })
+    .optional(),
 });
 
 const Config = z
   .object({
     locale: z.enum(["fr", "en"]).default("en"),
+    /** Connexion des testeurs avec Multica (projects.<clé>.login). sessionHours : durée d'une session, 7 jours par défaut. */
+    login: z.strictObject({ sessionHours: z.number().positive().max(24 * 90).optional() }).optional(),
     /** Outil de tickets. memory : tickets gardés en mémoire et visibles sur /tickets (essais locaux). */
     provider: z.enum(["multica", "github", "gitlab", "jira", "linear", "memory"]).default("multica"),
     multica: z.object({ apiUrl: z.url(), workspace: z.string().min(1), webUrl: z.url().optional() }).optional(),
@@ -252,16 +270,13 @@ export type HubConfig = z.infer<typeof Config> & {
   providerHeaders: Record<string, string>;
 };
 
-/** Adresse d'écoute joignable depuis cette machine seulement. */
-const isLoopback = (host: string) => host === "localhost" || host === "::1" || /^127\./.test(host);
-
 /** appTarget sans liste de projets : l'app vise tout ce que le jeton atteint. */
 const targetsAnyProject = (appTarget: HubConfig["projects"][string]["appTarget"]) =>
   appTarget === true || (typeof appTarget === "object" && !appTarget.projectIds);
 
 /** Auteur exigé pour ce projet : partout, ou parce qu'il a son propre jeton. */
 const needsAuthor = (config: Pick<HubConfig, "requireIdentity">, project: HubConfig["projects"][string]) =>
-  config.requireIdentity || !!project.jwt;
+  config.requireIdentity || !!project.jwt || !!project.login;
 
 /** Variable d'environnement du secret d'un projet : mon-app → SNAPTICKET_JWT_SECRET_MON_APP. */
 const projectSecretEnv = (key: string) => `SNAPTICKET_JWT_SECRET_${key.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`;
@@ -291,7 +306,7 @@ export function configWarnings(config: HubConfig): string[] {
     warnings.push("pas de dataDir : doublons et « Mes retours » sont oubliés à chaque redémarrage");
   }
   for (const [name, project] of Object.entries(config.projects)) {
-    const verified = Boolean(project.jwt || config.cloudflareAccess || config.jwt);
+    const verified = Boolean(project.jwt || project.login || config.cloudflareAccess || config.jwt);
     if (project.origins?.includes("*")) {
       warnings.push(
         name === "*"
@@ -365,6 +380,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
     throw new Error("requireIdentity demande jwt ou cloudflareAccess, pour vérifier l'auteur");
   }
   const jwtSecret = config.jwt && !config.jwt.jwksUrl ? readJwtSecret(env, "SNAPTICKET_JWT_SECRET", "jwt") : undefined;
+
+  for (const [name, project] of Object.entries(config.projects)) {
+    if (!project.login) continue;
+    if (config.provider !== "multica") throw new Error(`projects.${name}.login : la connexion ne marche qu'avec Multica`);
+    if (project.origins?.includes("*")) throw new Error(`projects.${name}.login est incompatible avec origins ["*"] : listez les adresses de recette`);
+  }
 
   // Un secret par projet. Deux projets au même secret n'en font qu'un : chacun pourrait signer pour l'autre.
   const projectJwtSecrets: Record<string, string> = {};

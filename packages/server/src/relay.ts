@@ -46,9 +46,10 @@ const GET_ACTIONS = new Set(["mine", "voice", "limits"]);
 // x-snapticket-key : clé du testeur (Mes retours, validation) ; le hub ne garde que son empreinte.
 // x-snapticket-attempt : numéro d'essai du widget (renvoi) ; le hub ignore une valeur invalide.
 // x-snapticket-lang : langue d'un passage dicté.
+// x-snapticket-session : connexion du testeur avec l'outil de tickets (login), vérifiée par le hub.
 // Le corps part tel quel (multipart compris : toutes les parts "screenshot", avec la frontière du content-type).
-const REQUEST_HEADERS = ["content-type", "origin", "x-snapticket-key", "x-snapticket-attempt", "x-snapticket-lang"];
-const RESPONSE_HEADERS = ["content-type", "cache-control", "etag", "retry-after"];
+const REQUEST_HEADERS = ["content-type", "origin", "x-snapticket-key", "x-snapticket-session", "x-snapticket-attempt", "x-snapticket-lang"];
+const RESPONSE_HEADERS = ["content-type", "content-security-policy", "cache-control", "etag", "retry-after"];
 
 function refererOrigin(request: Request): string | undefined {
   const referer = request.headers.get("referer") ?? "";

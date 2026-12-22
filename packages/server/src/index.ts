@@ -28,6 +28,8 @@ export {
 } from "./schema";
 export { imagesOf } from "./types";
 export { cloudflareAccess, type CloudflareAccessOptions } from "./auth/cloudflare-access";
+export { multicaLogin, MulticaLoginError, type MulticaLoginOptions } from "./auth/multica-login";
+export { createLogin, type LoginOptions, type LoginProvider, type LoginStorage, type LoginUser } from "./login";
 export { jwtIdentity, MIN_JWT_SECRET_BYTES, type JwtIdentityOptions } from "./auth/jwt";
 export {
   multica,

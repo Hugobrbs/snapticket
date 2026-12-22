@@ -20,6 +20,7 @@ import {
 } from "@snapticket/server";
 import { fileStore } from "@snapticket/server/file-store";
 import type { HubConfig } from "./config";
+import { loginOptions } from "./login";
 import { viewer } from "./viewer";
 
 /** Outil de tickets choisi par la configuration. Le secret vient de l'environnement (config.token). */
@@ -111,6 +112,7 @@ export function createHub(config: HubConfig, provider?: Provider<unknown>) {
     ...(config.dataDir && config.provider !== "memory" && { store: fileStore(join(config.dataDir, "tickets.jsonl")) }),
     // L'adaptateur Node pose l'IP (socket, saut du proxy de confiance ou ipHeader) : c'est elle qui compte.
     ...identification(config),
+    ...loginOptions(config),
     // Dictée transcrite par whisper-server, à côté du hub : le son n'y passe que le temps de la requête.
     ...(config.transcription && { transcription: transcriptionOptions(config.transcription) }),
   });

@@ -876,6 +876,49 @@ textarea.input { border-radius: calc(var(--st-control-radius) + 2px); min-height
   .none .btn.add:hover svg { transform: scale(1.1) rotate(90deg); }
 }
 
+/* Connexion avec l'outil de tickets -------------------------------------------- */
+.login-backdrop { z-index: 2; }
+.dialog.login { position: relative; align-items: center; gap: 8px; width: min(400px, 100%); padding: 36px 28px 24px; overflow: auto; text-align: center; }
+.login .icon-btn { position: absolute; top: 12px; right: 12px; }
+.login p { margin: 0; font-size: 14px; line-height: 21px; color: var(--st-muted); text-wrap: pretty; }
+.login p.error { margin-top: 8px; font-size: 13px; line-height: 19px; color: var(--st-danger-text); }
+.login .btn.primary { width: 100%; margin-top: 16px; }
+.login > * { animation: st-rise 0.45s var(--st-ease) both; }
+.login > .icon-btn { animation: none; }
+.login > h2 { animation-delay: 60ms; }
+.login > p { animation-delay: 110ms; }
+.login > .btn { animation-delay: 160ms; }
+.login-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  margin-bottom: 8px;
+  border-radius: 50%;
+  background: var(--st-accent-soft);
+  color: var(--st-accent-text);
+}
+.login-mark svg { width: 26px; height: 26px; }
+.login-mark::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  padding: 2px;
+  border-radius: 50%;
+  background: conic-gradient(transparent 40%, var(--st-ai-c), var(--st-ai-a));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: st-spin 4s linear infinite;
+}
+.login:has([aria-busy="true"]) .login-mark::before { animation-duration: 1.1s; }
+.account { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--st-muted); }
+.account svg { flex-shrink: 0; width: 15px; height: 15px; }
+.account span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account .link { flex-shrink: 0; padding: 4px 0; border: 0; background: none; color: var(--st-accent-text); font: inherit; font-weight: 500; cursor: pointer; }
+.account .link:hover { text-decoration: underline; }
+
 /* Confirmation ---------------------------------------------------------------- */
 .toast {
   position: fixed;

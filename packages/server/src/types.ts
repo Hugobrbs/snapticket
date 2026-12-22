@@ -308,4 +308,9 @@ export interface ProjectConfig<TTarget = unknown> {
    * sans elle, il suffirait de ne rien prouver pour écrire dans ce projet.
    */
   identify?: (request: Request) => Identity | null | undefined | Promise<Identity | null | undefined>;
+  /**
+   * Connexion obligatoire avec le compte de l'outil de tickets (option login du handler), en plus de identify s'il
+   * est là. callbackUrl : adresse de l'endpoint vue du navigateur (celle du relais, ou du hub), où l'outil renvoie.
+   */
+  login?: { callbackUrl: string };
 }

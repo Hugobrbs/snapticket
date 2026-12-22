@@ -610,3 +610,34 @@ describe("dictée transcrite par le hub", () => {
     expect(await checkTranscription("http://whisper:8080")).toMatch(/injoignable sur whisper:8080/);
   });
 });
+
+describe("connexion avec Multica (projects.<clé>.login)", () => {
+  const config = (login: unknown, extra: Record<string, unknown> = {}, project: Record<string, unknown> = {}) =>
+    loadConfig({
+      MULTICA_TOKEN: "mul_test",
+      GITHUB_TOKEN: "t",
+      SNAPTICKET_CONFIG_JSON: JSON.stringify({
+        multica: { apiUrl: "https://api.multica.test", workspace: "acme" },
+        projects: { app: { origins: ["https://recette.test"], target: { projectId: PROJECT }, login, ...project } },
+        ...extra,
+      }),
+    });
+
+  it("exige la connexion, sur tous les appels", async () => {
+    const hub = createHub(config({ callbackUrl: "https://api.test/v1/reports" }), memoryProvider({ baseUrl: "http://localhost" }) as Provider<unknown>);
+    const send = (query: string, init: RequestInit = {}) =>
+      hub(new Request(`https://hub.test/v1/reports?project=app${query}`, { ...init, headers: { origin: "https://recette.test", "content-type": "application/json" } }));
+    expect(await (await send("&action=login")).json()).toEqual({ required: true, provider: "Multica", user: null });
+    const refused = await send("", { method: "POST", body: JSON.stringify({ ...report, project: "app" }) });
+    expect([refused.status, await refused.json()]).toEqual([401, { error: "Login required" }]);
+  });
+
+  it("refuse une configuration dangereuse", () => {
+    const ok = { callbackUrl: "https://api.test/v1/reports" };
+    expect(() => config(ok)).not.toThrow();
+    expect(() => config({ callbackUrl: "http://localhost:8080/v1/reports" })).not.toThrow();
+    expect(() => config({ callbackUrl: "http://api.test/v1/reports" })).toThrow(/https obligatoire/);
+    expect(() => config(ok, {}, { origins: ["*"] })).toThrow(/incompatible avec origins/);
+    expect(() => config(ok, { provider: "github" }, { target: { owner: "a", repo: "b" } })).toThrow(/qu'avec Multica/);
+  });
+});

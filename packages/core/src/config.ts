@@ -56,6 +56,7 @@ export const FILE_OPTIONS: Record<keyof FileOptions, Check> = {
   movable: bool,
   hotkey: (value) => str(value) || value === false,
   askReporter: bool,
+  login: bool,
   types: (value) => Array.isArray(value) && each((type) => isObject(type) && str(type.id))(value),
   screenshot: bool,
   console: bool,

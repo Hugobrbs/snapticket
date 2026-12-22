@@ -227,6 +227,7 @@ Voici **toutes les options**. Seul `project` est obligatoire : le reste a une va
   },
 
   // Formulaire
+  "login": false,                  // true : se connecter avec Multica avant tout retour (avec projects.<clé>.login dans le hub)
   "askReporter": true,             // demande nom et e-mail quand l'app ne passe pas l'utilisateur
   "types": [                       // l'id sert au routage ; vos propres types sont permis
     { "id": "bug", "label": "Bug", "severity": true }, // severity : affiche le champ gravité
@@ -427,6 +428,28 @@ Donnez à chaque app son entrée dans `projects`, avec **son propre secret**. Sa
 - Le secret de chaque app est dans `SNAPTICKET_JWT_SECRET_<CLÉ>`, ici `SNAPTICKET_JWT_SECRET_APP_A` et `SNAPTICKET_JWT_SECRET_APP_B`. Le hub refuse de démarrer si deux apps ont le même.
 - Une entrée qui a son `jwt` n'accepte que lui, et l'auteur y est toujours exigé.
 - N'ajoutez pas d'entrée `"*"` : elle accueillerait aussi les apps que vous n'avez pas déclarées.
+
+### Se connecter avec Multica
+
+Avec Multica, vous pouvez exiger en plus que chaque testeur soit **membre de votre workspace**. Avoir accès à la préproduction ne suffit alors plus : au premier retour, le widget ouvre Multica, qui demande de se connecter (sauf si on l'est déjà), puis d'autoriser. Les tickets portent le nom de ce compte.
+
+1. Dans le hub, sur l'entrée du projet, l'adresse de `/v1/reports` **vue du navigateur** (celle du relais dans le back de l'app) :
+
+```json
+"app-a": {
+  "origins": ["https://preprod.app-a.fr"],
+  "jwt": { "audience": "snapticket" },
+  "login": { "callbackUrl": "https://api.preprod.app-a.fr/snapticket/v1/reports" }
+}
+```
+
+2. Dans le `snapticket.config.json` de l'app : `"login": true`.
+
+- Rien à créer dans Multica : le hub s'y enregistre à la première connexion, sous le nom « Snapticket ».
+- L'autorisation demandée est en lecture seule. Elle sert à savoir qui se connecte, puis elle est révoquée aussitôt.
+- Une connexion dure 7 jours (`login.sessionHours`). Une personne retirée du workspace perd l'accès en 5 minutes environ. Se déconnecter de Multica ne ferme pas la connexion à Snapticket : le formulaire a son propre « Se déconnecter ».
+- Il faut un Multica qui propose OAuth : `https://<api multica>/.well-known/oauth-authorization-server` doit répondre.
+- Un relais écrit à la main doit aussi transmettre l'en-tête `X-Snapticket-Session`.
 
 ## 5. Configuration complète du hub
 
