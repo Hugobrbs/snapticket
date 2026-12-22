@@ -110,8 +110,9 @@ test("dictée transcrite par le serveur : passages au fil de la parole, Terminer
 
   await pill(page).getByRole("button", { name: "Terminer" }).click();
   expect(await page.evaluate(() => window.__micStopped)).toBe(true); // micro rendu dès « Terminer »
-  await expect(pill(page).getByText("Joindre une partie de l'écran ?")).toBeVisible({ timeout: 35_000 });
-  await pill(page).getByRole("button", { name: "Sans capture" }).click();
+  const ready = page.getByRole("region", { name: "Dictée terminée" });
+  await expect(ready).toBeVisible({ timeout: 35_000 });
+  await ready.getByRole("button", { name: "Relire" }).click();
 
   const dialog = feedback(page);
   await expect(dialog).toBeVisible();

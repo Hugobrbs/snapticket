@@ -69,6 +69,7 @@ const dictate = (page: Page) => page.getByRole("button", { name: "Dicter" });
 const OPTIONAL_TITLE = "Facultatif : la dictée suffit";
 const say = (page: Page, text: string, isFinal = true) => page.evaluate(([t, f]) => window.__speech.say(t as string, f as boolean), [text, isFinal]);
 const pill = (page: Page) => page.getByRole("region", { name: "Dictée en cours" });
+const ready = (page: Page) => page.getByRole("region", { name: "Dictée terminée" });
 
 test.beforeEach(async ({ request }) => {
   await request.post("/__reset");
@@ -101,10 +102,12 @@ test("dicter, capturer pendant la dictée, terminer : le ticket a la dictée et 
   await say(page, "La masse salariale affiche NaN euros sur le tableau de bord.");
   await say(page, "Ça bloque la clôture du mois.");
   await pill(page).getByRole("button", { name: "Terminer" }).click();
+  await expect(ready(page).getByText("1 capture jointe")).toBeVisible();
+  await ready(page).getByRole("button", { name: "Relire" }).click();
 
   const dialog = feedback(page);
   await expect(dialog).toBeVisible();
-  await expect(pill(page)).toHaveCount(0);
+  await expect(ready(page)).toHaveCount(0);
   expect(await page.evaluate(() => window.__speech.stopped)).toBe(true);
   // Titre facultatif et laissé vide : la dictée suffit, l'agent l'écrira.
   await expect(dialog.getByPlaceholder(OPTIONAL_TITLE)).toHaveValue("");
@@ -128,7 +131,7 @@ test("dicter, capturer pendant la dictée, terminer : le ticket a la dictée et 
   expect(ticket!.markdown).toContain("Pas de description écrite");
 });
 
-test("dicter sans capture : la question, « Sans capture », un ticket sans image", async ({ page, request }) => {
+test("tout à la voix : dicter, une capture après coup, « Créer le ticket », sans formulaire", async ({ page, request }) => {
   await fakeSpeech(page);
   await page.goto("/");
   await dictate(page).click();
@@ -137,20 +140,19 @@ test("dicter sans capture : la question, « Sans capture », un ticket sans imag
   await expect(pill(page).getByText("Dictée en cours")).toBeVisible();
   await say(page, "Le menu des congés ne se ferme pas");
   await pill(page).getByRole("button", { name: "Terminer" }).click();
-  await expect(pill(page).getByText("Joindre une partie de l'écran ?")).toBeVisible();
-  await expect(pill(page).getByRole("button", { name: "Zone ou élément" })).toBeVisible();
-  await expect(pill(page).getByRole("button", { name: "Page entière" })).toBeVisible();
-  await pill(page).getByRole("button", { name: "Sans capture" }).click();
-
-  const dialog = feedback(page);
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByPlaceholder(OPTIONAL_TITLE)).toHaveValue("");
-  await expect(dialog.getByText("Aucune capture jointe")).toBeVisible();
-  await send(page);
+  await expect(ready(page).getByText("Sans capture")).toBeVisible();
+  await ready(page).getByRole("button", { name: "Amélioration" }).click();
+  await ready(page).getByRole("button", { name: "Ajouter une capture" }).click();
+  await page.getByRole("button", { name: "Page entière" }).click();
+  await expect(ready(page).getByText("1 capture jointe")).toBeVisible();
+  await page.waitForTimeout(450); // un clic trop rapide, juste après « Terminer », est ignoré
+  await ready(page).getByRole("button", { name: "Créer le ticket" }).click();
+  await expect(feedback(page)).toBeHidden();
   await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
   const [ticket] = await tickets(request);
-  expect(ticket!.captures).toEqual([]);
-  expect(ticket!.screenshots).toHaveLength(0);
+  expect(ticket!.title).toBe("[Amélioration] Retour dicté · /");
+  expect(ticket!.captures).toHaveLength(1);
+  expect(ticket!.screenshots).toHaveLength(1);
   expect(ticket!.dictation!.transcript).toBe("Le menu des congés ne se ferme pas");
 });
 

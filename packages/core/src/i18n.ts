@@ -77,6 +77,7 @@ export interface Messages {
   reporterEmail: string;
   send: string;
   sending: string;
+  creating: string;
   sent: (key?: string) => string;
   viewTicket: string;
   error: string;
@@ -288,6 +289,7 @@ const fr: Messages = {
   reporterEmail: "Votre e-mail",
   send: "Envoyer",
   sending: "Envoi…",
+  creating: "Création du ticket…",
   sent: (key) => (key ? `Ticket ${key} créé` : "Ticket créé"),
   viewTicket: "Voir",
   error: "L'envoi a échoué. Vos saisies sont conservées, réessayez.",
@@ -514,6 +516,7 @@ const en: Messages = {
   reporterEmail: "Your email",
   send: "Send",
   sending: "Sending…",
+  creating: "Creating the ticket…",
   sent: (key) => (key ? `Ticket ${key} created` : "Ticket created"),
   viewTicket: "Open",
   error: "Sending failed. Your input is kept, please retry.",
