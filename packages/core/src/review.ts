@@ -326,6 +326,8 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     const fill = (bar.firstElementChild as HTMLElement).style;
     fill.setProperty("--st-was", lastDone);
     fill.width = lastDone = `${(done / total) * 100}%`;
+    // Vide, la barre seule ne dit pas ce qu'elle mesure. Le lecteur d'écran a déjà la barre et le sous-titre.
+    const progress = h("div", { class: "review-progress" }, bar, h("span", { "aria-hidden": "true" }, `${done} / ${total}`));
     const chips = h(
       "div",
       { class: "review-filters", role: "group", "aria-label": r.filter },
@@ -350,7 +352,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     );
     const scroll = body.scrollTop;
     body.replaceChildren(
-      bar,
+      progress,
       chips,
       ...(shown.length ? groupsOf(shown) : [h("p", { class: "review-empty" }, r.emptyFilter)]),
       ...(shown.length > PAGE_SIZE ? [pager(shown.length)] : []),
