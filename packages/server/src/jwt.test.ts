@@ -32,6 +32,7 @@ describe("jwtIdentity : secret partagé", () => {
       new UnsecuredJWT(claims).setAudience("snapticket").setExpirationTime("2m").encode(),
       await token({}).sign(key()),
       await token({ email: "camille@acme.test", email_verified: false }).sign(key()),
+      await token({ email: "camille@acme.test", email_verified: "false" }).sign(key()),
     ];
     for (const bad of refused) expect(await identify(request(bad)), String(bad)).toBeNull();
     expect(await identify(request(await token().sign(key()), "Basic"))).toBeNull();

@@ -54,8 +54,9 @@ export function jwtIdentity(options: JwtIdentityOptions) {
     if (!token) return null;
     try {
       const { payload } = await verify(token);
-      // Une adresse que le SSO déclare non vérifiée ne prouve rien : n'importe qui a pu la saisir.
-      const email = typeof payload.email === "string" && payload.email_verified !== false ? payload.email : undefined;
+      // Une adresse que le SSO déclare non vérifiée ne prouve rien : n'importe qui a pu la saisir. Certains SSO
+      // l'écrivent en texte ("false"). Sans ce champ, l'adresse est acceptée : tous ne le donnent pas.
+      const email = typeof payload.email === "string" && [undefined, true, "true"].includes(payload.email_verified as boolean | string | undefined) ? payload.email : undefined;
       const name = typeof payload.name === "string" ? payload.name : undefined;
       if (!email && !name) return null;
       return { ...(email && { email }), ...(name && { name }), verified: true, via: "JWT" };

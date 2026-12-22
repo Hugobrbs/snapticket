@@ -80,6 +80,29 @@ describe("recherche et ajout à un ticket", () => {
     expect((await quiet.send({ duplicateOf: { ticketId: "1" } })).status).toBe(501);
   });
 
+  it("ticket supprimé dans l'outil depuis : 404, et le widget en fait un nouveau ticket", async () => {
+    const { memory, send } = setup();
+    const { body } = await send({ title: "Écran figé" });
+    memory.tickets.length = 0;
+    expect((await send({ duplicateOf: { ticketId: body.id } })).status).toBe(404);
+  });
+
+  it("des tickets terminés n'en cachent pas un ouvert", async () => {
+    const { memory, call, send } = setup();
+    await send({ title: "Export figé" });
+    for (let i = 0; i < 9; i++) await send({ title: "Export figé" });
+    for (const ticket of memory.tickets.slice(1)) ticket.status = "done";
+    expect((await call("search", { query: "export" })).body.matches).toEqual([expect.objectContaining({ key: "SNAP-1" })]);
+  });
+
+  it("outil sans projet où chercher : les tickets de Snapticket", async () => {
+    const memory = memoryProvider();
+    const provider = { ...memory, search: { ...memory.search!, enabled: () => false, find: async () => [] } };
+    const { call, send } = setup({ provider, project: { allowUnverifiedReview: true } });
+    await send({ title: "Écran figé" });
+    expect((await call("search", { query: "écran" })).body.matches).toHaveLength(1);
+  });
+
   it("auteur non vérifié : seuls les tickets créés par Snapticket, sauf si le serveur ouvre la recette", async () => {
     const provider = memoryProvider();
     const foreign = await provider.createTicket({ report: makeReport({ title: "Salaires confidentiels" }), target: {}, locale: "fr" });
@@ -106,6 +129,17 @@ describe("limite d'envois", () => {
     expect((await call("limits")).body.reports).toMatchObject({ remaining: 0 });
     expect((await setup({ rateLimit: false }).call("limits")).body).toEqual({ reports: null });
     expect((await call("limits", {})).status).toBe(405);
+  });
+
+  it("ne pas annoncer le projet dans l'URL ne donne pas un second compteur", async () => {
+    const handler = createSnapticketHandler({ provider: memoryProvider(), projects: { app: { target: {} } }, rateLimit: { max: 1, windowMs: 60_000 } });
+    const send = (query: string) => {
+      const form = new FormData();
+      form.set("report", JSON.stringify(makeReport({ project: "app", id: crypto.randomUUID() })));
+      return handler(new Request(`https://hub.test/${query}`, { method: "POST", body: form }));
+    };
+    expect((await send("?project=app")).status).toBe(201);
+    expect((await send("")).status).toBe(429);
   });
 
   it("derrière \"*\", c'est le plafond commun des apps qui compte s'il est plus bas", async () => {

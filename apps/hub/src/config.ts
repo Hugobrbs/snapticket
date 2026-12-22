@@ -308,6 +308,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
       throw new Error(`projects.${name}.target (${config.provider}) : ${z.prettifyError(result.error)}`);
     }
     project.target = result.data as Record<string, unknown>;
+    // Sans liste, seul l'hôte de la requête compterait : une page piégée dont le nom de domaine se met à pointer vers
+    // le hub (DNS rebinding) lirait les tickets depuis le navigateur d'un membre de l'équipe.
+    if (!project.origins?.length) throw new Error(`projects.${name}.origins est requis : les adresses de recette de l'app, par exemple ["https://preprod.mon-app.fr"]`);
     project.allowUnverifiedReview ??= !project.origins?.includes("*");
   }
 

@@ -38,6 +38,10 @@ const ITEM = /^(\s*)(?:[-*+]|\d{1,3}[.)])\s+(?:\[[ xX]\]\s+)?(\S.*)$/;
 const RULE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 /** Colonne d'un tableau qui porte le critère, d'après son en-tête. */
 const CRITERION = /crit[eè]r|sc[ée]nario|acceptance|attendu|expected|description|cas de test|test case/i;
+/** Séparateur (---, ***), sans valeur pour le testeur. */
+const SEPARATOR = /^\s*(?:[-*_]\s*){3,}$/;
+/** « Exemple : … » est du Gherkin (Example) seulement si une étape suit ; sinon, un critère comme un autre. */
+const EXAMPLE = /^ex[ae]mple\b/i;
 const FENCE = /^\s*(`{3,}|~{3,})/;
 
 /** Niveau et texte d'un titre : # à ###### (1 à 6), ligne en gras (7), « **Libellé** — suite » (8), sinon null. */
@@ -58,6 +62,33 @@ const bare = (line: string) =>
     .replace(/^ ?#{1,6} /, "")
     .replace(/\*\*|__/g, "")
     .trim();
+
+const opensScenario = (lines: string[], i: number) => {
+  const line = bare(lines[i]!);
+  if (!SCENARIO.test(line)) return false;
+  if (!EXAMPLE.test(line)) return true;
+  let next = i + 1;
+  while (next < lines.length && next < i + 5 && !lines[next]!.trim()) next++;
+  return next < lines.length && STEP.test(bare(lines[next]!));
+};
+const hasScenario = (lines: string[]) => lines.some((_, i) => opensScenario(lines, i));
+
+/** Accents composés, sans commentaires HTML. */
+function readable(markdown: string): string {
+  const text = markdown.slice(0, MAX_MARKDOWN).normalize("NFC");
+  let out = "";
+  let from = 0;
+  for (let start = text.indexOf("<!--"); start >= 0; start = text.indexOf("<!--", from)) {
+    const end = text.indexOf("-->", start + 4);
+    if (end < 0) break;
+    out += text.slice(from, start);
+    from = end + 3;
+  }
+  return out + text.slice(from);
+}
+
+/** Titre sans l'émoji qui le précède. */
+const plainTitle = (text: string) => text.replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s]+/u, "");
 
 /** Texte sans sa mise en forme Markdown : il est affiché tel quel, jamais interprété. */
 function inline(value: string): string {
@@ -81,7 +112,7 @@ function sections(markdown: string, wanted: RegExp): string[][] {
     if (mark && (!fence || (mark[0] === fence[0] && mark.length >= fence.length))) fence = fence ? null : mark;
     else if (!fence) {
       const title = heading(line);
-      const opens = title ? wanted.test(title.text) : level === 0 && wanted.test(line.trim());
+      const opens = title ? wanted.test(plainTitle(title.text)) : level === 0 && wanted.test(plainTitle(line.trim()));
       // Un scénario en titre ou en gras fait partie de la section, quel que soit son niveau.
       const ends = level > 0 && title !== null && title.level <= level && !SCENARIO.test(bare(line));
       if (opens && (level === 0 || ends)) {
@@ -106,11 +137,11 @@ function gherkinBlocks(lines: string[]): string[] {
     const mark = FENCE.exec(line)?.[1];
     if (!block && mark) [block, fence] = [[], mark];
     else if (block && mark && mark[0] === fence[0] && mark.length >= fence.length) {
-      if (block.some((item) => SCENARIO.test(bare(item)))) out.push(...block);
+      if (hasScenario(block)) out.push(...block);
       block = null;
     } else if (block && !/^\s*#/.test(line)) block.push(line);
   }
-  if (block?.some((item) => SCENARIO.test(bare(item)))) out.push(...block); // bloc jamais refermé
+  if (block && hasScenario(block)) out.push(...block); // bloc jamais refermé
   return out;
 }
 
@@ -178,7 +209,8 @@ function expectedOfBug(markdown: string): Draft[] {
  * en Gherkin l'emporte, elle dit quoi faire et quoi attendre ; sinon la première qui en contient. Sans section : un
  * bloc Gherkin où qu'il soit, un cas de test en tableau, puis le résultat attendu d'un bug.
  */
-export function acceptanceCriteria(markdown: string): Criterion[] {
+export function acceptanceCriteria(description: string): Criterion[] {
+  const markdown = readable(description);
   const found = sections(markdown, SECTION).map(parse).filter((list) => list.length);
   const lines = () => markdown.slice(0, MAX_MARKDOWN).split(/\r?\n/).map((line) => line.slice(0, MAX_LINE));
   const criteria =
@@ -188,13 +220,39 @@ export function acceptanceCriteria(markdown: string): Criterion[] {
   return criteria.slice(0, MAX_CRITERIA).map(({ text, steps }) => ({ text, ...(steps.length && { steps }) }));
 }
 
+/** Un critère par élément de premier niveau, ses sous-éléments en étapes. Un élément peut tenir sur plusieurs lignes. */
+function addItems(lines: string[], criteria: Draft[]) {
+  const items = lines.map((line) => ITEM.exec(line.replace(/\t/g, "    ")));
+  const top = Math.min(...items.filter((item) => item !== null).map((item) => item[1]!.length));
+  let open: { raw: string; write: (text: string) => void } | null = null;
+  for (const [i, item] of items.entries()) {
+    const line = lines[i]!;
+    if (item) {
+      const [, indent, raw] = item as unknown as [string, string, string];
+      const steps = criteria[criteria.length - 1]?.steps;
+      if (indent.length <= top + 1) {
+        const criterion: Draft = { text: "", steps: [] };
+        criteria.push(criterion);
+        open = { raw, write: (text) => (criterion.text = text) };
+      } else if (steps && steps.length < MAX_STEPS) {
+        const at = steps.length;
+        open = { raw, write: (text) => (steps[at] = text) };
+      } else open = null;
+      open?.write(inline(raw));
+    } else if (open && line.trim() && !line.includes("|") && !/^\s*#/.test(line) && open.raw.length < MAX_LINE && (lines[i - 1]?.trim() || /^(?: {2}|\t)/.test(line))) {
+      open.raw += ` ${line.trim()}`;
+      open.write(inline(open.raw));
+    } else if (line.trim()) open = null;
+  }
+}
+
 /** Critères écrits dans ces lignes, sous l'une des formes connues. */
 function parse(section: string[]): Draft[] & { gherkin?: boolean } {
   const blocks = gherkinBlocks(section);
   // Un texte d'aide seul en italique (« _Liste des scénarios…_ ») n'est pas un critère ; une citation, si.
   const lines = (blocks.length ? blocks : section)
     .map((line) => line.replace(/^\s*>\s?/, ""))
-    .filter((line) => line.trim() && !FENCE.test(line) && !/^\s*(?:_[^_].*_|\*[^*\s].*[^*]\*)\s*$/.test(line));
+    .filter((line) => !FENCE.test(line) && !SEPARATOR.test(line) && !/^\s*(?:_[^_].*_|\*[^*\s].*[^*]\*)\s*$/.test(line));
   const criteria: Draft[] & { gherkin?: boolean } = [];
   const add = (text: string) => criteria.push({ text: inline(text), steps: [] });
   const step = (text: string) => {
@@ -203,13 +261,14 @@ function parse(section: string[]): Draft[] & { gherkin?: boolean } {
   };
 
   const rows = tableRows(lines);
-  if (lines.some((line) => SCENARIO.test(bare(line)))) {
+  if (hasScenario(lines)) {
     criteria.gherkin = true;
     // before : critères en liste avant le premier scénario. skip : contexte commun, règle…
     let part: "before" | "scenario" | "skip" = "before";
-    for (const raw of lines) {
+    for (const [i, raw] of lines.entries()) {
+      if (!raw.trim()) continue;
       const line = bare(raw);
-      const scenario = SCENARIO.exec(line);
+      const scenario = opensScenario(lines, i) && SCENARIO.exec(line);
       const listed = ITEM.test(raw);
       if (scenario) {
         part = "scenario";
@@ -219,18 +278,15 @@ function parse(section: string[]): Draft[] & { gherkin?: boolean } {
       else if (part === "scenario" && (listed || STEP.test(line) || line.startsWith("|"))) step(line);
       else if (part === "before" && listed) add(line);
     }
-  } else if (rows.length) {
+  } else if (rows.length || lines.some((line) => ITEM.test(line))) {
+    // Une liste et un tableau dans la même section : les critères des deux.
+    addItems(lines, criteria);
     for (const row of rows) add(row);
-  } else if (lines.some((line) => ITEM.test(line))) {
-    const items = lines.map((line) => ITEM.exec(line));
-    const top = Math.min(...items.filter((item) => item !== null).map((item) => item[1]!.length));
-    for (const item of items) {
-      if (!item) continue;
-      if (item[1]!.length <= top + 1) add(item[2]!);
-      else step(item[2]!);
-    }
   } else {
-    for (const line of lines) add(line.replace(/^\s*(?:✅|❌|☑️?|✔️?)\s*/u, ""));
+    const text = lines.filter((line) => line.trim());
+    // Un sous-titre (« ### CA1 ») annonce le critère qui le suit ; seuls, les sous-titres sont les critères.
+    const body = text.filter((line) => !/^\s*#{1,6}\s/.test(line));
+    for (const line of body.length ? body : text) add(line.replace(/^\s*(?:#{1,6}\s+|✅|❌|☑️?|✔️?)\s*/u, ""));
   }
   const kept: typeof criteria = criteria.filter((criterion) => criterion.text);
   if (criteria.gherkin) kept.gherkin = true;

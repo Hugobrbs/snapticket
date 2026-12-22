@@ -48,6 +48,12 @@ describe("toNodeListener", () => {
     expect((await res.json()).ip).toBe("198.51.100.8");
   });
 
+  it("ipHeader : une valeur qui n'est pas une adresse est ignorée", async () => {
+    const url = await start({ ipHeader: "x-snapticket-client-ip" });
+    const res = await fetch(`${url}/x`, { headers: { "x-snapticket-client-ip": "n-importe-quoi-1" } });
+    expect((await res.json()).ip).toBe("127.0.0.1");
+  });
+
   it("un client ne peut pas poser l'IP attachée par un en-tête", async () => {
     const url = await start({});
     const res = await fetch(`${url}/x`, { headers: { "snapticket.clientIp": "6.6.6.6" } });

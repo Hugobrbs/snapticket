@@ -39,7 +39,7 @@ export interface StoredTicket {
   comments: StoredComment[];
   createdAt: string;
   /** Verdict du testeur dans le cahier de recette. */
-  review?: { outcome: ReviewOutcome; at: string; by?: string; request?: string };
+  review?: { outcome: ReviewOutcome; at: string; by?: string; request?: string; bug?: boolean };
 }
 
 export interface MemoryProviderOptions {
@@ -68,12 +68,13 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
   // Cahier de recette : la « colonne » est l'ensemble des tickets to_validate, si la cible a un champ review.
   const inReview = (ticket: StoredTicket | undefined): ticket is StoredTicket =>
     !!ticket && (ticket.status === "to_validate" || ticket.review !== undefined);
+  const gone = (id: string) => Object.assign(new Error(`Ticket ${id} introuvable`), { status: 404 });
   const reviewTicket = (ticket: StoredTicket): ReviewTicket => {
     const { review } = ticket;
     const answered = review && ticket.comments.some((c) => c.author && c.createdAt > review.at);
     const state: ReviewState = !review
       ? "pending"
-      : review.outcome === "question"
+      : review.outcome === "question" && !(review.bug && ticket.status === "to_validate")
         ? answered ? "answered" : "question"
         : ticket.status === "to_validate" ? "retest" : review.outcome === "bug" && answered ? "answered" : review.outcome;
     return {
@@ -117,10 +118,12 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
       const repeated = input.requestId !== undefined && ticket.review?.request === input.requestId;
       if (!repeated && (!input.resentReportId || !ticket.comments.some((c) => mentionsReport(c.markdown, input.resentReportId!)))) {
         const at = new Date().toISOString();
+        // Précision donnée sur un bug en cours de correction : le ticket reviendra « à retester ».
+        const bug = input.outcome === "question" && ticket.status !== "to_validate" && (ticket.review?.outcome === "bug" || ticket.review?.bug);
         const markdown = input.compose({ images: (input.screenshots ?? []).map(() => ({})), ...(notify && { mention: "@agent" }) });
         ticket.comments.push({ markdown, trusted: input.trusted, createdAt: at });
         if (ticket.comments.length > commentLimit) ticket.comments.splice(0, ticket.comments.length - commentLimit);
-        ticket.review = { outcome: input.outcome, at, ...(input.by && { by: input.by }), ...(input.requestId && { request: input.requestId }) };
+        ticket.review = { outcome: input.outcome, at, ...(input.by && { by: input.by }), ...(input.requestId && { request: input.requestId }), ...(bug && { bug }) };
         if (input.outcome !== "question") ticket.status = input.outcome === "validated" ? "done" : "open";
       }
       return { ticket: result(ticket), agentNotified: notify };
@@ -194,7 +197,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
 
     async addComment({ ref, markdown, trusted, attached }) {
       const ticket = find(ref.id);
-      if (!ticket) throw new Error(`Ticket ${ref.id} introuvable`);
+      if (!ticket) throw gone(ref.id);
       ticket.comments.push({
         markdown: attached ? attached.compose(attached.screenshots.map(() => ({}))) : markdown,
         trusted,
@@ -206,7 +209,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider<un
 
     async setStatus({ ref, status }) {
       const ticket = find(ref.id);
-      if (!ticket) throw new Error(`Ticket ${ref.id} introuvable`);
+      if (!ticket) throw gone(ref.id);
       ticket.status = status === "done" ? "done" : "open";
     },
   };

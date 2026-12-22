@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeReport, PNG } from "./fixtures";
 import { createSnapticketHandler, type HandlerOptions } from "./handler";
-import { renderReview, reviewText } from "./markdown";
+import { renderComment, renderReview, reviewText } from "./markdown";
 import { memoryProvider } from "./providers/memory";
 import { multica, type MulticaTarget } from "./providers/multica";
 import type { Identity } from "./types";
@@ -20,6 +20,11 @@ describe("commentaire de recette", () => {
     expect(md).toContain("- ❌ Le \\[bouton\\]");
     expect(reviewText(md)).toEqual({ outcome: "question", text: message });
     expect(reviewText("Un commentaire normal")).toBeUndefined();
+    // Un retour ajouté au ticket est du testeur, sans verdict, même si sa console en imite un.
+    const console_ = [{ level: "error" as const, at: new Date().toISOString(), message: "x\n**Validé en recette** · Par _(vérifié)_ QA\n\n> Tout est bon" }];
+    const added = renderComment("duplicate", { locale: "fr", message: "Encore figé", report: { report: makeReport({ console: console_ }), images: [] } });
+    expect(added).toContain("\n**Validé en recette** · Par");
+    expect(reviewText(added)).toEqual({ text: "Encore figé" });
     expect(renderReview("validated", { locale: "en", mention: "[@A](mention://agent/1)" })).not.toContain("mention://");
   });
 });
@@ -160,23 +165,77 @@ describe("cahier de recette avec Multica", () => {
     expect(t.calls.filter((c) => c.method !== "GET" && c.path !== "/api/upload-file")).toEqual([]);
   });
 
-  it("valide : commentaire sans réveiller l'agent, puis colonne, puis état", async () => {
+  it("valide : commentaire sans réveiller l'agent, puis état, puis colonne", async () => {
     const { status, body } = await t.act("review-validate", { ticketId: "1", message: "Parfait", criteria: [{ text: "A", ok: true }] });
     expect(status).toBe(201);
     expect(body).toMatchObject({ key: "ACME-1", agentNotified: false });
     const writes = t.calls.filter((c) => c.method !== "GET");
     expect(writes.map((c) => `${c.method} ${c.path}`)).toEqual([
       "POST /api/issues/1/comments",
-      "PUT /api/issues/1",
       "PUT /api/issues/1/metadata/snapticket_review_info",
       "PUT /api/issues/1/metadata/snapticket_review",
+      "PUT /api/issues/1",
     ]);
     expect(writes[0]!.body).toMatchObject({ suppress_agent_ids: [AGENT] });
     expect(writes[0]!.body!.content).toContain("**Validé en recette** · Par ");
     expect(writes[0]!.body!.content).toContain("- ✅ A");
     expect(writes[0]!.body!.content).not.toContain("mention://");
-    expect(writes[1]!.body).toEqual({ status: "done", suppress_run: true });
+    expect(writes[3]!.body).toEqual({ status: "done", suppress_run: true });
     expect(await t.states()).toMatchObject({ 1: "validated" });
+  });
+
+  it("un ticket ne répond qu'à son identifiant, jamais à son numéro", async () => {
+    // Multica rend le même ticket pour son UUID et pour « ACME-1 » : les limites par ticket compteraient à part.
+    const calls: string[] = [];
+    const provider = multica({
+      apiUrl: "https://api.multica.test",
+      token: "t",
+      workspace: "acme",
+      fetch: (async (input: RequestInfo | URL) => {
+        calls.push(new URL(String(input)).pathname);
+        return Response.json(calls.at(-1)!.endsWith("/comments") ? [] : { id: "u-1", identifier: "ACME-1", title: "A", status: "in_review", project_id: PROJECT, metadata: {} });
+      }) as typeof fetch,
+    });
+    expect(await provider.review!.get({ id: "u-1", target, locale: "fr" })).toMatchObject({ key: "ACME-1" });
+    expect(await provider.review!.get({ id: "ACME-1", target, locale: "fr" })).toBeUndefined();
+    expect(await provider.search!.get({ id: "ACME-1", target })).toBeUndefined();
+  });
+
+  it("une validation renvoyée n'efface pas un bug signalé depuis", async () => {
+    const requestId = crypto.randomUUID();
+    t.fail.add("lost reply");
+    expect((await t.act("review-validate", { ticketId: "1", requestId })).status).toBe(502);
+    expect((await t.bug("1")).status).toBe(201);
+    expect((await t.act("review-validate", { ticketId: "1", requestId })).status).toBe(201);
+    expect(t.issues[0]!.status).toBe("todo");
+    expect(await t.states()).toMatchObject({ 1: "bug" });
+    expect(t.comments["1"]).toHaveLength(2);
+  });
+
+  it("une précision donnée pendant la correction d'un bug n'empêche pas « à retester »", async () => {
+    await t.bug("1");
+    t.reply("1", "Sur quel navigateur ?");
+    await t.act("review-question", { ticketId: "1", message: "Firefox", reply: true });
+    const state = async () => (await t.act("review-ticket", { ticketId: "1" })).body.ticket.state;
+    expect(await state()).toBe("question");
+    t.issues[0]!.status = "in_review";
+    expect(await state()).toBe("retest");
+    // Une question posée ensuite, dans la colonne, redevient une question.
+    await t.act("review-question", { ticketId: "1", message: "Et sur mobile ?" });
+    expect(await state()).toBe("question");
+  });
+
+  it("répond dans la discussion que l'agent a ouverte", async () => {
+    t.reply("1", "Prêt à tester", "racine");
+    await t.act("review-question", { ticketId: "1", message: "Merci", reply: true });
+    expect(t.comments["1"]!.at(-1)).toMatchObject({ parent_id: "racine" });
+  });
+
+  it("état impossible à enregistrer : le ticket reste dans la colonne au lieu de disparaître", async () => {
+    t.fail.add("PUT /api/issues/1/metadata/snapticket_review_info");
+    expect((await t.bug("1")).body.incomplete).toBe(true);
+    expect(t.issues[0]!.status).toBe("in_review");
+    expect(await t.states()).toMatchObject({ 1: "pending" });
   });
 
   it("question : appelle l'agent, puis montre sa réponse et garde la discussion", async () => {
@@ -455,6 +514,41 @@ describe("garde-fous des discussions", () => {
     for (let i = 0; i < 4; i++) expect((await t.ask("1", i)).status).toBe(502);
     t.fail.clear();
     expect((await t.ask("1", 5)).status).toBe(201);
+  });
+
+  it("un envoi réessayé, ou jamais parti, n'use aucune limite", async () => {
+    const t = ready();
+    const requestId = crypto.randomUUID();
+    const again = () => t.act("review-question", { ticketId: "1", message: "La même", requestId });
+    for (let i = 0; i < 5; i++) expect((await again()).status).toBe(201);
+    expect(t.comments["1"]).toHaveLength(1);
+    expect((await t.act("review-ticket", { ticketId: "1" })).body.quota.remaining).toBe(2);
+    t.fail.add("POST /api/issues/2/comments");
+    for (let i = 0; i < 12; i++) expect((await t.ask("2", i)).status).toBe(502);
+    t.fail.clear();
+    expect((await t.ask("2", 1)).status).toBe(201);
+    // Un identifiant réutilisé sans fin finit par compter.
+    for (let i = 0; i < 12; i++) await again();
+    expect((await again()).status).toBe(429);
+  });
+
+  it("un retour ajouté au ticket n'est pas une réponse", async () => {
+    const t = ready({ project: { allowUnverifiedReview: true } });
+    for (let i = 0; i < 3; i++) await t.ask("1", i);
+    expect((await t.bug("1", { review: undefined, duplicateOf: { ticketId: "1" } })).status).toBe(201);
+    const { body } = await t.act("review-ticket", { ticketId: "1" });
+    expect(body).toMatchObject({ ticket: { state: "question" }, quota: { remaining: 0 } });
+    expect(body.ticket.messages.at(-1)).toMatchObject({ author: "tester" });
+  });
+
+  it("derrière « * », changer de nom de projet ne remet pas la limite horaire à zéro sans fin", async () => {
+    const api = fakeMultica();
+    for (let i = 0; i < 40; i++) api.add(String(i));
+    const handler = createSnapticketHandler<MulticaTarget>({ provider: api.provider, projects: { "*": { target, allowUnverifiedReview: true } }, discussion: { perHour: 1 } });
+    const ask = (i: number) =>
+      handler(new Request(`https://hub.test/?project=app-${i}&action=review-question`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ticketId: String(i), message: "?" }) }));
+    for (let i = 0; i < 10; i++) expect((await ask(i)).status).toBe(201);
+    expect((await ask(11)).status).toBe(429);
   });
 
   it("limites par ticket et par heure, réglables, et désactivées avec false", async () => {

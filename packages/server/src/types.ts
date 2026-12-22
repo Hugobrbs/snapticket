@@ -117,6 +117,8 @@ export interface FoundTicket extends TicketResult {
 
 /** Recherche dans l'outil. Ne rend que des tickets du projet désigné par la cible. */
 export interface TicketSearch<TTarget> {
+  /** Faux : cette cible ne permet pas de chercher dans l'outil (projet absent). On se limite aux tickets de Snapticket. */
+  enabled?(target: TTarget): boolean;
   /** Tickets ouverts dont le numéro ou le titre correspond. */
   find(input: { query: string; target: TTarget; limit: number }): Promise<FoundTicket[]>;
   /** undefined : ticket inconnu, ou d'un autre projet. */
@@ -166,7 +168,7 @@ export interface ReviewMessage {
   /** tester : écrit depuis le widget ; agent ; team : un humain, dans l'outil de tickets. */
   author: "tester" | "agent" | "team";
   name?: string;
-  /** Verdict porté par un commentaire du testeur. */
+  /** Verdict porté par un commentaire du testeur. Absent : un retour ajouté au ticket. */
   outcome?: "validated" | "bug" | "question";
   /** Texte simple pour tester, Markdown sinon. */
   text: string;

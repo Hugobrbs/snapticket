@@ -130,6 +130,20 @@ describe("acceptanceCriteria", () => {
     });
   });
 
+  it("ne perd aucun critère : liste et tableau, lignes coupées, tabulations, mise en forme", () => {
+    const read = (...lines: string[]) => acceptanceCriteria(["## Critères d'acceptation", ...lines].join("\n"));
+    const texts = (...lines: string[]) => read(...lines).map(({ text }) => text);
+    expect(texts("- a", "- b", "", "| Critère |", "|---|", "| c |")).toEqual(["a", "b", "c"]);
+    expect(texts("- Export", "- Exemple : a;b", "- Import")).toEqual(["Export", "Exemple : a;b", "Import"]);
+    expect(texts("- Le total affiché est", "  celui du panier", "- b", "", "Une note.")).toEqual(["Le total affiché est celui du panier", "b"]);
+    expect(read("- a", "\t- détail", "- b")).toEqual([{ text: "a", steps: ["détail"] }, { text: "b" }]);
+    expect(texts("### CA1", "Le total est juste", "---", "<!-- à revoir", "avec le PO -->", "### CA2", "L'export marche")).toEqual(["Le total est juste", "L'export marche"]);
+    expect(texts("### Le total est juste", "### L'export marche")).toEqual(["Le total est juste", "L'export marche"]);
+    expect(acceptanceCriteria("## ✅ Critères d'acceptation\n- a")).toEqual([{ text: "a" }]);
+    expect(acceptanceCriteria("## Critères d'acceptation\n- a".normalize("NFD"))).toEqual([{ text: "a" }]);
+    expect(texts("Example: two items", "Given a cart", "Then it opens")).toEqual(["two items"]);
+  });
+
   it("rend une liste vide sans section, ou avec une section vide", () => {
     expect(acceptanceCriteria("")).toEqual([]);
     expect(acceptanceCriteria("Les critères d'acceptation sont à définir plus tard.")).toEqual([]);
@@ -146,6 +160,9 @@ describe("acceptanceCriteria", () => {
     acceptanceCriteria(`## Critères d'acceptation\n${`- ${"[".repeat(990)}\n`.repeat(500)}`);
     acceptanceCriteria(`${`# ${" ".repeat(990)}x\n`.repeat(500)}`);
     acceptanceCriteria(`## Critères d'acceptation\n${`Scénario ${" ".repeat(980)}x\n`.repeat(500)}`);
+    acceptanceCriteria("<!--".repeat(25_000));
+    acceptanceCriteria(`## Critères d'acceptation\n${"Exemple : x\n".repeat(8000)}`);
+    acceptanceCriteria(`## Critères d'acceptation\n- a\n${"  b\n".repeat(20_000)}`);
     expect(performance.now() - start).toBeLessThan(500);
   });
 });

@@ -106,6 +106,18 @@ describe("réseau interne", () => {
 });
 
 describe("par le back de l'app", () => {
+  it("derrière un proxy générique, l'en-tête du relais écrit par le navigateur ne remet pas la limite à zéro", async () => {
+    const url = await start(load({ trustProxy: true, rateLimit: { max: 1, windowMs: 60_000 } }), memoryProvider() as unknown as Provider<unknown>);
+    const send = (n: number) =>
+      fetch(`${url}/v1/reports?project=app`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: ORIGIN, "x-forwarded-for": "10.0.0.9", "x-snapticket-client-ip": `198.51.100.${n}` },
+        body: JSON.stringify({ ...report, id: `3f8a2c1e-7b4d-4e2a-9c1f-0a1b2c3d4e6${n}` }),
+      });
+    expect((await send(1)).status).toBe(201);
+    expect((await send(2)).status).toBe(429);
+  });
+
   it("un testeur sur Internet passe par le relais : script, retour, et un débit compté par testeur", async () => {
     const hub = await start(load({ trustProxy: true, rateLimit: { max: 1, windowMs: 60_000 } }), memoryProvider() as unknown as Provider<unknown>);
     let ip = PUBLIC;

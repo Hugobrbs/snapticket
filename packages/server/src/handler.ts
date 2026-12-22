@@ -156,6 +156,7 @@ const MB = 1024 * 1024;
 const ACTION_BODY_BYTES = 16 * 1024;
 /** Tickets récents examinés par la recherche, quand l'outil n'est pas interrogé. */
 const SEARCH_SCAN = 1000;
+const isOpen = ({ status }: FoundTicket) => status !== "done" && status !== "closed";
 const DEDUPE_LEVELS: ReadonlyArray<NonNullable<HandlerOptions<unknown>["dedupe"]>> = ["memory", "store", "provider"];
 /**
  * Âge (report.createdAt, horloge du navigateur) à partir duquel un rapport est peut-être un renvoi.
@@ -224,7 +225,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
   };
   const reviews: ReviewContext<TTarget> = { provider: options.provider, locale, cache: createReviewCache(), onError };
   const discussionLimits = options.discussion ?? (options.rateLimit === false ? false : {});
-  const discussions = discussionLimits === false ? null : createDiscussionGuard(discussionLimits);
+  const discussions = discussionLimits === false ? null : createDiscussionGuard(discussionLimits, JOKER_RATE_FACTOR);
   const allOrigins = Object.values(options.projects).flatMap((p) => p.origins ?? []);
   let inFlight = 0;
   // Transcription : ses propres places et son propre compteur de débit, jamais ceux des rapports.
@@ -353,6 +354,9 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       const check = checkOrigin(project, origin, request);
       if (!check.allowed) return json({ error: "Origin not allowed" }, 403);
       cors = check.cors;
+      // Projet connu seulement maintenant : ne pas l'annoncer dans l'URL ne donne pas droit à un second compteur.
+      const ip = ipKey(getIp(request) ?? undefined);
+      if (!takeRate(limiter, jokerLimiter, ip, report.project)) return tooMany("Too many reports, retry later", report.project, ip, cors);
     }
 
     const verified = await options.identify?.(request);
@@ -498,6 +502,10 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
         trusted: !!input.verified,
         locale,
         attached: { report: added, screenshots: input.screenshots, compose, onWarning: (error, detail) => onError(error, { ...context, ...detail }) },
+      }).catch((error: unknown) => {
+        // Ticket supprimé dans l'outil depuis : 404, et le widget en fait un nouveau ticket au lieu de réessayer.
+        const status = (error as { status?: unknown } | null)?.status;
+        throw status === 404 || status === 410 ? new ReviewNotFound() : error;
       });
       return { ticket: found.ticket, created: true };
     }
@@ -651,7 +659,9 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
    * règle que le cahier de recette. Sinon, la recherche se limite aux tickets créés par Snapticket.
    */
   function searchesTool(project: ProjectConfig<TTarget>, app: AppChoice<TTarget> | undefined, verified: Identity | null | undefined): boolean {
-    return !!options.provider.search && (!!verified || project.allowUnverifiedReview === true) && ownProject(project, app);
+    const search = options.provider.search;
+    if (!search || !(verified || project.allowUnverifiedReview === true) || !ownProject(project, app)) return false;
+    return search.enabled?.(app ? mergeTargets(project.target, app.target) : project.target) ?? true;
   }
 
   /** Le projet de l'outil est celui du serveur, ou l'un de ceux qu'il liste (appTarget.projectIds). */
@@ -692,12 +702,15 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
         tickets = await options.provider.search!.find({ query, target, limit: MAX_FOUND });
       } else if (store) {
         const records = (await store.recent(name, SEARCH_SCAN)).map((record) => ({ record, key: record.ticket.key, title: record.title }));
-        const best = rankTickets(query, records).slice(0, MAX_FOUND);
-        const infos = await Promise.all(best.map(({ record }) => actions!.statuses.get(name, record.ticket, targetOf(record, project))));
-        tickets = best.map(({ record }, i) => ({ ...recordTicket(record), status: infos[i]!.status }));
+        const ranked = rankTickets(query, records).slice(0, MAX_FOUND * 4);
+        // Par lots : les statuts viennent de l'outil, et des tickets terminés ne doivent pas en cacher un ouvert.
+        for (let i = 0; i < ranked.length && tickets.filter(isOpen).length < MAX_FOUND; i += MAX_FOUND) {
+          const batch = ranked.slice(i, i + MAX_FOUND);
+          const infos = await Promise.all(batch.map(({ record }) => actions!.statuses.get(name, record.ticket, targetOf(record, project))));
+          tickets.push(...batch.map(({ record }, n) => ({ ...recordTicket(record), status: infos[n]!.status })));
+        }
       }
-      const open = tickets.filter(({ status }) => status !== "done" && status !== "closed");
-      return { status: 200, body: { matches: open.slice(0, MAX_FOUND).map(foundTicket) } };
+      return { status: 200, body: { matches: tickets.filter(isOpen).slice(0, MAX_FOUND).map(foundTicket) } };
     } catch (error) {
       onError(error, { project: name, action: "search" });
       return { status: 502, body: { error: "The ticketing service rejected the request" } };
@@ -778,8 +791,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       const refused = reviewRefusal(project, app, verified);
       if (refused) return json({ error: refused.error }, refused.status, cors);
       const ticketId = parsed.data.ticketId;
-      const discussion = ticketId ? discussions?.(verified?.email ?? ip, announced, ticketId) : undefined;
-      if (name === "review-question" && discussion && !discussion.take()) {
+      const discussion = ticketId ? discussions?.(verified?.email ?? ip, announced, ticketId, viaJoker(announced)) : undefined;
+      if (name === "review-question" && discussion && !discussion.take(parsed.data.requestId)) {
         const quota = discussion.quota();
         const retryInMs = Math.max(1000, quota.resetInMs);
         return json({ error: "Too many messages, retry later", retryInMs, quota }, 429, { ...cors, "Retry-After": String(Math.ceil(retryInMs / 1000)) });

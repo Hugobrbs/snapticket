@@ -598,22 +598,33 @@ export function renderReview(outcome: ReviewOutcome, options: ReviewCommentOptio
   return out.join("\n\n");
 }
 
-const REVIEW_HEADERS = Object.values(REVIEW_LABELS).flatMap((l) =>
-  [...Object.entries(l.outcomes), ["question", l.reply]].map(([outcome, label]) => ({ outcome: outcome as ReviewOutcome, start: `**${label}** · ` })),
-);
+const COMMENT_HEADERS: Array<{ outcome?: ReviewOutcome; start: string }> = [
+  ...Object.values(REVIEW_LABELS).flatMap((l) =>
+    [...Object.entries(l.outcomes), ["question", l.reply]].map(([outcome, label]) => ({ outcome: outcome as ReviewOutcome, start: `**${label}** · ` })),
+  ),
+  ...Object.values(COMMENT_LABELS).flatMap((l) => Object.values(l.kinds).map((label) => ({ start: `**${label}** · ` }))),
+];
 
-/** Texte du testeur dans un commentaire de recette (renderReview). undefined : ce n'en est pas un. */
-export function reviewText(markdown: string): { outcome: ReviewOutcome; text: string } | undefined {
+const UNTRUSTED = Object.values(COMMENT_LABELS).map((l) => `> ${l.untrusted}`);
+
+/**
+ * Texte du testeur dans un commentaire écrit par Snapticket. undefined : ce n'en est pas un. Sans outcome : un
+ * retour ajouté au ticket, ou un avis donné dans « Mes retours ».
+ *
+ * L'en-tête n'est lu qu'à sa place, juste après le premier avertissement : la suite (console, étapes) vient du
+ * navigateur, et pourrait en imiter un.
+ */
+export function reviewText(markdown: string): { outcome?: ReviewOutcome; text: string } | undefined {
   const lines = markdown.split("\n");
-  for (const [i, row] of lines.entries()) {
-    const header = REVIEW_HEADERS.find(({ start }) => row.startsWith(start));
-    if (!header) continue;
+  const at = lines.findIndex((row) => UNTRUSTED.includes(row.trimEnd())) + 2;
+  const header = at > 1 && COMMENT_HEADERS.find(({ start }) => lines[at]?.startsWith(start));
+  if (header) {
     const quoted: string[] = [];
-    for (const next of lines.slice(i + 2)) {
+    for (const next of lines.slice(at + 2)) {
       if (!next.startsWith(">")) break;
       quoted.push(next.replace(/^> ?/, "").replace(/\\([\\`*_{}[\]()#+\-!|<>~&@=$^])/g, "$1"));
     }
-    return { outcome: header.outcome, text: quoted.join("\n").trim() };
+    return { ...(header.outcome && { outcome: header.outcome }), text: quoted.join("\n").trim() };
   }
   return undefined;
 }
@@ -625,9 +636,12 @@ function formatIdentity(identity: Identity, l: Labels): string {
   return `_(${escape(how)})_ ${who || "?"}`;
 }
 
+/** Un outil peut chercher les mentions dans le texte brut, blocs de code compris : une valeur technique n'en porte jamais. */
+const unmention = (value: string) => value.replace(/mention:(?=\/)/gi, "mention%3A");
+
 /** Code en ligne sur une ligne, quel que soit le nombre d'accents graves dans le texte. */
 export function code(value: string): string {
-  const single = value.replace(/\s+/g, " ").trim();
+  const single = unmention(value).replace(/\s+/g, " ").trim();
   if (!single) return "` `";
   const longest = Math.max(0, ...(single.match(/`+/g) ?? []).map((run) => run.length));
   const ticks = "`".repeat(longest + 1);
@@ -648,7 +662,7 @@ function cell(value: string): string {
 function fence(value: string): string {
   const longest = Math.max(2, ...(value.match(/`+/g) ?? []).map((run) => run.length));
   const ticks = "`".repeat(longest + 1);
-  return `${ticks}text\n${value}\n${ticks}`;
+  return `${ticks}text\n${unmention(value)}\n${ticks}`;
 }
 
 /** Texte libre multi-lignes en citation, chaque caractère significatif échappé. */
@@ -665,7 +679,7 @@ function link(label: string, url: string): string {
 
 /** Destination de lien entre chevrons : ni chevron, ni blanc, ni barre oblique inverse finale. */
 function safeDestination(url: string): string {
-  return url.replace(/[<>\s\\]/g, (c) => encodeURIComponent(c));
+  return unmention(url).replace(/[<>\s\\]/g, (c) => encodeURIComponent(c));
 }
 
 /**

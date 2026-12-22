@@ -210,6 +210,7 @@ interface Comment {
   author_id?: string;
   content?: string;
   type?: string;
+  parent_id?: string | null;
   created_at?: string;
   deleted_at?: string | null;
   /** À la création : ce que chaque mention a donné (queued, coalesced, deferred, blocked). Absent des anciennes versions. */
@@ -238,6 +239,10 @@ const ReviewInfo = z.object({
   thread: z.string().max(100).optional().catch(undefined),
   /** Identifiant du dernier envoi. */
   request: z.string().max(100).optional().catch(undefined),
+  /** Question posée pendant la correction d'un bug : le ticket reviendra « à retester ». */
+  bug: z.boolean().optional().catch(undefined),
+  /** L'agent appelé n'a pas pu l'être : un renvoi le redit. */
+  blocked: z.boolean().optional().catch(undefined),
 });
 
 function readReview(issue: Issue): (z.infer<typeof ReviewInfo> & { outcome: ReviewOutcome }) | undefined {
@@ -321,12 +326,19 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     return (res && "issue" in res && res.issue ? res.issue : (res as Issue | undefined)) ?? {};
   }
 
-  /** {} si le ticket n'existe pas (ou plus). */
-  const findIssue = (id: string): Promise<Issue> =>
-    getIssue({ id }).catch((error: unknown) => {
+  /**
+   * {} si le ticket n'existe pas (ou plus). Un même ticket ne répond qu'à son identifiant, jamais à son numéro :
+   * sinon les limites comptées par ticket se contourneraient en alternant les deux.
+   */
+  const findIssue = async (id: string): Promise<Issue> => {
+    try {
+      const issue = await getIssue({ id });
+      return issue.id?.toLowerCase() === id.toLowerCase() ? issue : {};
+    } catch (error) {
       if (error instanceof MulticaError && error.status === 404) return {};
       throw error;
-    });
+    }
+  };
 
   async function upload(screenshot: Screenshot): Promise<Attachment> {
     const form = new FormData();
@@ -393,7 +405,7 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     if (!review) return "pending";
     const { column, validated, bug } = reviewColumns(target);
     // Déplacé par le verdict, puis revenu dans la colonne : à tester à nouveau.
-    const moved = review.outcome === "question" ? false : review.outcome === "bug" ? bug : validated;
+    const moved = review.outcome === "bug" || review.bug ? bug : review.outcome === "validated" ? validated : false;
     if (issue.status === column && moved !== false && moved !== column) return "retest";
     if (review.outcome === "validated") return "validated";
     // Question, ou bug sur lequel l'agent demande une précision : le testeur doit voir qu'on lui a répondu.
@@ -427,15 +439,27 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
         ...filter,
       });
       const res = await call<{ issues?: Issue[]; total?: number }>("GET", `/api/issues?${query}`);
-      return { issues: res?.issues ?? [], total: typeof res?.total === "number" ? res.total : 0 };
+      return { issues: res?.issues ?? [], total: res?.total };
     };
     // La première page dit combien il y en a ; les suivantes partent ensemble. Un ticket qui change de page
     // entre-temps peut arriver deux fois : l'appelant dédoublonne.
     const first = await page(0);
+    const total = first.total;
+    if (typeof total !== "number") {
+      // Sans total : page après page, tant qu'elles sont pleines.
+      const issues = [...first.issues];
+      let full = first.issues.length >= REVIEW_PAGE;
+      while (full && issues.length < limit) {
+        const next = await page(issues.length);
+        issues.push(...next.issues);
+        full = next.issues.length >= REVIEW_PAGE;
+      }
+      return { issues, truncated: full };
+    }
     const rest: number[] = [];
-    for (let offset = REVIEW_PAGE; offset < Math.min(first.total, limit); offset += REVIEW_PAGE) rest.push(offset);
+    for (let offset = REVIEW_PAGE; offset < Math.min(total, limit); offset += REVIEW_PAGE) rest.push(offset);
     const issues = [first, ...(await Promise.all(rest.map(page)))].flatMap((part) => part.issues);
-    return { issues, truncated: first.total > issues.length };
+    return { issues, truncated: total > issues.length };
   }
 
   /** Qui s'occupe du ticket : l'agent ou l'équipe d'agents assignés, sinon le dernier agent à y avoir écrit, sinon celui du projet. */
@@ -459,7 +483,7 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     const notify = trusted && outcome !== "validated" ? await agentOf(issue, target) : undefined;
 
     // Nouvel essai d'un envoi déjà allé au bout (réponse perdue) : rien à refaire.
-    const done = { ticket, agentNotified: !!notify };
+    const done = { ticket, agentNotified: !!notify && !(previous?.request === input.requestId && previous?.blocked) };
     if (input.requestId && previous?.request === input.requestId) return done;
     // Commentaire déjà posté par un essai précédent : on ne reposte pas, mais on finit (colonne, état), sauf si
     // le ticket a été recetté depuis.
@@ -473,7 +497,12 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     // Sans agent à appeler, le commentaire ne doit réveiller personne. Un auteur non vérifié ne répond pas
     // dans la discussion : une réponse à un agent le relancerait.
     const quiet = [...new Set([target.agentId, issue.assignee_type === "agent" && issue.assignee_id])].filter((id): id is string => !!id);
-    const parent = notify && outcome === "question" && (input.reply || previous?.outcome === "question") ? previous?.thread : undefined;
+    let parent = notify && outcome === "question" && (input.reply || previous?.outcome === "question") ? previous?.thread : undefined;
+    if (notify && outcome === "question" && input.reply && !parent) {
+      // L'agent a écrit le premier : on lui répond dans sa discussion.
+      const last = (await comments(issue.id!).catch(() => [])).filter((c) => !isTester(c)).at(-1);
+      parent = last && (last.parent_id ?? last.id);
+    }
     // Une équipe en charge : on ne connaît pas son meneur, et /note en tête ne réveille aucun agent.
     const prefix = !notify && issue.assignee_type === "squad" ? "/note\n\n" : "";
     const post = (parentId?: string) =>
@@ -495,11 +524,18 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     const comment =
       sent ||
       (await post(parent).catch((error: unknown) => {
-        if (parent && error instanceof MulticaError && (error.status === 400 || error.status === 404)) return post();
+        if (parent && error instanceof MulticaError && (error.status === 400 || error.status === 404)) {
+          parent = undefined;
+          return post();
+        }
         throw error;
       }));
     // Agent archivé, hors ligne ou interdit à ce compte : le commentaire est là, mais personne ne répondra.
     const blocked = comment?.trigger_outcomes?.some((o) => o.status === "blocked" && (!o.target_id || o.target_id === notify?.id));
+
+    // Renvoi d'un ancien message (Multica rend alors le premier commentaire) : le ticket a été recetté depuis, par
+    // un autre testeur peut-être. Son état et sa colonne ne reviennent pas en arrière.
+    if (previous?.at && comment?.id !== previous.comment && Date.parse(previous.at) > Date.parse(comment?.created_at ?? "")) return done;
 
     // Le commentaire est posté : un échec ensuite est signalé, sans faire recommencer le testeur (doublon).
     let incomplete = false as boolean;
@@ -513,24 +549,29 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     };
     const { validated, bug } = reviewColumns(target);
     const status = outcome === "validated" ? validated : outcome === "bug" ? bug : false;
-    // suppress_run : l'agent est déjà appelé par la mention, le changement de colonne ne doit pas le lancer deux fois.
-    if (status !== false && status !== issue.status && !trusted && issue.parent_issue_id) {
-      // Le changement de colonne d'un sous-ticket peut lancer l'agent du ticket parent : pas pour un inconnu.
-      incomplete = true;
-    } else if (status !== false && status !== issue.status) {
-      await attempt(() => call("PUT", issuePath(ref), JSON.stringify({ status, suppress_run: true })));
-    }
     const info = {
       at: comment?.created_at ?? new Date().toISOString(),
       ...(input.by && { by: input.by.slice(0, 200) }),
-      ...(comment?.id && { comment: comment.id, thread: parent && previous?.thread ? previous.thread : comment.id }),
+      ...(comment?.id && { comment: comment.id, thread: parent ?? comment.id }),
       ...(input.requestId && { request: input.requestId }),
+      ...(outcome === "question" && issue.status !== reviewColumns(target).column && (previous?.outcome === "bug" || previous?.bug) && { bug: true }),
+      ...(blocked && { blocked }),
     };
     const save = (key: string, value: string) => call("PUT", `${issuePath(ref)}/metadata/${key}`, JSON.stringify({ value }));
+    // L'état d'abord : sorti de la colonne sans lui, le ticket disparaîtrait de la recette.
     await attempt(async () => {
       await save(REVIEW_INFO_KEY, JSON.stringify(info));
       await save(REVIEW_KEY, outcome);
     });
+    // suppress_run : l'agent est déjà appelé par la mention, le changement de colonne ne doit pas le lancer deux fois.
+    if (incomplete || status === false || status === issue.status) {
+      // Rien à déplacer, ou pas sans état.
+    } else if (!trusted && issue.parent_issue_id) {
+      // Le changement de colonne d'un sous-ticket peut lancer l'agent du ticket parent : pas pour un inconnu.
+      incomplete = true;
+    } else {
+      await attempt(() => call("PUT", issuePath(ref), JSON.stringify({ status, suppress_run: true })));
+    }
     return { ticket, agentNotified: !!notify && !blocked, ...(incomplete && { incomplete }) };
   }
 
@@ -658,9 +699,9 @@ export function multica(options: MulticaOptions): Provider<MulticaTarget> {
     search: {
       // La recherche de Multica lit aussi descriptions et commentaires : seuls le numéro et le titre comptent ici.
       // Sans projet, elle couvrirait tout l'espace de travail.
+      enabled: (target) => !!target.projectId,
       async find({ query, target, limit }) {
-        if (!target.projectId) return [];
-        const params = new URLSearchParams({ q: query, project_id: target.projectId, include_closed: "false", limit: "20" });
+        const params = new URLSearchParams({ q: query, project_id: target.projectId!, include_closed: "false", limit: "20" });
         const res = await call<{ issues?: Issue[] }>("GET", `/api/issues/search?${params}`);
         const issues = (res?.issues ?? []).flatMap((issue) =>
           issue.id && typeof issue.title === "string" && issue.project_id?.toLowerCase() === projectOf(target)
