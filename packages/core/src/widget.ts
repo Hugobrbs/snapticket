@@ -1511,9 +1511,9 @@ export class Widget {
       engine: options.engine === "hub" || options.engine === "browser" ? options.engine : ("auto" as const),
       maxDurationMs: options.maxDurationMs,
       voice: () => this.voiceSupport(),
-      transcribe: async (wav: Uint8Array, signal: AbortSignal) => {
+      transcribe: async (wav: Uint8Array, signal: AbortSignal, live?: boolean) => {
         try {
-          return { text: await transcribeChunk(this.api, wav, lang, signal) };
+          return { text: await transcribeChunk(this.api, wav, lang, signal, live) };
         } catch (error) {
           // Serveur occupé (503) ou réseau : on réessaie. Le reste (format, débit, délai) ne passera pas mieux.
           return { error: error instanceof ApiError && error.status !== 503 ? ("lost" as const) : ("retry" as const) };

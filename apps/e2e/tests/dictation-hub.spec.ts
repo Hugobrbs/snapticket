@@ -104,7 +104,8 @@ test("dictée transcrite par le serveur : passages au fil de la parole, Terminer
   await expect(about).toContainText("Le son part vers le serveur de recette de votre équipe pour être transcrit");
   await expect(pill(page)).not.toContainText("Chrome");
 
-  // Chaque rafale devient un passage, dans l'ordre.
+  // Le texte arrive pendant que ça parle, puis chaque rafale devient un passage, dans l'ordre.
+  await expect(pill(page).getByText("aperçu en direct")).toBeVisible({ timeout: 10_000 });
   await expect(pill(page)).toContainText("passage 1", { timeout: 10_000 });
   await expect(pill(page)).toContainText("passage 1 passage 2", { timeout: 10_000 });
 

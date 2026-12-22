@@ -115,12 +115,12 @@ export interface DictationHost {
   engine: "auto" | "hub" | "browser";
   maxDurationMs?: number;
   /** Le serveur transcrit-il ? null : non (ou injoignable). */
-  voice(): Promise<{ maxChunkMs: number } | null>;
+  voice(): Promise<{ maxChunkMs: number; live?: boolean } | null>;
   /**
    * Un morceau WAV transcrit par le serveur. Ne rejette pas : retry pour une panne passagère (serveur occupé,
-   * réseau), lost pour un refus qui ne passera pas mieux la fois suivante.
+   * réseau), lost pour un refus qui ne passera pas mieux la fois suivante. live : passage encore en cours.
    */
-  transcribe(wav: Uint8Array, signal: AbortSignal): Promise<{ text: string } | { error: "retry" | "lost" }>;
+  transcribe(wav: Uint8Array, signal: AbortSignal, live?: boolean): Promise<{ text: string } | { error: "retry" | "lost" }>;
   /** Captures déjà prises. */
   captures(): number;
   canCapture(): boolean;
@@ -192,6 +192,8 @@ const MAX_SENDS = 2;
 /** Nouvelles tentatives après un refus passager (503, réseau), espacées de 1, 2 puis 4 s. */
 const RETRIES = 3;
 const BACKOFF_MS = 1000;
+/** Texte en direct : pause entre deux aperçus du passage en cours, et pause la plus longue si le serveur peine. */
+const LIVE = { pauseMs: 350, maxPauseMs: 8000 };
 /** « Terminer » : attente maximale des derniers textes, après quoi on conclut avec ce qu'on a. */
 const FINISH_WAIT_MS = 30_000;
 
@@ -251,6 +253,8 @@ interface Piece {
   /** open : la voix continue ; queued : prêt à partir ; sending ; done : texte reçu ; lost : abandonné. */
   state: "open" | "queued" | "sending" | "done" | "lost";
   text: string;
+  /** Aperçu en direct, remplacé par text. */
+  draft?: string;
   capture?: number;
   wav?: Uint8Array;
 }
@@ -337,7 +341,8 @@ export function dictate(host: DictationHost): DictationSession {
   /** Morceaux transcrits, et captures rattachées à un morceau sans texte (perdu, ou silence pour Whisper). */
   const hubSegments = (): DictationResult["segments"] =>
     pieces.flatMap((piece) => {
-      const said = piece.state === "done" ? piece.text : "";
+      // Passage perdu, ou pas revenu à temps : son aperçu vaut mieux que rien.
+      const said = piece.state === "done" ? piece.text : piece.state === "lost" || concluded ? (piece.draft ?? "") : "";
       if (!said && piece.capture === undefined) return [];
       return [{ atMs: piece.atMs, text: said, ...(piece.capture !== undefined && { capture: piece.capture }) }];
     });
@@ -345,6 +350,7 @@ export function dictate(host: DictationHost): DictationSession {
   const transcript = () => spoken().map((segment) => segment.text).filter(Boolean).join(" ");
   /** Morceaux pas encore revenus du serveur. */
   const waiting = () => pieces.some((piece) => piece.state === "queued" || piece.state === "sending");
+  let shownWords: string[] = [];
   const lostNote = h("p", { class: "dict-note dict-lost", role: "status", hidden: true });
 
   /**
@@ -371,9 +377,22 @@ export function dictate(host: DictationHost): DictationSession {
 
   const paintText = () => {
     const said = transcript();
-    // Hub : le texte arrive par morceaux ; « Transcription… » tant qu'un morceau est en route.
-    const next = engine === "hub" ? (waiting() ? m.transcribing : "") : interim;
-    text.replaceChildren(said, next && h("span", { class: "interim" }, `${said ? " " : ""}${next}`));
+    // Hub : ce qui se dit s'affiche en direct, puis le texte définitif le remplace, passage par passage. Sans
+    // aperçu, « Transcription… » tant qu'un morceau est en route.
+    const drafts = engine === "hub" && !concluded ? pieces.filter((p) => p.state !== "done" && p.state !== "lost" && p.draft).map((p) => p.draft) : [];
+    const next = drafts.join(" ") || (engine === "hub" ? (waiting() ? m.transcribing : "") : interim);
+    // Seuls les mots nouveaux apparaissent en fondu : ceux déjà lus ne bougent pas.
+    const words = next.split(" ");
+    let same = 0;
+    while (same < words.length && words[same] === shownWords[same]) same++;
+    shownWords = words;
+    const fresh = words.slice(same).join(" ");
+    const kept = words.slice(0, same).join(" ");
+    text.replaceChildren(
+      said,
+      kept && h("span", { class: "interim" }, `${said ? " " : ""}${kept}`),
+      fresh && h("span", { class: "interim fresh" }, `${said || kept ? " " : ""}${fresh}`),
+    );
     if (!said && !next) text.append(h("span", { class: "dict-placeholder" }, host.inline ? m.listeningInline : m.listening));
     text.scrollTop = text.scrollHeight;
     lostNote.hidden = !lost;
@@ -702,6 +721,34 @@ export function dictate(host: DictationHost): DictationSession {
     return undefined;
   };
 
+  /**
+   * Texte en direct : le passage en cours est transcrit encore et encore pendant que le testeur parle. Un seul
+   * aperçu à la fois, et jamais pendant qu'un passage terminé attend son texte. Le rythme suit le serveur : il se
+   * repose au moins autant qu'il a travaillé, et un refus espace les essais.
+   */
+  const preview = async () => {
+    let pauseMs = LIVE.pauseMs;
+    let last: Piece | undefined;
+    let heard = 0;
+    while (listening && !closed) {
+      await pause(pauseMs);
+      const piece = openPiece();
+      if (!listening || closed || sendCount || !piece) continue;
+      const wav = capture?.peek();
+      if (!wav || (piece === last && wav.length === heard)) continue; // rien de nouveau depuis le dernier
+      last = piece;
+      heard = wav.length;
+      const from = performance.now();
+      const result = await host.transcribe(wav, sends.signal, true).catch(() => ({ error: "retry" as const }));
+      if ("text" in result) {
+        pauseMs = Math.min(LIVE.maxPauseMs, Math.max(LIVE.pauseMs, performance.now() - from));
+        const said = result.text.replace(/\s+/g, " ").trim();
+        if (said && !concluded) piece.draft = said;
+        if (!closed && !concluded) paintText();
+      } else pauseMs = Math.min(LIVE.maxPauseMs, Math.max(1000, pauseMs * 2));
+    }
+  };
+
   const handlers: CaptureHandlers = {
     level(value) {
       if (reducedMotion) return;
@@ -737,7 +784,7 @@ export function dictate(host: DictationHost): DictationSession {
     },
   };
 
-  async function startHub(voice: { maxChunkMs: number }) {
+  async function startHub(voice: { maxChunkMs: number; live?: boolean }) {
     engine = "hub";
     let started: AudioCapture;
     try {
@@ -761,6 +808,7 @@ export function dictate(host: DictationHost): DictationSession {
     }
     capture = started;
     startListening("hub");
+    if (voice.live) void preview();
   }
 
   /** Hub, « Terminer » : le morceau en cours part, le micro se coupe, on attend les derniers textes (30 s au plus). */

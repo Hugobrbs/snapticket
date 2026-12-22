@@ -541,6 +541,7 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
     "maxConcurrent": 2,   // morceaux transcrits en même temps. Défaut : 2
     "maxQueue": 8,        // morceaux en attente ; au-delà, 503 et le widget réessaie. Défaut : 8
     "rateLimit": { "max": 200, "windowMs": 600000 }, // morceaux par IP et par projet. Défaut : 200 par 10 min
+    "live": true,         // le texte s'affiche pendant que le testeur parle. Défaut : true
   },
 }
 ```
@@ -599,7 +600,8 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
 
 Sans réglage, la dictée compte sur le navigateur du testeur : la reconnaissance sur l'appareil de Chrome. Avec **whisper-server** ([whisper.cpp](https://github.com/ggml-org/whisper.cpp)) à côté du hub, c'est le hub qui transcrit. La dictée marche alors dans Chrome, Edge, Firefox et Safari, sous Windows, macOS et Linux, sans modèle à télécharger chez le testeur.
 
-- Le widget découpe la parole sur les silences et envoie chaque passage au hub (WAV 16 kHz mono, 30 s au plus). Le hub le passe à whisper-server et renvoie le texte, qui s'affiche au fil de la dictée.
+- Le widget découpe la parole sur les silences et envoie chaque passage au hub (WAV 16 kHz mono, 30 s au plus). Le hub le passe à whisper-server et renvoie le texte.
+- Le texte s'affiche pendant que le testeur parle : le passage en cours est transcrit au fur et à mesure, puis remplacé par sa version définitive à la première pause. Le rythme suit la vitesse du serveur, et un passage terminé passe toujours devant. `"live": false` l'enlève, pour une machine trop lente.
 - Le son ne part que vers votre whisper-server. Il n'est ni gardé, ni journalisé, ni joint au ticket : seul le texte y entre.
 - Le hub retire les phrases que Whisper invente sur un silence (« Sous-titres réalisés par la communauté d'Amara.org », « Merci d'avoir regardé ») et les bruits notés (`[Musique]`, `(rires)`).
 - Si le hub ne transcrit pas, le widget revient à la reconnaissance du navigateur. `data-dictation-engine="browser"` la choisit toujours ; `"hub"` interdit ce repli.

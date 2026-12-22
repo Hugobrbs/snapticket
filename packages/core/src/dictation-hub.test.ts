@@ -13,6 +13,8 @@ const mic = vi.hoisted(() => ({
   error: null as unknown,
   flush: vi.fn(),
   stop: vi.fn(),
+  /** Son du passage en cours, pour le texte en direct. */
+  open: null as Uint8Array | null,
 }));
 vi.mock("./audio", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./audio")>();
@@ -22,14 +24,14 @@ vi.mock("./audio", async (importOriginal) => {
       if (mic.error) throw mic.error;
       mic.handlers = handlers;
       mic.options = options;
-      return { flush: () => mic.flush(), stop: () => mic.stop() };
+      return { peek: () => mic.open, flush: () => mic.flush(), stop: () => mic.stop() };
     }),
   };
 });
 
 import { init } from "./index";
 import { scriptOptions } from "./script";
-import { $, button, callsTo, deferred, header, reportOf, routed, shadow, submitForm } from "./test-utils";
+import { $, button, callsTo, deferred, header, reportOf, routed, shadow, submitForm, wait } from "./test-utils";
 import type { SnapticketInstance, SnapticketOptions } from "./types";
 
 class FakeRecognition {
@@ -56,6 +58,7 @@ let instance: SnapticketInstance | undefined;
 let fetchMock: ReturnType<typeof routed>;
 let voice: () => Response;
 let transcribe: (wav: Uint8Array, init: RequestInit) => Promise<Response> | Response;
+let live: (wav: Uint8Array) => Promise<Response> | Response;
 
 function start(options: Partial<SnapticketOptions> = {}) {
   instance = init({ endpoint: "/api/snapticket", project: "demo", locale: "fr", ...options });
@@ -72,7 +75,7 @@ const said = () => $(".dict-text").textContent;
 beforeEach(() => {
   document.body.innerHTML = `<main><h1>App</h1></main>`;
   localStorage.clear();
-  Object.assign(mic, { handlers: null, options: null, error: null });
+  Object.assign(mic, { handlers: null, options: null, error: null, open: null });
   mic.flush.mockReset();
   mic.stop.mockReset();
   FakeRecognition.count = 0;
@@ -81,11 +84,13 @@ beforeEach(() => {
   Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn() } });
   voice = () => Response.json(VOICE);
   transcribe = (wav) => Response.json({ text: `passage ${wav[0]}` });
+  live = (wav) => Response.json({ text: "le menu ne se ferme pas bien".split(" ").slice(0, wav.length).join(" ") });
   fetchMock = routed(
     () => Response.json({ id: "1", key: "APP-1" }, { status: 201 }),
     (url, init) => {
       const action = url.searchParams.get("action");
       if (action === "voice") return voice();
+      if (action === "transcribe-live") return live(init.body as Uint8Array);
       if (action === "transcribe") return transcribe(init.body as Uint8Array, init);
       return Response.json({ error: "inconnu" }, { status: 404 });
     },
@@ -126,6 +131,58 @@ describe("dictée transcrite par le serveur", () => {
     expect(header(sent, "x-snapticket-lang")).toBe("fr-FR");
     expect(header(sent, "x-snapticket-key")).toBeNull(); // le son n'est relié à personne
     expect(sent.body).toEqual(new Uint8Array([1, 0, 0, 0]));
+  });
+
+  it("en direct : le texte suit la parole, puis le passage terminé le remplace", async () => {
+    voice = () => Response.json({ ...VOICE, live: true });
+    transcribe = () => Response.json({ text: "Le menu ne se ferme pas." });
+    start();
+    await recording();
+    mic.handlers!.open(0);
+    mic.open = new Uint8Array(2);
+    await vi.waitFor(() => expect(said()).toBe("le menu"), { timeout: 2000 });
+    mic.open = new Uint8Array(4);
+    await vi.waitFor(() => expect(said()).toBe("le menu ne se"), { timeout: 2000 });
+    expect($(".dict-text .fresh").textContent).toBe(" ne se"); // seuls les mots nouveaux s'animent
+    // Silence : rien de nouveau, rien à envoyer.
+    const calls = callsTo(fetchMock, "transcribe-live").length;
+    await wait(800);
+    expect(callsTo(fetchMock, "transcribe-live")).toHaveLength(calls);
+    mic.open = null;
+    mic.handlers!.chunk({ wav: new Uint8Array(4), startMs: 0, durationMs: 2000 });
+    expect(said()).toBe("le menu ne se"); // l'aperçu reste jusqu'au texte définitif
+    await vi.waitFor(() => expect(said()).toBe("Le menu ne se ferme pas."));
+    expect(shadow().querySelector(".interim")).toBeNull();
+  });
+
+  it("en direct : serveur occupé, les aperçus s'espacent ; passage perdu, l'aperçu reste", async () => {
+    voice = () => Response.json({ ...VOICE, live: true });
+    transcribe = () => Response.json({ error: "non" }, { status: 415 });
+    start();
+    await recording();
+    mic.handlers!.open(0);
+    mic.open = new Uint8Array(3);
+    await vi.waitFor(() => expect(said()).toBe("le menu ne"), { timeout: 2000 });
+    live = () => Response.json({ error: "Busy" }, { status: 503 });
+    const calls = callsTo(fetchMock, "transcribe-live").length;
+    mic.open = new Uint8Array(4);
+    await vi.waitFor(() => expect(callsTo(fetchMock, "transcribe-live")).toHaveLength(calls + 1), { timeout: 2000 });
+    mic.open = new Uint8Array(5);
+    await wait(700);
+    expect(callsTo(fetchMock, "transcribe-live")).toHaveLength(calls + 1);
+    mic.open = null;
+    mic.handlers!.chunk({ wav: new Uint8Array(5), startMs: 0, durationMs: 2000 });
+    await vi.waitFor(() => expect($(".dict-lost").hidden).toBe(false));
+    expect(said()).toBe("le menu ne");
+  });
+
+  it("serveur sans texte en direct (ancienne version) : aucun aperçu demandé", async () => {
+    start();
+    await recording();
+    mic.handlers!.open(0);
+    mic.open = new Uint8Array(3);
+    await wait(500);
+    expect(callsTo(fetchMock, "transcribe-live")).toHaveLength(0);
   });
 
   it("ordre de la parole gardé, deux envois au plus à la fois", async () => {

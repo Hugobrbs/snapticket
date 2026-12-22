@@ -174,7 +174,7 @@ describe("?action=voice", () => {
     const { handler } = setup();
     const res = await handler(voiceRequest());
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ transcription: true, sampleRate: 16000, maxChunkMs: 30_000 });
+    expect(await res.json()).toEqual({ transcription: true, sampleRate: 16000, maxChunkMs: 30_000, live: true });
     expect(res.headers.get("access-control-allow-origin")).toBe(ORIGIN);
   });
 
@@ -371,6 +371,48 @@ describe("?action=transcribe", () => {
     expect((await handler(send("app-10"))).status).toBe(429);
     const evil = transcribeRequest(makeWav(100), { project: "app-x", origin: "https://evil.test" });
     expect((await handler(evil)).status).toBe(403);
+  });
+});
+
+describe("?action=transcribe-live", () => {
+  const liveRequest = (audio: Uint8Array) => {
+    const request = transcribeRequest(audio, { project: "hub", origin: ORIGIN });
+    return new Request(request.url.replace("action=transcribe", "action=transcribe-live"), request);
+  };
+
+  it("aperçu : même contrôle du son, compteur à part de celui des passages", async () => {
+    const transcribe = vi.fn(async () => "le menu ne");
+    const { handler } = setup({ transcription: { transcribe, rateLimit: { max: 1, windowMs: 60_000 } } });
+    for (let i = 0; i < 3; i++) {
+      const res = await handler(liveRequest(makeWav(600)));
+      expect(await res.json()).toEqual({ text: "le menu ne" });
+    }
+    expect(transcribe).toHaveBeenLastCalledWith(expect.objectContaining({ live: true }));
+    expect((await handler(liveRequest(new Uint8Array(100)))).status).toBe(415);
+    // Les aperçus n'ont pas entamé la limite des passages.
+    expect((await handler(transcribeRequest(makeWav(600), { project: "hub", origin: ORIGIN }))).status).toBe(200);
+    expect(transcribe).toHaveBeenLastCalledWith(expect.objectContaining({ live: false }));
+  });
+
+  it("aucune place libre : refusé tout de suite, jamais dans la file ; un passage terminé, lui, attend", async () => {
+    let finish!: (text: string) => void;
+    const transcribe = vi.fn(() => new Promise<string>((resolve) => (finish = resolve)));
+    const { handler } = setup({ transcription: { transcribe, maxConcurrent: 1 } });
+    const first = handler(transcribeRequest(makeWav(600), { project: "hub", origin: ORIGIN }));
+    await vi.waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
+    expect((await handler(liveRequest(makeWav(600)))).status).toBe(503);
+    const second = handler(transcribeRequest(makeWav(600), { project: "hub", origin: ORIGIN }));
+    finish("un");
+    expect(await (await first).json()).toEqual({ text: "un" });
+    await vi.waitFor(() => expect(transcribe).toHaveBeenCalledTimes(2));
+    finish("deux");
+    expect(await (await second).json()).toEqual({ text: "deux" });
+  });
+
+  it("live: false : non annoncé, et refusé", async () => {
+    const { handler } = setup({ transcription: { transcribe: async () => "", live: false } });
+    expect(await (await handler(voiceRequest())).json()).toMatchObject({ transcription: true, live: false });
+    expect((await handler(liveRequest(makeWav(600)))).status).toBe(404);
   });
 });
 

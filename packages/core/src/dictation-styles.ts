@@ -157,6 +157,9 @@ export const styles = /* css */ `
   .dictation.listening .dict-head strong, .dict-text .interim { background: none; color: CanvasText; }
 }
 .dict-text { max-height: 100px; margin: 0; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* Mots qui viennent d'être entendus. */
+.dict-text .fresh { animation: st-hear 0.35s ease both; }
+@keyframes st-hear { from { opacity: 0; } }
 .dict-placeholder { color: var(--st-muted); }
 .dictation .spinner { color: var(--st-ai-b); }
 .dict-note, .dict-message { margin: 0; font-size: 13px; color: var(--st-muted); }
