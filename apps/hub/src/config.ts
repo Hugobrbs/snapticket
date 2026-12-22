@@ -208,6 +208,8 @@ const Config = z
         maxQueue: z.number().int().min(0).max(1000).optional(),
         /** Morceaux par IP et par projet. Défaut : 200 / 10 min. false : pas de limite. */
         rateLimit: RateLimit.optional(),
+        /** Texte affiché pendant que le testeur parle. false : à la fin de chaque passage. Défaut : true. */
+        live: z.boolean().optional(),
       })
       .optional(),
   })

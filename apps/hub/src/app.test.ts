@@ -507,7 +507,7 @@ describe("dictée transcrite par le hub", () => {
     const hub = createHub(config({ url: "http://whisper:8080/" }));
 
     const voice = await hub(new Request("http://localhost:4747/v1/reports?project=client-a&action=voice", { headers: { origin } }));
-    expect(await voice.json()).toEqual({ transcription: true, sampleRate: 16000, maxChunkMs: 30_000 });
+    expect(await voice.json()).toEqual({ transcription: true, sampleRate: 16000, maxChunkMs: 30_000, live: true });
     expect(voice.headers.get("x-content-type-options")).toBe("nosniff");
 
     const res = await hub(

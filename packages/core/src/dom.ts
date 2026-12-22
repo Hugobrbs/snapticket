@@ -34,6 +34,11 @@ export function setTip(el: HTMLElement, text: string) {
   else el.setAttribute("aria-description", text);
 }
 
+export function clearTip(el: HTMLElement) {
+  delete el.dataset.tip;
+  el.removeAttribute("aria-description");
+}
+
 /** Icône SVG à partir d'un tracé statique (constantes du code, jamais de données). */
 export function icon(paths: string): SVGSVGElement {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");

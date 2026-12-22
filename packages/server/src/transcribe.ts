@@ -16,9 +16,10 @@ import { clean } from "./schema";
 
 /**
  * Transcrit un morceau. audio : WAV déjà vérifié (PCM 16 bits, mono, 16 kHz). language : code ISO 639-1
- * (« fr », « en »), ou « auto ». signal : délai du handler (timeoutMs), à transmettre à l'appel réseau.
+ * (« fr », « en »), ou « auto ». signal : délai du handler (timeoutMs), à transmettre à l'appel réseau. live : aperçu d'un
+ * passage encore en cours, bientôt remplacé.
  */
-export type Transcriber = (input: { audio: Uint8Array; language: string; signal: AbortSignal }) => Promise<string>;
+export type Transcriber = (input: { audio: Uint8Array; language: string; signal: AbortSignal; live?: boolean }) => Promise<string>;
 
 export interface TranscriptionOptions {
   transcribe: Transcriber;
@@ -35,6 +36,12 @@ export interface TranscriptionOptions {
    * dictée de 5 minutes en envoie une trentaine. Défaut : 200 par tranche de 10 minutes. false : pas de limite.
    */
   rateLimit?: { max: number; windowMs: number } | false;
+  /**
+   * Texte en direct : le widget envoie aussi le passage en cours, à mesure que le testeur parle. Ces aperçus ne
+   * prennent qu'une place libre, jamais celle d'un passage terminé. false : le texte vient à la fin de chaque
+   * passage (transcription lente, sans carte graphique). Défaut : true.
+   */
+  live?: boolean;
 }
 
 /** Format attendu : celui que whisper.cpp lit sans conversion. */
@@ -45,6 +52,8 @@ const BYTES_PER_MS = (WAV_SAMPLE_RATE * 2) / 1000;
 export const MAX_TRANSCRIPT_CHARS = 2000;
 export const DEFAULT_MAX_CHUNK_MS = 30_000;
 export const DEFAULT_TRANSCRIBE_RATE = { max: 200, windowMs: 10 * 60_000 };
+/** Aperçus en direct : un par seconde environ et par testeur, plusieurs testeurs pouvant partager une adresse. */
+export const LIVE_RATE = { max: 400, windowMs: 60_000 };
 /** En-tête de la langue du morceau (BCP 47) : le corps est du son brut, sans place pour un champ. */
 export const LANG_HEADER = "x-snapticket-lang";
 const WAV_TYPES = new Set(["audio/wav", "audio/x-wav", "audio/wave"]);
@@ -149,8 +158,9 @@ export function createSemaphore(maxActive: number, maxQueue: number) {
     get waiting() {
       return queue.length;
     },
-    reserve(): Slot | null {
-      if (held >= maxActive + maxQueue) return null;
+    /** spare : seulement une place libre tout de suite, sans jamais passer devant un morceau qui attend. */
+    reserve(spare = false): Slot | null {
+      if (held >= (spare ? maxActive : maxActive + maxQueue)) return null;
       held++;
       let state: "reserved" | "waiting" | "active" | "released" = "reserved";
       let wake: (() => void) | undefined;
@@ -205,7 +215,7 @@ type OnError = (error: unknown, context: { project?: string; action?: string }) 
 export interface TranscriptionService {
   maxChunkMs: number;
   /** Le projet, l'origine, le débit et l'identité sont déjà contrôlés par le handler. */
-  handle(request: Request, project: string, cors: Record<string, string> | undefined): Promise<Response>;
+  handle(request: Request, project: string, cors: Record<string, string> | undefined, live?: boolean): Promise<Response>;
 }
 
 export function createTranscriptionService(options: TranscriptionOptions, onError: OnError): TranscriptionService {
@@ -229,7 +239,7 @@ export function createTranscriptionService(options: TranscriptionOptions, onErro
 
   return {
     maxChunkMs,
-    async handle(request, project, cors) {
+    async handle(request, project, cors, live = false) {
       // Son brut seulement : ce type impose un préflight CORS, refusé hors des origines du projet.
       const type = (request.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       if (!WAV_TYPES.has(type)) return json({ error: "Content-Type must be audio/wav" }, 415, cors);
@@ -237,7 +247,7 @@ export function createTranscriptionService(options: TranscriptionOptions, onErro
       if (language === null) return json({ error: "Invalid X-Snapticket-Lang" }, 400, cors);
       if (Number(request.headers.get("content-length") ?? 0) > maxBytes) return json({ error: "Audio too large" }, 413, cors);
 
-      const slot = slots.reserve();
+      const slot = slots.reserve(live);
       if (!slot) return json({ error: "Busy" }, 503, { ...cors, "Retry-After": "2" });
       try {
         const audio = await readLimited(request, maxBytes);
@@ -257,7 +267,7 @@ export function createTranscriptionService(options: TranscriptionOptions, onErro
         try {
           await Promise.race([slot.acquire(controller.signal), timeout]);
           const text = await Promise.race([
-            Promise.resolve().then(() => options.transcribe({ audio, language, signal: controller.signal })),
+            Promise.resolve().then(() => options.transcribe({ audio, language, signal: controller.signal, live })),
             timeout,
           ]);
           if (typeof text !== "string") throw new Error("transcripteur : texte attendu");

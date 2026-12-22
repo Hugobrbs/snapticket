@@ -299,6 +299,8 @@ describe("Mes retours", () => {
     await vi.advanceTimersByTimeAsync(100);
     await vi.waitFor(() => expect(dot.hidden).toBe(false));
     expect($("button.launcher").getAttribute("aria-label")).toBe("Signaler (1 retour à valider)");
+    expect(dot.textContent).toBe("1");
+    expect($("button.launcher").dataset.tip).toBe("Un de vos retours est prêt à valider. Cliquez, puis ouvrez « Mes retours ».");
 
     // À l'ouverture : nouvelle requête, et l'entrée « Mes retours » de la barre porte le compte.
     $<HTMLButtonElement>("button.launcher").click();
@@ -333,6 +335,7 @@ describe("Mes retours", () => {
     await vi.waitFor(() => expect(callsTo(fetchMock, "mine").length).toBeGreaterThan(0));
     await vi.advanceTimersByTimeAsync(250);
     expect($(".launcher-dot").hidden).toBe(true);
+    expect($("button.launcher").dataset.tip).toBeUndefined();
     expect(onError).not.toHaveBeenCalled();
     const calls = callsTo(fetchMock, "mine").length;
     instance.open();

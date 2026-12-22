@@ -50,7 +50,7 @@ export function generateKey(): string | undefined {
   }
 }
 
-export type Action = "search" | "limits" | "mine" | "validate" | "reopen" | "voice" | "transcribe" | "review" | "review-ticket" | "review-validate" | "review-question";
+export type Action = "search" | "limits" | "mine" | "validate" | "reopen" | "voice" | "transcribe" | "transcribe-live" | "review" | "review-ticket" | "review-validate" | "review-question";
 
 export function actionUrl(endpoint: string, project: string, action: Action): string {
   const base = reportUrl(endpoint, project);
@@ -204,6 +204,8 @@ export async function reopenTicket(ctx: ApiContext, ticketId: string, message?: 
 /** Ce que le serveur propose pour la dictée : transcription par morceaux, et leur durée maximale. */
 export interface VoiceSupport {
   maxChunkMs: number;
+  /** Le serveur transcrit aussi un passage encore en cours : le texte s'affiche pendant que le testeur parle. */
+  live: boolean;
 }
 
 /** null : le serveur ne transcrit pas (option absente, ancienne version qui ne connaît pas l'action). */
@@ -211,13 +213,13 @@ export async function voiceSupport(ctx: ApiContext, signal?: AbortSignal): Promi
   const payload = (await call(ctx, "voice", { method: "GET", signal, timeoutMs: 5000 })) as Record<string, unknown> | null;
   if (payload?.transcription !== true || payload.sampleRate !== 16_000) return null;
   const max = payload.maxChunkMs;
-  return { maxChunkMs: typeof max === "number" && max >= 1000 && max <= 120_000 ? max : 30_000 };
+  return { maxChunkMs: typeof max === "number" && max >= 1000 && max <= 120_000 ? max : 30_000, live: payload.live === true };
 }
 
 /** Un morceau de son (WAV 16 kHz) transcrit par le serveur. Le son n'est gardé ni ici ni là-bas. */
-export async function transcribeChunk(ctx: ApiContext, wav: Uint8Array, lang: string, signal?: AbortSignal): Promise<string> {
+export async function transcribeChunk(ctx: ApiContext, wav: Uint8Array, lang: string, signal?: AbortSignal, live = false): Promise<string> {
   // Pas de clé du testeur : rien à relier, le son n'appartient à aucun ticket.
-  const payload = (await call(ctx, "transcribe", { audio: wav, extra: { [LANG_HEADER]: lang }, signal, timeoutMs: 60_000 })) as {
+  const payload = (await call(ctx, live ? "transcribe-live" : "transcribe", { audio: wav, extra: { [LANG_HEADER]: lang }, signal, timeoutMs: live ? 15_000 : 60_000 })) as {
     text?: unknown;
   } | null;
   return text(payload?.text, 2000);

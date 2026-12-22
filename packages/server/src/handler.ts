@@ -33,6 +33,7 @@ import { memoryStore, type TicketStore } from "./store";
 import {
   createTranscriptionService,
   DEFAULT_TRANSCRIBE_RATE,
+  LIVE_RATE,
   WAV_SAMPLE_RATE,
   type TranscriptionOptions,
 } from "./transcribe";
@@ -234,6 +235,10 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     options.transcription?.rateLimit ?? (options.rateLimit === false ? false : DEFAULT_TRANSCRIBE_RATE);
   const transcribeLimiter = transcribeLimit === false ? null : createRateLimiter(transcribeLimit);
   const jokerTranscribeLimiter = jokerLimit(transcribeLimit);
+  const live = options.transcription?.live !== false;
+  const liveLimit = transcribeLimit === false ? false : LIVE_RATE;
+  const liveLimiter = liveLimit === false ? null : createRateLimiter(liveLimit);
+  const jokerLiveLimiter = jokerLimit(liveLimit);
 
   // Une origine "*" accepte n'importe quel site : jamais avec des cookies ni une identité vérifiée,
   // sinon n'importe quelle page visitée par un testeur pourrait envoyer des tickets en son nom.
@@ -294,7 +299,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     const params = new URL(request.url).searchParams;
     const action = params.get("action");
     if (action === "limits") return handleLimits(request, params.get("project"), origin);
-    if (action === "voice" || action === "transcribe") return handleVoice(request, action, params.get("project"), origin);
+    if (action === "voice" || action === "transcribe" || action === "transcribe-live") return handleVoice(request, action, params.get("project"), origin);
     if (action !== null && (action === "search" || isReviewAction(action))) return handleReview(request, action, params.get("project"), origin);
     if (action !== null) return handleAction(request, action, params.get("project"), origin);
 
@@ -834,13 +839,14 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
 
   /**
    * Dictée transcrite par le serveur. voice (GET) : ce que le serveur sait faire, pour que le widget choisisse
-   * son moteur. transcribe (POST, WAV brut) : un morceau de son, rendu en texte. Mêmes contrôles que les
+   * son moteur. transcribe (POST, WAV brut) : un morceau de son, rendu en texte ; transcribe-live : le même, encore
+   * en cours, pour l'affichage en direct (refusé plutôt que mis en attente). Mêmes contrôles que les
    * autres actions (projet annoncé, origine, débit, identité), avant de lire le moindre octet de son ; elles
    * ne dépendent pas du store des tickets.
    */
   async function handleVoice(
     request: Request,
-    name: "voice" | "transcribe",
+    name: "voice" | "transcribe" | "transcribe-live",
     announced: string | null,
     origin: string | null,
   ): Promise<Response> {
@@ -859,17 +865,19 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       if (!takeRate(lookupLimiter, jokerLookupLimiter, ip, announced)) {
         return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
       }
-      const body = voice ? { transcription: true, sampleRate: WAV_SAMPLE_RATE, maxChunkMs: voice.maxChunkMs } : { transcription: false };
+      const body = voice ? { transcription: true, sampleRate: WAV_SAMPLE_RATE, maxChunkMs: voice.maxChunkMs, live } : { transcription: false };
       return json(body, 200, cors);
     }
 
     if (!voice) return json({ error: "Transcription not enabled" }, 404, cors);
-    if (!takeRate(transcribeLimiter, jokerTranscribeLimiter, ip, announced)) {
+    const isLive = name === "transcribe-live";
+    if (isLive && !live) return json({ error: "Live transcription not enabled" }, 404, cors);
+    if (!(isLive ? takeRate(liveLimiter, jokerLiveLimiter, ip, announced) : takeRate(transcribeLimiter, jokerTranscribeLimiter, ip, announced))) {
       return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
     }
     const verified = await options.identify?.(request);
     if (options.requireIdentity && !verified) return json({ error: "Authentication required" }, 401, cors);
-    return voice.handle(request, announced, cors);
+    return voice.handle(request, announced, cors, isLive);
   }
 
   async function processAction(

@@ -31,6 +31,7 @@ describe("README : configuration complète du hub", () => {
       maxConcurrent: 2,
       maxQueue: 8,
       rateLimit: { max: 200, windowMs: 600000 },
+      live: true,
     });
     expect(loadConfig({ SNAPTICKET_CONFIG_JSON: blocks[0]!, MULTICA_TOKEN: "mul_test", WHISPER_URL: "http://localhost:8080" }).transcription!.url).toBe(
       "http://localhost:8080",

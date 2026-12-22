@@ -68,6 +68,23 @@ test("les boutons bougent d'un bloc : l'écart entre eux reste de 8 px, pendant 
   expect(await gaps()).toEqual([8, 8]);
 });
 
+test("recette ouverte puis fermée : « Signaler » reste à sa place", async ({ page, request }) => {
+  await request.post("/__reset");
+  await request.post("/__seed");
+  await page.goto("/recette");
+  const launcher = page.locator("button.launcher");
+  await settled(launcher);
+  const left = () => launcher.evaluate((el) => Math.round(el.getBoundingClientRect().left));
+  const before = await left();
+  await page.getByRole("button", { name: /^Recette/ }).click();
+  await settled(page.locator(".review-panel"));
+  await page.locator('.review-panel [data-motion="close"]').click();
+  await settled(launcher);
+  // Les styles du panneau sont arrivés avec lui : ils ne doivent rien changer au bouton.
+  await page.waitForTimeout(2500);
+  expect(await left()).toBe(before);
+});
+
 const ZOOMS = [
   { zoom: 0.8, old: false },
   { zoom: 1.25, old: false },

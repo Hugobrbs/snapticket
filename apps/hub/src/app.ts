@@ -141,6 +141,7 @@ function transcriptionOptions(config: TranscriptionConfig) {
     ...(config.maxConcurrent !== undefined && { maxConcurrent: config.maxConcurrent }),
     ...(config.maxQueue !== undefined && { maxQueue: config.maxQueue }),
     ...(config.rateLimit !== undefined && { rateLimit: config.rateLimit }),
+    ...(config.live !== undefined && { live: config.live }),
   };
 }
 

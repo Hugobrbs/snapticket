@@ -234,20 +234,27 @@ button { cursor: pointer; }
   animation: st-bump 0.5s var(--st-spring);
 }
 @media (max-width: 480px) { .dictate span { display: none; } .dictate { padding: 0 11px; } }
-/* Ticket à valider : point rouge cerclé de blanc, visible quelle que soit la couleur du lanceur. */
+/* Retours à valider : leur nombre, cerclé de blanc, visible quelle que soit la couleur du lanceur. */
 .launcher-dot {
   position: absolute;
-  top: -3px;
-  right: -3px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--st-danger);
+  top: -8px;
+  right: -8px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--st-danger) 84%, #000);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
   box-shadow: 0 0 0 2px #ffffff, 0 2px 6px rgba(14, 18, 27, 0.3);
   animation: st-pop 0.35s var(--st-ease) both;
 }
-/* Onde : le point attire l'œil sans bouger. */
-.launcher-dot::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--st-danger); animation: st-ping 2.4s ease-out infinite; }
+/* Onde, derrière le nombre : la pastille attire l'œil sans bouger. */
+.launcher-dot::after { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--st-danger); animation: st-ping 2.4s ease-out infinite; }
 .pos-bottom-right { right: var(--st-x); bottom: var(--st-y); }
 .pos-bottom-left { left: var(--st-x); bottom: var(--st-y); }
 .pos-top-right { right: var(--st-x); top: var(--st-y); }

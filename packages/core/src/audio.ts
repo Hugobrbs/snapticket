@@ -265,6 +265,14 @@ export function createChunker(options: ChunkerOptions = {}) {
       }
       return events;
     },
+    /** Le morceau en cours, sans le fermer : ce que le testeur est en train de dire. null : rien d'assez long. */
+    peek(): Float32Array | null {
+      if (!open || open.voiced < minVoiceFrames) return null;
+      const kept = open.frames.slice(0, open.frames.length - Math.max(0, open.silence - tailFrames));
+      const samples = new Float32Array(kept.length * frameSize);
+      kept.forEach((frame, i) => samples.set(frame, i * frameSize));
+      return samples;
+    },
     /** « Terminer » : le morceau en cours part tel quel (s'il a assez de voix). */
     flush(): ChunkEvent[] {
       const events: ChunkEvent[] = [];
@@ -301,6 +309,8 @@ export interface CaptureHandlers {
 }
 
 export interface AudioCapture {
+  /** Le morceau en cours, en WAV, sans le fermer (texte en direct). */
+  peek(): Uint8Array | null;
   /** Ferme le morceau en cours : il part par chunk() (ou drop()) tout de suite. */
   flush(): void;
   /** Micro coupé, pistes libérées, contexte audio fermé. */
@@ -395,6 +405,10 @@ export async function startCapture(handlers: CaptureHandlers, options: { maxChun
 
   let stopped = false;
   return {
+    peek() {
+      const samples = stopped ? null : chunker.peek();
+      return samples && encodeWav(samples);
+    },
     flush() {
       if (!stopped) dispatch(chunker.flush());
     },

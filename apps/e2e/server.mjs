@@ -69,7 +69,8 @@ let heard = [];
  * whisper-server simulé, déterministe : « passage 1 », « passage 2 »… Le handler a déjà vérifié le WAV
  * (RIFF, PCM 16 bits, mono, 16 kHz, durée) ; on mesure ici le niveau, pour s'assurer que c'est bien du son.
  */
-async function fakeWhisper({ audio, language }) {
+async function fakeWhisper({ audio, language, live }) {
+  if (live) return "aperçu en direct";
   const view = new DataView(audio.buffer, audio.byteOffset, audio.byteLength);
   let at = 12;
   while (at + 8 <= audio.byteLength && String.fromCharCode(...audio.subarray(at, at + 4)) !== "data") {

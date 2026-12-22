@@ -191,6 +191,18 @@ describe("découpage de la parole", () => {
     expect(chunker.flush()).toEqual([]);
   });
 
+  it("peek (texte en direct) : le morceau en cours, sans le fermer ni l'entamer", () => {
+    const chunker = createChunker();
+    expect(chunker.peek()).toBeNull();
+    chunker.push(join(noise(300, 0.002), sine(200, 220, 0.3)));
+    expect(chunker.peek()).toBeNull(); // trop court : un clic ou une toux
+    chunker.push(sine(700, 220, 0.3));
+    const heard = chunker.peek()!;
+    expect(chunker.peek()).toEqual(heard);
+    expect(chunks(chunker.flush())[0]!.samples).toEqual(heard);
+    expect(chunker.peek()).toBeNull();
+  });
+
   it("limites réglables : durée maximale et silence de fermeture", () => {
     const [first] = chunks(run(join(noise(200, 0.002), speech(6000)), { maxChunkMs: 4000, softMaxMs: 3000 }, true));
     expect(first!.durationMs).toBe(4000);
