@@ -28,10 +28,10 @@ function clientFile(path: string) {
   let clients: Promise<Record<string, string>> | undefined;
   const load = () => (clients ??= file.load().then((content) => (content ? (JSON.parse(content) as Record<string, string>) : {})).catch((): Record<string, string> => ({})));
   return {
-    get: async (callbackUrl: string) => (await load())[callbackUrl],
-    async set(callbackUrl: string, clientId: string) {
+    get: async (key: string) => (await load())[key],
+    async set(key: string, clientId: string) {
       const all = await load();
-      all[callbackUrl] = clientId;
+      all[key] = clientId;
       await file.save(JSON.stringify(all));
     },
   };

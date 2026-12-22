@@ -1,4 +1,4 @@
-import { ApiError, call, type ApiContext } from "./api";
+import { ApiError, call, isUnsupported, SESSION_HEADER, type ApiContext } from "./api";
 import { h, icon, ICONS, leave } from "./dom";
 import type { Messages } from "./i18n";
 import type { Reporter } from "./types";
@@ -6,24 +6,30 @@ import type { Reporter } from "./types";
 // Connexion du testeur avec le compte de l'outil de tickets (option login). Le hub refuse de toute façon tout
 // ce qui n'a pas de session : ce module ne fait que la demander, la garder et la présenter.
 
-export const SESSION_HEADER = "X-Snapticket-Session";
 const SESSION_FORMAT = /^[A-Za-z0-9_-]{43}$/;
 const POPUP = "popup,width=520,height=760";
 
 export interface LoginGate {
+  /** L'app ou le serveur demande la connexion. */
+  readonly required: boolean;
   /** La connexion est demandée et personne n'est connecté. */
   readonly needed: boolean;
+  /** Compte connecté ; absent tant que le serveur ne l'a pas dit (check). */
   readonly user: Reporter | undefined;
   readonly shown: boolean;
   headers(): Record<string, string>;
-  /** Session refusée par le serveur. */
-  expire(): void;
+  /**
+   * Session refusée par le serveur : sent est celle que la requête portait. Renvoie true si une autre l'a
+   * remplacée entre-temps (reconnexion, autre onglet) : la requête peut repartir.
+   */
+  expire(sent: string | null): boolean;
   /** Panneau de connexion ; then est appelé une fois connecté. */
   show(then?: () => void): void;
   close(): void;
   logout(): void;
   /** Vérifie la session gardée, et relit le nom du compte. */
   check(): Promise<void>;
+  destroy(): void;
 }
 
 interface LoginHost {
@@ -33,7 +39,10 @@ interface LoginHost {
   api: ApiContext;
   t: Messages;
   onChange(): void;
-  onClose(): void;
+  /** Panneau fermé, connecté ou non. */
+  onClose(connected: boolean): void;
+  /** Le focus n'a nulle part où revenir. */
+  refocus(): void;
 }
 
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim().slice(0, 200) : undefined);
@@ -50,7 +59,8 @@ export function createLoginGate(host: LoginHost): LoginGate {
   let required = host.required;
   let session = readSession();
   let user: Reporter | undefined;
-  let panel: { element: HTMLElement; stop: () => void } | null = null;
+  let panel: { element: HTMLElement; previous: HTMLElement | null; stop: () => void } | null = null;
+  let checking: Promise<void> | null = null;
 
   function readSession(): string | undefined {
     try {
@@ -62,27 +72,68 @@ export function createLoginGate(host: LoginHost): LoginGate {
   }
 
   function setSession(value: string | undefined, who?: Reporter) {
+    const before = session;
     session = value;
     user = value ? who : undefined;
     try {
       if (value) localStorage.setItem(storageKey, value);
-      else localStorage.removeItem(storageKey);
+      // Un autre onglet a pu se reconnecter : sa session n'est pas la nôtre à effacer.
+      else if (localStorage.getItem(storageKey) === before) localStorage.removeItem(storageKey);
     } catch {
       // Stockage indisponible : la session vit le temps de la page.
     }
     host.onChange();
   }
 
+  /** Session posée ou retirée par un autre onglet. */
+  function adopt() {
+    const stored = readSession();
+    if (stored === session) return;
+    session = stored;
+    user = undefined;
+    if (stored) close(true);
+    host.onChange();
+    if (stored) void check();
+  }
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === storageKey || event.key === null) adopt();
+  };
+  window.addEventListener("storage", onStorage);
+
+  function check(): Promise<void> {
+    if (!required || !session || user) return Promise.resolve();
+    checking ??= (async () => {
+      const asked = session;
+      try {
+        const answer = (await call(host.api, "login", { method: "GET" })) as { required?: unknown; user?: unknown } | null;
+        if (asked !== session) return;
+        if (answer?.required === false) required = false;
+        else if (answer?.user) user = userOf(answer.user);
+        else return setSession(undefined);
+        host.onChange();
+      } catch {
+        // Serveur injoignable : la session gardée sera vérifiée au prochain appel.
+      }
+    })().finally(() => {
+      checking = null;
+    });
+    return checking;
+  }
+
   function close(connected = false) {
     if (!panel) return;
-    panel.stop();
-    leave(panel.element, true);
+    const { element, stop, previous } = panel;
     panel = null;
-    if (!connected) host.onClose();
+    stop();
+    leave(element, true);
+    if (previous?.isConnected && !previous.closest("[hidden]")) previous.focus({ preventScroll: true });
+    else host.refocus();
+    if (!connected) host.onClose(false);
   }
 
   function show(then?: () => void) {
     if (panel) return;
+    const previous = (host.root as ShadowRoot).activeElement as HTMLElement | null;
     const abort = new AbortController();
     let popup: Window | null = null;
     let watch: ReturnType<typeof setInterval> | undefined;
@@ -144,15 +195,17 @@ export function createLoginGate(host: LoginHost): LoginGate {
         close(true);
         setSession(result.session, userOf(result.user));
         then?.();
+        host.onClose(true);
       } catch (cause) {
         if (mine !== attempt || abort.signal.aborted) return;
         opened.close();
         // Un hub sans connexion : rien à demander.
-        if (cause instanceof ApiError && cause.status === 404 && cause.message === "Not found") {
+        if (isUnsupported(cause) && !/^unknown project/i.test((cause as ApiError).message)) {
           required = false;
           close(true);
           host.onChange();
           then?.();
+          host.onClose(true);
           return;
         }
         if (cause instanceof LoginFailure) settle(cause.text);
@@ -184,6 +237,7 @@ export function createLoginGate(host: LoginHost): LoginGate {
     host.root.append(element);
     panel = {
       element,
+      previous,
       stop: () => {
         attempt++;
         clearInterval(watch);
@@ -195,6 +249,9 @@ export function createLoginGate(host: LoginHost): LoginGate {
   }
 
   return {
+    get required() {
+      return required;
+    },
     get needed() {
       return required && !session;
     },
@@ -205,27 +262,26 @@ export function createLoginGate(host: LoginHost): LoginGate {
       return !!panel;
     },
     headers: (): Record<string, string> => (session ? { [SESSION_HEADER]: session } : {}),
-    expire() {
+    expire(sent) {
       required = true;
-      if (session) setSession(undefined);
+      if ((sent ?? undefined) === session) {
+        const stored = readSession();
+        if (stored && stored !== session) adopt();
+        else if (session) setSession(undefined);
+      }
+      return !!session;
     },
     show,
     close: () => close(),
     logout() {
-      void call(host.api, "logout", { body: {} }).catch(() => {});
+      // La session part avec l'appel : les en-têtes de l'app se calculent après son effacement.
+      if (session) void call(host.api, "logout", { body: {}, extra: { [SESSION_HEADER]: session } }).catch(() => {});
       setSession(undefined);
     },
-    async check() {
-      if (!required || !session) return;
-      try {
-        const answer = (await call(host.api, "login", { method: "GET" })) as { required?: unknown; user?: unknown } | null;
-        if (answer?.required === false) required = false;
-        else if (answer?.user) user = userOf(answer.user);
-        else return setSession(undefined);
-        host.onChange();
-      } catch {
-        // Serveur injoignable : la session gardée sera vérifiée au prochain appel.
-      }
+    check,
+    destroy() {
+      window.removeEventListener("storage", onStorage);
+      close(true);
     },
   };
 }

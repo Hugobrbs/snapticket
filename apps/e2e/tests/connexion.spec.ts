@@ -67,3 +67,62 @@ test("accès retiré pendant la saisie : on se reconnecte sans rien perdre", asy
   await expect(form.getByRole("textbox", { name: "Titre" })).toHaveValue("À ne pas perdre");
   expect(await tickets(request)).toHaveLength(0);
 });
+
+const form = (page: Page) => page.getByRole("dialog", { name: "Nouveau retour" });
+
+test("changer de compte : le formulaire et le ticket portent le nouveau nom", async ({ page, request }) => {
+  await page.getByRole("button", { name: "Signaler", exact: true }).click();
+  await authorize(page);
+  await page.getByRole("button", { name: "Page entière" }).click();
+  await expect(form(page).getByText("Envoyé par Camille Martin")).toBeVisible();
+  const closed = page.waitForRequest((r) => r.url().includes("action=logout"));
+  await form(page).getByRole("button", { name: "Se déconnecter" }).click();
+  expect((await closed).headers()["x-snapticket-session"]).toMatch(/^[\w-]{43}$/);
+  await authorize(page, "Autoriser Louis");
+  await expect(form(page).getByText("Envoyé par Louis Bernard")).toBeVisible();
+  await expect(form(page).getByText("Camille")).toHaveCount(0);
+  await form(page).getByRole("textbox", { name: "Titre" }).fill("Sous le bon nom");
+  await form(page).getByRole("button", { name: "Envoyer" }).click();
+  await expect(page.getByText("Ticket DEMO-1 créé")).toBeVisible();
+  expect((await tickets(request))[0]!.markdown).toContain("Louis Bernard");
+});
+
+test("deux onglets : la connexion de l'un vaut pour l'autre", async ({ page, context }) => {
+  const other = await context.newPage();
+  await other.goto("/connexion");
+  await other.getByRole("button", { name: "Signaler", exact: true }).click();
+  await expect(signIn(other)).toBeVisible();
+  await page.getByRole("button", { name: "Signaler", exact: true }).click();
+  await authorize(page);
+  await expect(signIn(other)).toBeHidden();
+  await other.getByRole("button", { name: "Signaler", exact: true }).click();
+  await other.getByRole("button", { name: "Page entière" }).click();
+  await expect(form(other).getByText("Envoyé par Camille Martin")).toBeVisible();
+});
+
+test("« Mes retours » se remplit après la reconnexion", async ({ page, request }) => {
+  await page.getByRole("button", { name: "Signaler", exact: true }).click();
+  await authorize(page);
+  await expect(page.getByRole("button", { name: "Page entière" })).toBeVisible();
+  await request.get("/__retirer");
+  await page.getByRole("button", { name: /^Mes retours/ }).click();
+  await expect(signIn(page)).toBeVisible();
+  await authorize(page, "Autoriser Louis");
+  await expect(page.getByText("Aucun retour pour l'instant.")).toBeVisible();
+});
+
+test("une requête de fond refusée n'ouvre pas la connexion par-dessus la saisie", async ({ page, request }) => {
+  await page.getByRole("button", { name: "Signaler", exact: true }).click();
+  await authorize(page);
+  await page.getByRole("button", { name: "Page entière" }).click();
+  await form(page).getByRole("textbox", { name: "Titre" }).fill("Toujours en train d'écrire");
+  await request.get("/__retirer");
+  await page.reload();
+  // Le compteur de « Mes retours » part quelques secondes après le chargement, formulaire ouvert.
+  const refused = page.waitForResponse((r) => r.url().includes("action=mine") && r.status() === 401);
+  await page.getByRole("button", { name: "Signaler", exact: true }).click();
+  await refused;
+  await page.waitForTimeout(300);
+  await expect(signIn(page)).toBeHidden();
+  await expect(page.getByRole("button", { name: "Page entière" })).toBeVisible();
+});

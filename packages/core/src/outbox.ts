@@ -39,6 +39,8 @@ export interface OutboxItem {
   /** Envois déjà tentés : le prochain porte le numéro attempts + 1 (X-Snapticket-Attempt). */
   attempts: number;
   nextAt: number;
+  /** Empreinte du compte connecté à la mise en file : un autre ne l'envoie jamais à son nom. */
+  owner?: string;
 }
 
 export interface StoredImage {
@@ -91,6 +93,8 @@ export interface FlushOptions {
   now: number;
   /** Renvoie tout, sans attendre le délai de chaque élément (retour du réseau, démarrage). */
   force?: boolean;
+  /** Ce compte peut-il envoyer un élément de owner ? Défaut : oui. */
+  allowed?: (owner: string | undefined) => boolean;
   send: (item: OutboxItem) => Promise<SubmitResult>;
 }
 
@@ -113,7 +117,7 @@ export async function flush(store: OutboxStore, options: FlushOptions): Promise<
       continue;
     }
     const mine = item.endpoint === options.endpoint && item.project === options.project;
-    if (offline || !mine || (!options.force && item.nextAt > options.now)) {
+    if (offline || !mine || options.allowed?.(item.owner) === false || (!options.force && item.nextAt > options.now)) {
       outcome.remaining++;
       continue;
     }
@@ -246,6 +250,9 @@ export interface OutboxRunnerOptions {
   project: string;
   /** Envoi réel (en-têtes et clé du testeur réévalués à chaque essai), avec le numéro de l'essai. */
   send: (report: SnapReport, screenshots: Blob[], attempt: number) => Promise<SubmitResult>;
+  /** Compte connecté (empreinte), noté sur chaque élément. */
+  owner?: () => string | undefined;
+  allowed?: (owner: string | undefined) => boolean;
   onSent?: (result: SubmitResult, report: SnapReport) => void;
   onFailed?: (error: unknown, report: SnapReport) => void;
   /** File utilisée. Défaut : IndexedDB. */
@@ -286,6 +293,7 @@ export function startOutbox(options: OutboxRunnerOptions): OutboxRunner {
           project: options.project,
           now: Date.now(),
           force,
+          allowed: options.allowed,
           send: (item) => options.send(item.report, imagesOf(item), item.attempts + 1),
         });
         for (const { item, result } of outcome.sent) options.onSent?.(result, item.report);
@@ -311,6 +319,7 @@ export function startOutbox(options: OutboxRunnerOptions): OutboxRunner {
       if (!store || stopped) return false;
       try {
         const now = Date.now();
+        const owner = options.owner?.();
         const images = await Promise.all(screenshots.map(async (image) => ({ type: image.type, data: await image.arrayBuffer() })));
         await enqueue(
           store,
@@ -323,6 +332,7 @@ export function startOutbox(options: OutboxRunnerOptions): OutboxRunner {
             queuedAt: now,
             attempts,
             nextAt: now + (waitMs ?? retryDelay(attempts)),
+            ...(owner && { owner }),
           },
           now,
         );

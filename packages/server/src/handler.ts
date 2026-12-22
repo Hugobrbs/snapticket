@@ -249,13 +249,14 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
 
   // Une origine "*" accepte n'importe quel site : jamais avec des cookies ni une identité vérifiée,
   // sinon n'importe quelle page visitée par un testeur pourrait envoyer des tickets en son nom.
-  if (allOrigins.includes("*") && (options.identify || Object.values(options.projects).some((p) => p.identify && p.origins?.includes("*")))) {
-    throw new Error('[snapticket] origins: ["*"] est incompatible avec identify : listez les origines de recette');
+  if (allOrigins.includes("*") && (options.identify || Object.values(options.projects).some((p) => (p.identify || p.login) && p.origins?.includes("*")))) {
+    throw new Error('[snapticket] origins: ["*"] est incompatible avec identify et login : listez les origines de recette');
   }
 
   // Un projet qui a sa propre vérification n'accepte qu'elle : le back d'une autre app ne peut pas écrire chez lui.
   const vouchedFor = (request: Request, project: ProjectConfig<TTarget>) => (project.identify ?? options.identify)?.(request);
-  const needsVoucher = (project: ProjectConfig<TTarget>) => !!(project.identify || options.requireIdentity);
+  // login s'ajoute à la preuve de l'app quand il y en a une, il ne la remplace pas.
+  const needsVoucher = (project: ProjectConfig<TTarget>) => !!(project.identify || options.requireIdentity || (project.login && options.identify));
   // Avec login, l'auteur est le compte de l'outil : l'app se porte garante (si elle le doit), puis la session dit qui.
   const authorOf = async (request: Request, project: ProjectConfig<TTarget>, name: string) => {
     if (!project.login) return vouchedFor(request, project);
@@ -377,7 +378,8 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
     if (!check.allowed) return json({ error: "Origin not allowed" }, 403);
     const cors = check.cors;
     if (!login || !project.login) return name === "login" && request.method === "GET" ? json({ required: false }, 200, cors) : json({ error: "Not found" }, 404, cors);
-    if (!takeRate(lookupLimiter, jokerLookupLimiter, ipKey(getIp(request) ?? undefined), key)) {
+    const ip = ipKey(getIp(request) ?? undefined);
+    if (!takeRate(lookupLimiter, jokerLookupLimiter, ip, key)) {
       return json({ error: "Too many requests, retry later" }, 429, { ...cors, "Retry-After": "60" });
     }
     if (needsVoucher(project) && !(await vouchedFor(request, project))) return json({ error: "Authentication required" }, 401, cors);
@@ -392,7 +394,7 @@ export function createSnapticketHandler<TTarget>(options: HandlerOptions<TTarget
       if (name === "login") {
         const callbackUrl = new URL(project.login.callbackUrl);
         callbackUrl.searchParams.set("action", "login-callback");
-        return json(await login.start({ callbackUrl: callbackUrl.href, origin: page, project: key }), 200, cors);
+        return json(await login.start({ callbackUrl: callbackUrl.href, origin: page, project: key, ip }), 200, cors);
       }
       const raw = await readLimited(request, 4096);
       let body: { state?: unknown; code?: unknown } | null = null;

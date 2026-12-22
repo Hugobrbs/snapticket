@@ -49,14 +49,14 @@ const multicaPage = (url) => {
     return to.href.replace(/&/g, "&amp;");
   };
   return `<!doctype html><html lang="fr"><title>Multica</title><body><h1>Multica</h1>
-    <a href="${go("code", "membre")}">Autoriser</a> <a href="${go("code", "inconnu")}">Autoriser sans accès</a> <a href="${go("error", "access_denied")}">Refuser</a></body></html>`;
+    <a href="${go("code", "membre")}">Autoriser</a> <a href="${go("code", "autre")}">Autoriser Louis</a> <a href="${go("code", "inconnu")}">Autoriser sans accès</a> <a href="${go("error", "access_denied")}">Refuser</a></body></html>`;
 };
 let members;
 const fakeMultica = {
   name: "Multica",
   authorizeUrl: async ({ callbackUrl, state, challenge }) =>
     `http://localhost:${port}/__multica?${new URLSearchParams({ redirect_uri: callbackUrl, state, code_challenge: challenge })}`,
-  exchange: async ({ code }) => (code === "membre" ? members.get("u1") : null),
+  exchange: async ({ code }) => (members.get({ membre: "u1", autre: "u2" }[code]) ?? null),
   member: async (id) => members.get(id) ?? null,
 };
 /** Description d'un ticket à recetter, telle que l'équipe l'écrit. */
@@ -153,7 +153,10 @@ function rebuild() {
 function reset() {
   provider = memoryProvider({ baseUrl: `http://localhost:${port}`, prefix: "DEMO" });
   attempts.clear();
-  members = new Map([["u1", { id: "u1", name: "Camille Martin", email: "camille@example.com" }]]);
+  members = new Map([
+    ["u1", { id: "u1", name: "Camille Martin", email: "camille@example.com" }],
+    ["u2", { id: "u2", name: "Louis Bernard", email: "louis@example.com" }],
+  ]);
   heard = [];
   store = memoryStore();
   rebuild();
@@ -180,7 +183,7 @@ async function app(request) {
   if (url.pathname === "/connexion.config.json") return Response.json(loginConfig);
   if (url.pathname === "/api/connexion") return connected(request);
   if (url.pathname === "/__multica") return new Response(multicaPage(url), { headers: html });
-  if (url.pathname === "/__retirer") return members.clear(), Response.json({ ok: true });
+  if (url.pathname === "/__retirer") return members.delete("u1"), Response.json({ ok: true });
   if (url.pathname === "/snapticket.config.json") {
     return Response.json(appConfig, { headers: { "Access-Control-Allow-Origin": "*" } });
   }

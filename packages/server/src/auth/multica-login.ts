@@ -24,8 +24,8 @@ export interface MulticaLoginOptions {
   headers?: Record<string, string>;
   /** Nom montré par Multica sur la page d'autorisation. */
   clientName?: string;
-  /** Clients OAuth déjà enregistrés auprès de Multica, par adresse de retour. Défaut : mémoire. */
-  clients?: { get(callbackUrl: string): Promise<string | undefined>; set(callbackUrl: string, clientId: string): Promise<void> };
+  /** Clients OAuth déjà enregistrés auprès de Multica (clé : adresses de Multica et de retour). Défaut : mémoire. */
+  clients?: { get(key: string): Promise<string | undefined>; set(key: string, clientId: string): Promise<void> };
   fetch?: typeof fetch;
 }
 
@@ -40,6 +40,15 @@ export class MulticaLoginError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "MulticaLoginError";
+  }
+}
+
+/** L'erreur de JSON.parse cite le texte reçu : elle ne sort pas d'ici. */
+function parse<T>(what: string, text: string | undefined): T {
+  try {
+    return (text ? JSON.parse(text) : undefined) as T;
+  } catch {
+    throw new MulticaLoginError(`Multica, ${what} : réponse illisible`);
   }
 }
 
@@ -65,7 +74,7 @@ export function multicaLogin(options: MulticaLoginOptions): LoginProvider {
     const text = await res.text();
     // Jamais le corps dans l'erreur : il peut contenir un jeton.
     if (!res.ok) throw new MulticaLoginError(`Multica, ${what} : HTTP ${res.status}`);
-    return (text ? JSON.parse(text) : undefined) as T;
+    return parse<T>(what, text);
   }
 
   const discover = () =>
@@ -74,8 +83,11 @@ export function multicaLogin(options: MulticaLoginOptions): LoginProvider {
       throw error;
     }));
 
+  /** Un client par adresse de retour, et par Multica : changer d'instance en enregistre un nouveau. */
+  const clientKey = (callbackUrl: string) => `${options.webUrl ?? options.apiUrl} ${callbackUrl}`;
+
   async function clientFor(callbackUrl: string): Promise<string> {
-    const existing = await clients.get(callbackUrl);
+    const existing = await clients.get(clientKey(callbackUrl));
     if (existing) return existing;
     let current = registering.get(callbackUrl);
     if (!current) {
@@ -92,7 +104,7 @@ export function multicaLogin(options: MulticaLoginOptions): LoginProvider {
             response_types: ["code"],
           }),
         });
-        await clients.set(callbackUrl, client_id);
+        await clients.set(clientKey(callbackUrl), client_id);
         return client_id;
       })().finally(() => registering.delete(callbackUrl));
       registering.set(callbackUrl, current);
@@ -172,7 +184,7 @@ export function multicaLogin(options: MulticaLoginOptions): LoginProvider {
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_members", arguments: { limit: 1 } } }),
         });
         const text = answer.result?.isError ? undefined : answer.result?.content?.[0]?.text;
-        userId = text ? (JSON.parse(text) as { current_user_id?: string }).current_user_id : undefined;
+        userId = parse<{ current_user_id?: string } | undefined>("identité", text)?.current_user_id;
       } finally {
         if (revocation_endpoint) {
           await send("révocation", revocation_endpoint, form({ token: granted.refresh_token ?? granted.access_token, client_id })).catch(() => {});

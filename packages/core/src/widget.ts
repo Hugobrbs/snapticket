@@ -16,6 +16,7 @@ import {
   type ApiContext,
   type VoiceSupport,
   LOGIN_REQUIRED,
+  SESSION_HEADER,
 } from "./api";
 import { captureViewport, preloadCapture, type Screenshot } from "./capture";
 import { acquireRecorder, collectEnvironment, redactUrl, type Recorder } from "./context";
@@ -83,6 +84,8 @@ const SEND_TIMEOUT_MS = 60_000;
 /** Anti-rebond de la recherche de doublons pendant la saisie du titre. */
 /** Premier coup d'œil à « Mes retours » après l'init, pour le point du lanceur. */
 const MINE_CHECK_DELAY_MS = 3000;
+/** Délai après un clic pendant lequel une requête refusée peut demander de se connecter. */
+const GESTURE_MS = 10_000;
 
 // Événements arrêtés à l'hôte du widget, en bouillonnement : les modales de la page (Radix, MUI, Headless UI...) ne
 // doivent ni se fermer sur un clic « à l'extérieur », ni reprendre le focus, ni bloquer le défilement du formulaire.
@@ -207,7 +210,7 @@ export class Widget {
   private readonly dictateButton: HTMLButtonElement | null = null;
   private readonly reviewButton: HTMLButtonElement | null = null;
   /** Panneau « Recette » ouvert. */
-  private review: { destroy(): void } | null = null;
+  private review: { refresh(): void; destroy(): void } | null = null;
   /** Arrêt du déplacement : des boutons, et du panneau ouvert (recette ou dictée). */
   private stopMoveDock: (() => void) | null = null;
   private stopMovePanel: (() => void) | null = null;
@@ -220,6 +223,8 @@ export class Widget {
   /** Nonce CSP pour les feuilles de style en balise <style> (navigateurs sans adoptedStyleSheets). */
   private readonly nonce: string | undefined;
   private readonly api: ApiContext;
+  /** Requêtes de fond (compteurs, limites) : un refus se note, sans jamais demander de se connecter. */
+  private readonly quietApi: ApiContext;
   /** Connexion avec le compte de l'outil de tickets. */
   private readonly login: LoginGate;
   private readonly outbox: OutboxRunner;
@@ -265,6 +270,12 @@ export class Widget {
   private adding = false;
   /** Dictée en cours (ou en préparation). */
   private dictation: DictationSession | null = null;
+  /** Dernier clic du testeur dans le widget : une requête de fond n'ouvre jamais la connexion d'elle-même. */
+  private gestureAt = 0;
+  /** « Mes retours » ouvert : à recharger après une connexion. */
+  private reloadMine: (() => void) | null = null;
+  /** Ligne « Envoyé par… » du formulaire ouvert. */
+  private accountSlot: HTMLElement | null = null;
   /** Réponse de ?action=voice, gardée pour la page. */
   private voice: Promise<VoiceSupport | null> | undefined;
 
@@ -366,18 +377,28 @@ export class Widget {
       project: options.project,
       credentials: options.credentials,
       headers: () => this.userHeaders(),
-      onLoginRequired: () => this.loginRequired(),
+      onLoginRequired: (sent) => this.loginRequired(sent),
     };
+    this.quietApi = { ...this.api, onLoginRequired: (sent) => this.login.expire(sent) };
     this.login = createLoginGate({
       root: this.root,
       required: options.login === true,
       api: this.api,
       t: this.t,
       onChange: () => this.loginChanged(),
-      onClose: () => {
-        if (this.state === "idle") this.launcher?.focus?.({ preventScroll: true });
+      onClose: (connected) => {
+        if (!connected) this.gestureAt = 0; // refusée : on ne redemande qu'après un nouveau clic
+        if (!this.destroyed && !this.isBusy()) this.notifyIdle();
+      },
+      refocus: () => {
+        const target = this.state === "idle" ? this.launcher : this.dialog && !this.dialog.backdrop.hidden ? this.dialog.sendButton : null;
+        target?.focus({ preventScroll: true });
       },
     });
+    const gesture = (event: Event) => {
+      if (!(event.target as Element | null)?.closest?.(".login")) this.gestureAt = Date.now();
+    };
+    this.root.addEventListener("click", gesture, true);
 
     // Sous <html> et non <body> : les routeurs qui remplacent le body (Turbo, Astro, htmx) ne l'emportent pas,
     // et les modales qui masquent les enfants du body (aria-hidden) ne le cachent pas.
@@ -420,7 +441,7 @@ export class Widget {
       this.parkedOwner = stash.owner;
       stash = null;
       // Un autre testeur dès le départ : le retour de l'ancien ne lui est jamais montré.
-      const user = identityOf(this.user);
+      const user = this.identity;
       if (user && user !== this.parkedOwner) this.dropParked();
       this.paintLauncher();
     }
@@ -431,6 +452,8 @@ export class Widget {
       endpoint: options.endpoint,
       project: options.project,
       send: (report, screenshots, attempt) => this.sendQueued(report, screenshots, attempt),
+      owner: () => this.accountId,
+      allowed: (owner) => !owner || !this.login.required || owner === this.accountId,
       onSent: (result, report) => {
         if (this.destroyed) return;
         if (!this.isBusy() || this.state === "review") this.showToast(this.sentMessage(result, report), { url: result.url });
@@ -441,7 +464,7 @@ export class Widget {
         this.options.onError?.(error);
       },
     });
-    if (this.launcher) {
+    if (this.launcher || this.login.required) {
       this.mineTimer = setTimeout(() => {
         void this.login.check().then(() => {
           if (this.login.needed) return;
@@ -478,6 +501,9 @@ export class Widget {
 
   open(mode: OpenMode = "select") {
     if (this.destroyed || this.state !== "idle") return;
+    this.gestureAt = Date.now();
+    // Le nom du compte, s'il n'est pas encore connu : le formulaire l'affiche dès qu'il arrive.
+    void this.login.check();
     if (this.login.needed) {
       this.layers.sync();
       this.login.show(() => this.open(mode));
@@ -515,6 +541,7 @@ export class Widget {
   }
 
   close() {
+    this.login.close();
     this.generation++;
     this.sendAbort?.abort();
     this.sendAbort = null;
@@ -541,13 +568,28 @@ export class Widget {
     this.setLauncherVisible(true);
     this.returnFocus?.focus?.();
     this.returnFocus = null;
-    if (!this.destroyed) for (const listener of Array.from(this.idleListeners)) listener();
+    if (!this.destroyed) this.notifyIdle();
+  }
+
+  private notifyIdle() {
+    for (const listener of Array.from(this.idleListeners)) listener();
+  }
+
+  /** Qui se sert du widget : le compte connecté, sinon l'utilisateur donné par l'app. "" : pas encore connu. */
+  private get identity(): string {
+    return identityOf(this.login.required ? this.login.user : this.user);
+  }
+
+  /** Empreinte du compte connecté, pour la file d'envoi. */
+  private get accountId(): string | undefined {
+    const account = this.login.required ? identityOf(this.login.user) : "";
+    return account ? fingerprint(account) : undefined;
   }
 
   setUser(user: Reporter | undefined) {
-    const before = identityOf(this.user);
+    const before = this.identity;
     this.user = user;
-    const after = identityOf(user);
+    const after = this.identity;
     // Autre testeur : ni les tickets affichés ni les critères jugés ne sont les siens.
     if (this.canReview) this.claimReview(!!before && before !== after);
     // Un retour en attente d'une identité (session expirée) peut repartir.
@@ -568,7 +610,7 @@ export class Widget {
 
   /** Sélection, capture, formulaire ou envoi en cours. */
   isBusy(): boolean {
-    return this.state !== "idle";
+    return this.state !== "idle" || this.login.shown;
   }
 
   /** Appelé à chaque retour au repos (formulaire fermé ou envoyé). Renvoie le désabonnement. */
@@ -579,7 +621,7 @@ export class Widget {
 
   destroy() {
     this.destroyed = true;
-    this.login.close();
+    this.login.destroy();
     this.idleListeners.clear();
     // Retour mis de côté : le prochain widget du même projet le reprend (update(), nouvel init).
     if (this.parked) {
@@ -804,7 +846,7 @@ export class Widget {
   private park() {
     if (this.state !== "editing" || !this.draft || this.annotating) return;
     this.parked = this.draft;
-    this.parkedOwner = identityOf(this.user);
+    this.parkedOwner = this.identity;
     if (this.draft.review) {
       this.reviewMemory.open = false;
       this.saveReviewMemory();
@@ -817,7 +859,7 @@ export class Widget {
     // Le focus va au lanceur, qui porte désormais le retour : le clavier le retrouve là.
     (this.launcher ?? this.returnFocus)?.focus({ preventScroll: true });
     this.returnFocus = null;
-    if (!this.destroyed) for (const listener of Array.from(this.idleListeners)) listener();
+    if (!this.destroyed) this.notifyIdle();
   }
 
   /** Élément de la page sous le pointeur, jusque dans les composants à shadow root, en ignorant les widgets. */
@@ -1084,9 +1126,9 @@ export class Widget {
       draft.description = description.value;
     });
 
-    const account = this.login.user?.name ?? this.login.user?.email;
-    const askReporter = this.options.askReporter !== false && !account && !this.user?.email && !this.user?.name;
-    const reporterRow = askReporter ? this.renderReporterFields(draft) : account ? this.renderAccount(account) : null;
+    const reporterRow = h("div", { class: "reporter-slot" });
+    this.accountSlot = reporterRow;
+    this.paintReporter(draft);
 
     // Le testeur voit ce qui part : le compte exact, et le détail s'il le demande.
     const technical = technicalChoice(t, this.recorder, draft.technical, (checked) => {
@@ -1115,7 +1157,7 @@ export class Widget {
             },
           })
         : null;
-    const limit = limitPill(t, (signal) => readLimit(this.api, signal));
+    const limit = limitPill(t, (signal) => readLimit(this.quietApi, signal));
     const preview = this.renderCaptures(draft);
     const dictation = draft.dictation && this.renderDictation(draft.dictation, syncTitle);
 
@@ -1387,6 +1429,15 @@ export class Widget {
     );
   }
 
+  /** Qui envoie : le compte connecté, ou le nom et l'e-mail à remplir quand personne ne le dit. */
+  private paintReporter(draft: Draft) {
+    const account = this.login.user?.name ?? this.login.user?.email;
+    // Connexion demandée mais compte pas encore connu : rien, plutôt que des champs que le serveur ignorerait.
+    const ask = this.options.askReporter !== false && !this.login.required && !this.user?.email && !this.user?.name;
+    const row = account ? this.renderAccount(account) : ask ? this.renderReporterFields(draft) : null;
+    this.accountSlot?.replaceChildren(...(row ? [row] : []));
+  }
+
   private renderAccount(name: string): HTMLElement {
     const t = this.t.login;
     return h(
@@ -1558,10 +1609,16 @@ export class Widget {
       engine: options.engine === "hub" || options.engine === "browser" ? options.engine : ("auto" as const),
       maxDurationMs: options.maxDurationMs,
       voice: () => this.voiceSupport(),
+      askingLogin: () => this.login.shown,
       transcribe: async (wav: Uint8Array, signal: AbortSignal, live?: boolean) => {
+        if (this.login.needed) {
+          if (!live) this.askLogin();
+          return { error: "login" as const };
+        }
         try {
           return { text: await transcribeChunk(this.api, wav, lang, signal, live) };
         } catch (error) {
+          if (error instanceof ApiError && error.status === 401 && error.message === LOGIN_REQUIRED) return { error: "login" as const };
           // Serveur occupé (503) ou réseau : on réessaie. Le reste (format, débit, délai) ne passera pas mieux.
           return { error: error instanceof ApiError && error.status !== 503 ? ("lost" as const) : ("retry" as const) };
         }
@@ -1655,7 +1712,8 @@ export class Widget {
     if (toast && this.toast === toast) leave(toast, true);
     if (this.dialog !== dialog) return;
     dialog.backdrop.hidden = false;
-    dialog.sendButton.focus({ preventScroll: true });
+    // Connexion demandée par-dessus : elle garde le focus, et le rendra.
+    if (!this.login.shown) dialog.sendButton.focus({ preventScroll: true });
   }
 
   // ---------------------------------------------------------------------------
@@ -1704,6 +1762,7 @@ export class Widget {
       },
     });
     this.panel = panel.backdrop;
+    this.reloadMine = panel.refresh;
     this.root.append(panel.backdrop);
     panel.focus();
   }
@@ -1713,7 +1772,7 @@ export class Widget {
     if (!this.launcher || this.destroyed || this.badgeLoading || this.unsupported.has("mine")) return;
     this.badgeLoading = true;
     try {
-      const tickets = await listMine(this.api);
+      const tickets = await listMine(this.quietApi);
       if (!this.destroyed) this.setBadge(tickets);
     } catch (error) {
       if (isUnsupported(error)) {
@@ -1860,7 +1919,7 @@ export class Widget {
   private async refreshReviewCount() {
     if (!this.reviewButton || this.destroyed || this.state === "review") return;
     try {
-      const { tickets } = await listReview(this.api, this.options.target);
+      const { tickets } = await listReview(this.quietApi, this.options.target);
       if (!this.destroyed) this.setReviewCount(tickets);
     } catch {
       // Rien à afficher.
@@ -1888,7 +1947,7 @@ export class Widget {
    * utilisateur pas encore connu ne prouve rien : elle attend le nom suivant.
    */
   private claimReview(changed = false) {
-    const user = identityOf(this.user);
+    const user = this.identity;
     const owner = user ? fingerprint(user) : undefined;
     const memory = this.reviewMemory;
     if (changed || (owner && memory.owner && memory.owner !== owner)) {
@@ -1947,6 +2006,12 @@ export class Widget {
       return;
     }
 
+    if (this.login.needed) {
+      showError(error, t.login.expired);
+      this.login.show();
+      return;
+    }
+
     const setSending = (sending: boolean) => {
       sendButton.disabled = sending;
       // aria-busy="true" (un attribut vide vaudrait false pour les lecteurs d'écran).
@@ -1968,6 +2033,7 @@ export class Widget {
     const screenshots = draft.captures.filter(hasImage).map((capture) => capture.screenshot!.blob);
     /** Rapport parti vers le serveur : seul un échec de l'envoi lui-même le met en file (pas beforeSend ni headers). */
     let sent: SnapReport | null = null;
+    let session: string | null = null;
 
     try {
       let report: SnapReport | false = this.buildReport(draft);
@@ -1980,6 +2046,7 @@ export class Widget {
       }
       const headers = await this.requestHeaders();
       if (!stillSending()) return;
+      session = headers.get(SESSION_HEADER);
       sent = report;
       const result = await sendReport({
         endpoint: this.options.endpoint,
@@ -2015,8 +2082,10 @@ export class Widget {
       this.state = "editing";
       setSending(false);
       if (err instanceof SubmitError && err.status === 401 && err.message === LOGIN_REQUIRED) {
+        // Reconnecté entre-temps (ou dans un autre onglet) : le retour repart avec la bonne session.
+        if (this.login.expire(session)) return void this.submit();
         showError(error, t.login.expired);
-        this.loginRequired();
+        this.login.show();
         return;
       }
       const status = err instanceof SubmitError && err.status ? ` (${err.status})` : "";
@@ -2090,16 +2159,34 @@ export class Widget {
     return { ...own, ...this.login.headers() };
   }
 
-  /** Session absente ou expirée : redemandée tout de suite si le testeur est en train de faire quelque chose. */
-  private loginRequired() {
-    this.login.expire();
-    if (this.state !== "idle" && !this.destroyed) this.login.show();
+  /** Session absente ou expirée. true : une autre la remplace déjà, l'appel peut repartir. */
+  private loginRequired(sent: string | null): boolean {
+    if (this.login.expire(sent)) return true;
+    this.askLogin();
+    return false;
+  }
+
+  /** Demande de se connecter, si le testeur vient d'agir : ni au chargement, ni pour une requête de fond. */
+  private askLogin() {
+    if (!this.destroyed && this.state !== "idle" && Date.now() - this.gestureAt < GESTURE_MS) this.login.show();
   }
 
   private loginChanged() {
-    if (this.destroyed || this.login.needed) return;
-    // Les retours refusés faute de connexion peuvent repartir.
+    if (this.destroyed || !this.login) return;
+    if (this.draft && this.dialog) this.paintReporter(this.draft);
+    if (this.login.needed) return;
+    const account = this.identity;
+    if (this.login.required && !account) return; // le nom suit (check)
+    // Autre compte : ni le retour mis de côté ni les critères jugés ne sont les siens.
+    if (this.canReview) this.claimReview();
+    if (this.parked && this.parkedOwner && account && account !== this.parkedOwner) {
+      this.dropParked();
+      this.paintLauncher();
+    }
+    // Les retours refusés faute de connexion peuvent repartir, et les panneaux se remplir.
     void this.outbox?.flush(true);
+    if (this.state === "mine") this.reloadMine?.();
+    else if (this.state === "review") this.review?.refresh();
   }
 
   /** En-têtes de l'envoi : ceux de l'app, plus la clé du testeur. */

@@ -478,7 +478,8 @@ Avec Multica, vous pouvez exiger en plus que chaque testeur soit **membre de vot
 - L'autorisation demandée est en lecture seule. Elle sert à savoir qui se connecte, puis elle est révoquée aussitôt.
 - Une connexion dure 30 jours et se prolonge tant qu'on s'en sert, comme sur Multica. Si votre Multica a un autre `AUTH_TOKEN_TTL`, reportez-le dans `login.sessionHours`. Une personne retirée du workspace perd l'accès en 5 minutes environ. Se déconnecter de Multica ne ferme pas la connexion à Snapticket : le formulaire a son propre « Se déconnecter ».
 - Il faut un Multica qui propose OAuth : `https://<api multica>/.well-known/oauth-authorization-server` doit répondre.
-- Un relais écrit à la main doit aussi transmettre l'en-tête `X-Snapticket-Session`.
+- `createRelay` transmet tout ce qu'il faut. Un relais écrit à la main doit aussi passer l'en-tête `X-Snapticket-Session`, et le retour de Multica ([détail](docs/reference.md#relais)).
+- Le hub garde les applications enregistrées dans Multica dans `/data/login-clients.json`. Si votre Multica repart de zéro, supprimez ce fichier et relancez le hub.
 
 ## 5. Configuration complète du hub
 
@@ -556,6 +557,9 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
       // Jeton signé propre à cette app, à la place de "jwt" plus bas : le back d'une autre app ne peut pas écrire
       // ici. Auteur toujours exigé. Secret dans SNAPTICKET_JWT_SECRET_<CLÉ>. Défaut : absent.
       // "jwt": { "audience": "snapticket" },
+      // Connexion obligatoire avec un compte Multica du workspace, en plus du jeton : adresse de /v1/reports vue du
+      // navigateur. Incompatible avec "origins": ["*"].
+      // "login": { "callbackUrl": "https://api.preprod.mon-app.fr/snapticket/v1/reports" },
     },
 
     // Toute app sans entrée à son nom : un seul hub pour toute l'organisation, chaque app réglée par son
@@ -584,6 +588,8 @@ Toute chaîne peut lire une variable d'environnement : `"${MULTICA_WORKSPACE}"`,
   },
   // true : refuse toute requête sans auteur vérifié. Défaut : false
   "requireIdentity": true,
+  // Durée d'une connexion avec Multica (projects.<clé>.login), prolongée à l'usage. Défaut : 720 (30 jours).
+  "login": { "sessionHours": 720 },
 
   // Retours par IP et par projet. false : pas de limite. Défaut : 30 par heure.
   "rateLimit": { "max": 30, "windowMs": 3600000 },

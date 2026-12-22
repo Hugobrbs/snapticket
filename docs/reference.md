@@ -305,11 +305,11 @@ export { relay as GET, relay as POST };
 Le navigateur n'envoie pas d'`Origin` avec un `GET` vers sa propre origine : le relais la déduit du `Referer`, sinon de l'adresse de la requête. Précisez `origin` si l'app est derrière un proxy qui change le schéma ou l'hôte et qu'elle interdit le `Referer`.
 
 Dans un autre langage, la route doit :
-1. **vérifier la session**, et répondre `401` sinon. C'est elle qui protège le hub d'Internet ;
-2. transmettre `POST` et `GET` de `/v1/reports`, avec leur query (`project`, `action`), et `GET /snapticket.js`, qui peut rester sans session ;
+1. **vérifier la session**, et répondre `401` sinon. C'est elle qui protège le hub d'Internet. Seule exception, `GET …?action=login-callback` : c'est une navigation venue de Multica, sans jeton `Bearer` ni cookie `SameSite=Strict`, et la page ne fait que rendre un code au widget qui l'attend ;
+2. transmettre `POST` et `GET` de `/v1/reports`, avec leur query (`project`, `action`, et `state`, `code`, `error` au retour de Multica), et `GET /snapticket.js`, qui peut rester sans session ;
 3. passer le corps tel quel (10 Mo au plus), avec `Content-Type`, `Origin`, `X-Snapticket-Key`, `X-Snapticket-Session`, `X-Snapticket-Attempt`, `X-Snapticket-Lang`, et l'en-tête d'identité s'il y en a un. Un `GET` sans `Origin` : ajouter celle de l'app ;
 4. mettre l'adresse du testeur dans `X-Snapticket-Client-Ip`, avec `"trustProxy": true` dans le hub, et **ne pas recopier** `X-Forwarded-For` et les autres en-têtes d'adresse ;
-5. rendre le statut, le corps, `Content-Type`, `ETag`, `Cache-Control` et `Retry-After`.
+5. rendre le statut, le corps, `Content-Type`, `Content-Security-Policy`, `ETag`, `Cache-Control` et `Retry-After`.
 
 ## Côté testeur
 

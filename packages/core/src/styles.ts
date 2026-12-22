@@ -913,6 +913,8 @@ textarea.input { border-radius: calc(var(--st-control-radius) + 2px); min-height
   animation: st-spin 4s linear infinite;
 }
 .login:has([aria-busy="true"]) .login-mark::before { animation-duration: 1.1s; }
+.reporter-slot { display: contents; }
+.reporter-slot > * { animation: st-rise 0.5s var(--st-ease) 0.3s both; }
 .account { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--st-muted); }
 .account svg { flex-shrink: 0; width: 15px; height: 15px; }
 .account span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

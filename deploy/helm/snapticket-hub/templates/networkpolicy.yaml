@@ -14,11 +14,14 @@ spec:
   ingress:
     - from:
         {{- range .Values.clients }}
+        {{- if not .podLabels }}
+        {{- fail (printf "clients (%s) : podLabels est requis, sinon tout le namespace passerait" .namespace) }}
+        {{- end }}
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ required "clients[].namespace est requis" .namespace }}
           podSelector:
-            matchLabels: {{- required (printf "clients (%s) : podLabels est requis, sinon tout le namespace passerait" .namespace) .podLabels | toYaml | nindent 14 }}
+            matchLabels: {{- toYaml .podLabels | nindent 14 }}
         {{- end }}
       ports:
         - protocol: TCP

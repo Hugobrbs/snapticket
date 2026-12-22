@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSnapticketHandler, multicaLogin, memoryProvider, type HandlerOptions } from "./index";
+import { createRelay, createSnapticketHandler, multicaLogin, memoryProvider, type HandlerOptions } from "./index";
 
 // Faux Multica : OAuth (PKCE vérifié), MCP et liste des membres.
 const ORIGIN = "https://recette.test";
@@ -142,6 +142,70 @@ describe("connexion avec Multica", () => {
     const { url, state } = await (await call("login")).json();
     const res = await call("login-finish", { body: { state, code: authorize(url) } });
     expect([res.status, await res.json()]).toEqual([403, { error: "Not a member" }]);
+  });
+
+  it("passe par le relais fourni, sans session de l'app au retour de Multica", async () => {
+    const { handler, authorize } = setup();
+    const asked: string[] = [];
+    const relay = createRelay({
+      target: "http://hub/v1/reports",
+      authorize: (request) => (asked.push(new URL(request.url).searchParams.get("action")!), request.headers.get("authorization") === "Bearer app"),
+      fetch: async (input, init) => handler(new Request(input as URL, init)),
+    });
+    const send = (query: string, init: RequestInit = {}) =>
+      relay(new Request(`${ORIGIN}/snapticket?${query}`, { ...init, headers: { authorization: "Bearer app", ...init.headers } }));
+    const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body), headers: { origin: ORIGIN, "content-type": "application/json" } });
+
+    expect(await (await send("project=app&action=login")).json()).toMatchObject({ required: true, user: null });
+    const { url, state } = await (await send("project=app&action=login", json({}))).json();
+    const code = authorize(url);
+    // Navigation venue de Multica : ni jeton de l'app, ni Origin ; un paramètre inattendu ne passe pas.
+    const back = await relay(new Request(`${CALLBACK}?action=login-callback&state=${state}&code=${code}&autre=1`, { headers: { referer: `${web}/` } }));
+    expect(back.status).toBe(200);
+    expect(back.headers.get("content-security-policy")).toContain("script-src 'nonce-");
+    const page = await back.text();
+    expect(page).toContain(code);
+    expect(page).toContain(ORIGIN);
+    const { session } = await (await send("project=app&action=login-finish", json({ state, code }))).json();
+    const me = await send("project=app&action=login", { headers: { "x-snapticket-session": session } });
+    expect((await me.json()).user).toMatchObject({ name: "Camille Martin" });
+    expect(asked).not.toContain("login-callback");
+  });
+
+  it("la preuve de l'app reste exigée en plus de la connexion", async () => {
+    const { call, login } = setup({ identify: async (request) => (request.headers.get("x-app") ? { name: "App", verified: true } : null) });
+    expect((await call("login", { method: "GET" })).status).toBe(401);
+    expect((await call("login", { method: "GET", headers: { "x-app": "1" } })).status).toBe(200);
+    expect(login).toBeDefined();
+  });
+
+  it('refuse origins ["*"], même sans hub', () => {
+    expect(() => setup({}, { origins: ["*"] })).toThrow(/incompatible/);
+  });
+
+  it("une adresse qui ouvre des connexions en série ne chasse pas celle des autres", async () => {
+    const { call, authorize } = setup({ rateLimit: false, clientIp: (request) => request.headers.get("x-test-ip") });
+    const from = (ip: string) => ({ headers: { "x-test-ip": ip } });
+    const mine = await (await call("login", from("10.0.0.1"))).json();
+    const flood = [];
+    for (let i = 0; i < 1100; i++) flood.push((await (await call("login", from("10.0.0.2"))).json()) as { state: string; url: string });
+    const finish = ({ state, url }: { state: string; url: string }) => call("login-finish", { body: { state, code: authorize(url) } });
+    expect((await finish(mine)).status).toBe(200);
+    expect((await finish(flood[0]!)).status).toBe(400);
+    expect((await finish(flood.at(-1)!)).status).toBe(200);
+  });
+
+  it("ne cite jamais une réponse de Multica dans une erreur", async () => {
+    const seen: unknown[] = [];
+    const fake = (async (input: string | URL) =>
+      new URL(String(input)).pathname === "/oauth/register" ? new Response("moa_SECRET pas du JSON") : fetch(input)) as typeof fetch;
+    const { call } = setup({
+      login: { provider: multicaLogin({ apiUrl: api, webUrl: web, workspace: "equipe", token: "t", fetch: fake }) },
+      onError: (error) => void seen.push(error),
+    });
+    expect((await call("login")).status).toBe(502);
+    expect(String(seen[0])).toContain("réponse illisible");
+    expect(String(seen[0])).not.toContain("moa_");
   });
 
   it("un code ne sert qu'une fois, avec son state, depuis la page qui l'a demandé", async () => {

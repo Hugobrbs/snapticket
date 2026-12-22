@@ -285,7 +285,7 @@ describe("config dans le projet : entrée \"*\" et appTarget", () => {
       expect(() => hubConfig({}, { "app-a": { ...own("a"), origins: ["*"] } }, secrets)).toThrow(/incompatible avec origins/);
     });
 
-    it("compte comme un auteur exigé : appTarget sans liste permis, requireIdentity sans jwt commun, pas d'avertissement", () => {
+    it("compte comme un auteur exigé : appTarget sans liste permis, requireIdentity sans jwt commun", () => {
       const only = (extra: object = {}) =>
         loadConfig({
           ...secrets,
@@ -297,7 +297,7 @@ describe("config dans le projet : entrée \"*\" et appTarget", () => {
             ...extra,
           }),
         });
-      expect(configWarnings(only())).toEqual([]);
+      expect(configWarnings(only())).toEqual([expect.stringContaining("app-a : appTarget sans projectIds")]);
       expect(() => only({ requireIdentity: true })).not.toThrow();
     });
   });
@@ -638,6 +638,42 @@ describe("connexion avec Multica (projects.<clé>.login)", () => {
     expect(configWarnings(config(login)).join("\n")).toContain("login sans multica.webUrl");
     expect(configWarnings(config(login, { multica: { ...multica, webUrl: "https://multica.test" } })).join("\n")).not.toContain("webUrl");
     expect(configWarnings(config(undefined)).join("\n")).not.toContain("webUrl");
+  });
+
+  it("prévient quand une app sans projectIds peut écrire chez une autre", () => {
+    const jwt = { SNAPTICKET_JWT_SECRET: "x".repeat(40), SNAPTICKET_JWT_SECRET_A: "a".repeat(40) };
+    const warnings = (appTarget: unknown) =>
+      configWarnings(
+        loadConfig({
+          MULTICA_TOKEN: "t",
+          ...jwt,
+          SNAPTICKET_CONFIG_JSON: JSON.stringify({
+            multica: { apiUrl: "https://api.multica.test", workspace: "acme" },
+            jwt: { audience: "snapticket" },
+            requireIdentity: true,
+            projects: {
+              a: { origins: ["https://a.test"], jwt: { audience: "snapticket" }, appTarget: { projectIds: [PROJECT] } },
+              b: { origins: ["https://b.test"], appTarget },
+            },
+          }),
+        }),
+      ).join("\n");
+    expect(warnings(true)).toContain("b : appTarget sans projectIds");
+    expect(warnings({ projectIds: [PROJECT] })).not.toContain("projets des autres");
+  });
+
+  it("refuse deux projets qui acceptent les mêmes jetons d'un SSO", () => {
+    const jwt = (audience: string) => ({ audience, issuer: "https://sso.test", jwksUrl: "https://sso.test/keys" });
+    const load = (a: string, b: string) =>
+      loadConfig({
+        MULTICA_TOKEN: "t",
+        SNAPTICKET_CONFIG_JSON: JSON.stringify({
+          multica: { apiUrl: "https://api.multica.test", workspace: "acme" },
+          projects: Object.fromEntries([["a", a], ["b", b]].map(([key, audience]) => [key, { origins: [`https://${key}.test`], target: { projectId: PROJECT }, jwt: jwt(audience!) }])),
+        }),
+      });
+    expect(() => load("a", "b")).not.toThrow();
+    expect(() => load("meme", "meme")).toThrow(/acceptent les mêmes jetons/);
   });
 
   it("refuse une configuration dangereuse", () => {

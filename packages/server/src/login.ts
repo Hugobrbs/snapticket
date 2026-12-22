@@ -17,6 +17,8 @@ const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const CODE = /^[\x21-\x7e]{1,1024}$/;
 const PENDING_TTL_MS = 10 * 60_000;
 const MAX_PENDING = 1000;
+/** Connexions en attente par adresse : une seule ne peut pas chasser celles des autres. */
+const MAX_PENDING_PER_IP = 30;
 const MAX_SESSIONS = 5000;
 /** Comme une session Multica : 30 jours, prolongée quand on s'en sert dans la seconde moitié. */
 const DEFAULT_SESSION_MS = 30 * 24 * 3600_000;
@@ -71,6 +73,7 @@ interface Pending {
   origin: string;
   project: string;
   verifier: string;
+  ip: string;
   expiresAt: number;
 }
 
@@ -118,10 +121,12 @@ export function createLogin(options: LoginOptions) {
   return {
     name: provider.name,
 
-    async start(input: { callbackUrl: string; origin: string; project: string }): Promise<{ url: string; state: string }> {
+    async start(input: { callbackUrl: string; origin: string; project: string; ip: string }): Promise<{ url: string; state: string }> {
       const state = token();
       const verifier = token();
       const url = await provider.authorizeUrl({ callbackUrl: input.callbackUrl, state, challenge: sha256(verifier) });
+      const own = [...pending].filter(([, waiting]) => waiting.ip === input.ip);
+      for (const [key] of own.slice(0, Math.max(0, own.length - MAX_PENDING_PER_IP + 1))) pending.delete(key);
       sweep(pending, MAX_PENDING);
       pending.set(state, { ...input, verifier, expiresAt: Date.now() + PENDING_TTL_MS });
       return { url, state };

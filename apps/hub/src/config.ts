@@ -308,7 +308,11 @@ export function configWarnings(config: HubConfig): string[] {
   if (config.multica && !config.multica.webUrl && Object.values(config.projects).some((project) => project.login)) {
     warnings.push("login sans multica.webUrl : si le site de Multica n'a pas la même adresse que son API, la connexion y sera refusée");
   }
+  const guarded = Object.keys(config.projects).filter((name) => config.projects[name]!.jwt);
   for (const [name, project] of Object.entries(config.projects)) {
+    if (guarded.some((other) => other !== name) && targetsAnyProject(project.appTarget)) {
+      warnings.push(`${name} : appTarget sans projectIds : cette app peut créer des tickets dans les projets des autres`);
+    }
     const verified = Boolean(project.jwt || project.login || config.cloudflareAccess || config.jwt);
     if (project.origins?.includes("*")) {
       warnings.push(
@@ -393,11 +397,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
   // Un secret par projet. Deux projets au même secret n'en font qu'un : chacun pourrait signer pour l'autre.
   const projectJwtSecrets: Record<string, string> = {};
   const owners = new Map(jwtSecret ? [[jwtSecret, "SNAPTICKET_JWT_SECRET"]] : []);
+  // Même chose avec un SSO : à audience égale, le jeton d'une app ouvrirait l'autre.
+  const audiences = new Map<string, string>();
+  const claim = (jwt: NonNullable<HubConfig["jwt"]>, where: string) => {
+    for (const audience of [jwt.audience].flat()) {
+      const key = `${jwt.jwksUrl}\n${audience}`;
+      const other = audiences.get(key);
+      if (other) throw new Error(`${where} et ${other} acceptent les mêmes jetons (audience "${audience}") : donnez la sienne à chaque projet`);
+      audiences.set(key, where);
+    }
+  };
+  if (config.jwt?.jwksUrl) claim(config.jwt, "jwt");
   for (const [name, project] of Object.entries(config.projects)) {
     if (!project.jwt) continue;
     if (name === "*") throw new Error(`projects."*".jwt : cette entrée sert à plusieurs apps, écrivez jwt à la racine`);
     if (project.origins?.includes("*")) throw new Error(`projects.${name}.jwt est incompatible avec origins ["*"] : listez les adresses de recette`);
-    if (project.jwt.jwksUrl) continue;
+    if (project.jwt.jwksUrl) {
+      claim(project.jwt, `projects.${name}.jwt`);
+      continue;
+    }
     const variable = projectSecretEnv(name);
     const secret = readJwtSecret(env, variable, `projects.${name}.jwt`);
     const owner = owners.get(secret);
