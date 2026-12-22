@@ -8,6 +8,8 @@ const ORIGIN = "https://recette.test";
 const CALLBACK = "https://api.test/v1/reports";
 let server: Server;
 let api: string;
+/** Comme en vrai : l'app web de Multica a une autre adresse que son API. */
+let web: string;
 let members: { user_id: string; name: string; email: string }[];
 let calls: string[];
 let down: boolean;
@@ -24,11 +26,12 @@ beforeEach(async () => {
     let body = "";
     for await (const chunk of req) body += chunk;
     calls.push(`${req.method} ${url.pathname}`);
+    const base = `http://${req.headers.host}`;
     const send = (value: unknown, status = 200) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
     if (down) return send({}, 500);
     if (url.pathname === "/.well-known/oauth-authorization-server")
-      return send({ authorization_endpoint: `${api}/oauth/authorize`, token_endpoint: `${api}/oauth/token`, registration_endpoint: `${api}/oauth/register`, revocation_endpoint: `${api}/oauth/revoke` });
-    if (url.pathname === "/.well-known/oauth-protected-resource/w/equipe/mcp") return send({ resource: `${api}/w/equipe/mcp` });
+      return send({ authorization_endpoint: `${web}/oauth/authorize`, token_endpoint: `${base}/oauth/token`, registration_endpoint: `${base}/oauth/register`, revocation_endpoint: `${base}/oauth/revoke` });
+    if (url.pathname === "/.well-known/oauth-protected-resource/w/equipe/mcp") return send({ resource: `${base}/w/equipe/mcp` });
     if (url.pathname === "/oauth/register") return send({ client_id: "client-1" }, 201);
     if (url.pathname === "/oauth/revoke") return res.writeHead(200).end();
     if (url.pathname === "/oauth/token") {
@@ -48,6 +51,7 @@ beforeEach(async () => {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   api = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  web = api.replace("127.0.0.1", "localhost");
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -59,7 +63,7 @@ function setup(options: Partial<HandlerOptions<unknown>> = {}, project: Record<s
   const handler = createSnapticketHandler<unknown>({
     provider: provider as never,
     projects: { app: { target: {}, origins: [ORIGIN], login: { callbackUrl: CALLBACK }, ...project } },
-    login: { provider: multicaLogin({ apiUrl: api, workspace: "equipe", token: "jeton-du-hub" }) },
+    login: { provider: multicaLogin({ apiUrl: api, webUrl: web, workspace: "equipe", token: "jeton-du-hub" }) },
     onError: () => {},
     ...options,
   });
@@ -75,6 +79,8 @@ function setup(options: Partial<HandlerOptions<unknown>> = {}, project: Record<s
   /** Ce que fait le navigateur sur Multica : autoriser, et revenir avec un code. */
   const authorize = (url: string) => {
     const params = new URL(url).searchParams;
+    // La page d'autorisation ne connaît que sa propre adresse.
+    if (new URL(params.get("resource")!).origin !== web) throw new Error("resource origin does not match this Multica server");
     const code = `code-${codes.size}-${Math.random()}`;
     codes.set(code, { challenge: params.get("code_challenge")!, user: signedIn, redirect: params.get("redirect_uri")! });
     return code;
@@ -125,7 +131,7 @@ describe("connexion avec Multica", () => {
       redirect_uri: `${CALLBACK}?action=login-callback`,
       code_challenge_method: "S256",
       scope: "mcp:read",
-      resource: `${api}/w/equipe/mcp`,
+      resource: `${web}/w/equipe/mcp`,
     });
     expect(calls.filter((line) => line === "POST /oauth/register")).toHaveLength(1);
   });
@@ -175,7 +181,7 @@ describe("connexion avec Multica", () => {
   });
 
   it("session expirée, fermée ou inventée : refusée", async () => {
-    const { report, login, call } = setup({ login: { provider: multicaLogin({ apiUrl: api, workspace: "equipe", token: "jeton-du-hub" }), sessionMs: 60_000 } });
+    const { report, login, call } = setup({ login: { provider: multicaLogin({ apiUrl: api, webUrl: web, workspace: "equipe", token: "jeton-du-hub" }), sessionMs: 60_000 } });
     const { session } = await login();
     expect((await report("a".repeat(43))).status).toBe(401);
     await call("logout", { session });
@@ -213,7 +219,7 @@ describe("connexion avec Multica", () => {
   it("Multica en panne : les membres connus gardent l'accès, un hub qui démarre refuse sans déconnecter", async () => {
     let saved: string | null = null;
     const storage = { load: async () => saved, save: async (content: string) => void (saved = content) };
-    const fresh = () => ({ login: { provider: multicaLogin({ apiUrl: api, workspace: "equipe", token: "jeton-du-hub" }), storage } });
+    const fresh = () => ({ login: { provider: multicaLogin({ apiUrl: api, webUrl: web, workspace: "equipe", token: "jeton-du-hub" }), storage } });
     const first = setup(fresh());
     const { session } = await first.login();
     expect(saved).not.toContain(session); // une empreinte, jamais le jeton

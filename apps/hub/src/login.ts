@@ -47,6 +47,7 @@ export function loginOptions(config: HubConfig): { login?: LoginOptions } {
     login: {
       provider: multicaLogin({
         apiUrl: config.multica!.apiUrl,
+        ...(config.multica!.webUrl && { webUrl: config.multica!.webUrl }),
         workspace: config.multica!.workspace,
         token: config.token!,
         headers: config.providerHeaders,

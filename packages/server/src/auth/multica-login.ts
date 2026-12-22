@@ -12,6 +12,11 @@ const MEMBERS_STALE_MS = 30 * 60_000;
 export interface MulticaLoginOptions {
   /** Adresse de l'API Multica. */
   apiUrl: string;
+  /**
+   * Adresse de l'app web de Multica, si elle diffère : la page d'autorisation y vit, et refuse une ressource qui
+   * porte une autre adresse. Défaut : apiUrl.
+   */
+  webUrl?: string;
   /** Slug de l'espace de travail : ses membres, et eux seuls, peuvent se connecter. */
   workspace: string;
   /** Jeton du hub, pour lire les membres. */
@@ -45,6 +50,13 @@ export function multicaLogin(options: MulticaLoginOptions): LoginProvider {
   const registering = new Map<string, Promise<string>>();
   const mcpPath = `/w/${encodeURIComponent(options.workspace)}/mcp`;
   let metadata: Promise<Metadata & { resource: string }> | null = null;
+  const describe = async (base: string) => {
+    const [server, { resource }] = await Promise.all([
+      send<Metadata>("OAuth", new URL("/.well-known/oauth-authorization-server", base)),
+      send<{ resource: string }>("ressource OAuth", new URL(`/.well-known/oauth-protected-resource${mcpPath}`, base)),
+    ]);
+    return { ...server, resource };
+  };
   let members: { at: number; list: Promise<Map<string, LoginUser>> } | null = null;
   let last: { at: number; list: Map<string, LoginUser> } | null = null;
 
@@ -57,13 +69,7 @@ export function multicaLogin(options: MulticaLoginOptions): LoginProvider {
   }
 
   const discover = () =>
-    (metadata ??= (async () => {
-      const [server, resource] = await Promise.all([
-        send<Metadata>("OAuth", new URL("/.well-known/oauth-authorization-server", options.apiUrl)),
-        send<{ resource: string }>("ressource OAuth", new URL(`/.well-known/oauth-protected-resource${mcpPath}`, options.apiUrl)),
-      ]);
-      return { ...server, resource: resource.resource };
-    })().catch((error: unknown) => {
+    (metadata ??= describe(options.webUrl ?? options.apiUrl).catch((error: unknown) => {
       metadata = null;
       throw error;
     }));
@@ -160,7 +166,7 @@ export function multicaLogin(options: MulticaLoginOptions): LoginProvider {
       );
       let userId: string | undefined;
       try {
-        const answer = await send<{ result?: { isError?: boolean; content?: { text?: string }[] } }>("identité", new URL(mcpPath, options.apiUrl), {
+        const answer = await send<{ result?: { isError?: boolean; content?: { text?: string }[] } }>("identité", resource, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${granted.access_token}` },
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_members", arguments: { limit: 1 } } }),
