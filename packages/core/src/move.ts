@@ -108,6 +108,7 @@ export function movable(o: MoveOptions): () => void {
 
     const onMove = (event: PointerEvent) => {
       if (event.pointerId !== e.pointerId) return;
+      if (!event.buttons) return end(); // relâché hors de la fenêtre, sans que la page l'apprenne
       const x = event.clientX - start.x;
       const y = event.clientY - start.y;
       if (!dragging) {

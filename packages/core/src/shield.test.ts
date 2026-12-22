@@ -77,7 +77,13 @@ describe("bouclier d'évènements", () => {
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     root.append(checkbox);
+    const seen = vi.fn();
+    const changed = vi.fn();
+    checkbox.addEventListener("click", seen);
+    checkbox.addEventListener("change", changed);
     checkbox.click(); // clic natif : son action par défaut coche la case
+    expect(seen).not.toHaveBeenCalled(); // pas de clone : sous Firefox, il supprimerait « change »
+    expect(changed).toHaveBeenCalledTimes(1);
     button.click();
     expect(onClick).toHaveBeenCalledTimes(1);
     expect(onClick.mock.results[0]!.value).toBe(true); // le clone est annulé…
