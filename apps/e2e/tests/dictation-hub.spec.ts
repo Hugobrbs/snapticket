@@ -96,7 +96,12 @@ test("dictée transcrite par le serveur : passages au fil de la parole, Terminer
   await page.goto("/voice");
   await page.getByRole("button", { name: "Dicter" }).click();
   await expect(pill(page)).toBeVisible();
-  await expect(pill(page)).toContainText("Le son part vers le serveur de recette de votre équipe pour être transcrit");
+  // Où va le son : dans une infobulle, au survol.
+  const about = pill(page).getByRole("tooltip", { includeHidden: true });
+  await expect(about).toBeHidden();
+  await pill(page).getByRole("button", { name: "Où va le son ?" }).hover();
+  await expect(about).toBeVisible();
+  await expect(about).toContainText("Le son part vers le serveur de recette de votre équipe pour être transcrit");
   await expect(pill(page)).not.toContainText("Chrome");
 
   // Chaque rafale devient un passage, dans l'ordre.

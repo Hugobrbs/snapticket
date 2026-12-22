@@ -1,9 +1,9 @@
-import { h } from "./dom";
+import { h, icon, ICONS } from "./dom";
 import type { Messages } from "./i18n";
 import type { SimilarTicket, TicketStatus } from "./types";
 
 // =============================================================================
-// Interfaces autour des tickets existants : pastilles, liens, encart « Déjà signalé ? ».
+// Interfaces autour des tickets existants : pastilles, liens, encart des tickets proches.
 // Le panneau « Mes retours » est dans mine.ts, chargé à la demande.
 // Tout le texte vient du serveur : posé en textContent (via h), liens http(s) seulement (revalidés par api.ts).
 // =============================================================================
@@ -45,7 +45,7 @@ export function busy(button: HTMLButtonElement, label: string): () => void {
 }
 
 // -----------------------------------------------------------------------------
-// « Déjà signalé ? »
+// Tickets proches : « Ce problème est peut-être déjà signalé »
 // -----------------------------------------------------------------------------
 
 export interface SimilarBox {
@@ -61,7 +61,7 @@ export function similarBox(t: Messages, onSame: (match: SimilarTicket, button: H
   const element = h(
     "section",
     { class: "similar", hidden: true, "aria-label": t.similarTitle },
-    h("p", { class: "similar-title" }, h("strong", {}, t.similarTitle), h("span", {}, t.similarHint)),
+    h("p", { class: "similar-title" }, icon(ICONS.copies), h("strong", {}, t.similarTitle), h("span", {}, t.similarHint)),
     list,
   );
   const announcer = h("span", { class: "sr-only", role: "status" });
@@ -79,7 +79,7 @@ export function similarBox(t: Messages, onSame: (match: SimilarTicket, button: H
       announcer.textContent = matches.length ? t.similarFound(matches.length) : "";
       list.replaceChildren(
         ...matches.map((match) => {
-          const same = h("button", { class: "btn small", type: "button" }, t.sameIssue);
+          const same = h("button", { class: "btn small", type: "button", title: t.sameIssueHint }, t.sameIssue);
           same.addEventListener("click", () => onSame(match, same));
           return h(
             "li",
@@ -87,10 +87,10 @@ export function similarBox(t: Messages, onSame: (match: SimilarTicket, button: H
             h(
               "div",
               { class: "similar-main" },
-              match.key && h("span", { class: "ticket-key" }, match.key),
               h("span", { class: "similar-text", title: match.title }, match.title),
+              h("span", { class: "similar-meta" }, match.key && h("span", { class: "ticket-key" }, match.key), statusPill(match.status, t), ticketLink(match, t)),
             ),
-            h("div", { class: "similar-side" }, statusPill(match.status, t), ticketLink(match, t), same),
+            same,
           );
         }),
       );

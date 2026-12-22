@@ -12,8 +12,10 @@ export const styles = /* css */ `
   border-radius: 16px;
   background: var(--st-bg);
   box-shadow: var(--st-shadow-float), 0 0 0 1px var(--st-border);
-  animation: st-rise 0.3s var(--st-ease) both;
+  translate: var(--st-mx, 0px) var(--st-my, 0px);
+  animation: st-pop 0.5s var(--st-spring) both;
 }
+.dictation[data-movable] .dict-head { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
 /* Écoute : liseré dégradé qui défile et halo coloré qui respire. */
 .dictation::before {
   content: "";
@@ -33,11 +35,29 @@ export const styles = /* css */ `
 .dictation.listening::before { opacity: 1; animation-play-state: running; }
 .dictation.listening {
   box-shadow: var(--st-shadow-float), 0 0 32px -10px var(--st-ai-glow);
-  animation: st-rise 0.3s var(--st-ease) both, st-glow 3.2s ease-in-out infinite;
+  animation: st-pop 0.5s var(--st-spring) both, st-glow 3.2s ease-in-out infinite;
 }
 .dictation.listening.speaking { box-shadow: var(--st-shadow-float), 0 0 40px -6px var(--st-ai-glow); }
 .dict-head { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--st-muted); }
-.dict-head strong { flex: 1; font-weight: 500; color: var(--st-fg); }
+.dict-head strong { font-weight: 500; color: var(--st-fg); }
+.dict-head > :last-child:not(strong) { margin-left: auto; }
+.dict-head .wave { margin-left: auto; }
+.dict-head .wave + .dict-time { margin-left: 0; }
+.dictation > * { animation: st-rise 0.4s var(--st-ease) both; }
+.dictation > :nth-child(2) { animation-delay: 50ms; }
+.dictation > :nth-child(n + 3) { animation-delay: 100ms; }
+/* Infobulle : hors du cadre, du côté où il y a de la place. Le délai laisse la souris la rejoindre. */
+.tip { display: grid; place-items: center; width: 24px; height: 24px; margin: -2px 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--st-muted); transition: background 0.2s ease, color 0.2s ease; }
+.tip:hover, .tip:focus { background: var(--st-weak); color: var(--st-fg); }
+.tip svg { width: 16px; height: 16px; }
+.tip-text {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); padding: 10px 12px; border-radius: 12px; background: #171717; color: #fff;
+  font-size: 12px; font-weight: 400; line-height: 18px; text-align: start; box-shadow: var(--st-shadow-float), 0 0 0 1px rgba(255, 255, 255, 0.14);
+  visibility: hidden; opacity: 0; transform: translateY(6px) scale(0.98); transform-origin: 50% 100%;
+  transition: opacity 0.2s ease 0.12s, transform 0.3s var(--st-spring) 0.12s, visibility 0s 0.32s;
+}
+.dictation.high .tip-text { top: calc(100% + 8px); bottom: auto; transform-origin: 50% 0; }
+.tip:hover .tip-text, .tip:focus .tip-text { visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
 .dict-time { font-variant-numeric: tabular-nums; }
 /* Micro : pastille dégradée, ondes qui s'en échappent (plus vite quand la voix est détectée). */
 .mic {
@@ -121,7 +141,7 @@ export const styles = /* css */ `
 .hub .wave i:nth-child(5) { --k: 0.7; transition-duration: 0.19s; }
 /* Sans voix, l'onde respire encore doucement : le micro est ouvert, la dictée écoute. */
 .hub.listening:not(.speaking) .wave i { animation: st-wave-idle 1.8s ease-in-out infinite; }
-.dict-lost { padding-left: 10px; box-shadow: 3px 0 0 var(--st-border-strong) inset; }
+.dict-lost { padding: 8px 10px; border-radius: 10px; background: var(--st-weak); }
 @media (prefers-reduced-motion: reduce) {
   .hub .mic { transform: none; }
   .hub .wave i { transform: scaleY(0.4); }
@@ -159,7 +179,7 @@ export const styles = /* css */ `
 @keyframes st-dict-progress { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) { .dict-progress::after { animation: none; width: 100%; opacity: .45; } }
 .dict-message { color: var(--st-fg); }
-.dict-error { padding-left: 10px; box-shadow: 3px 0 0 var(--st-danger) inset; }
+.dict-error { padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--st-danger) 9%, transparent); color: var(--st-danger-text); }
 .dict-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .dict-actions .btn:first-child:not(:last-child) { margin-right: auto; }
 /* Capture en cours de sélection : la pastille se réduit à son indicateur, transparente au pointeur. */

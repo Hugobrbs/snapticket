@@ -5,7 +5,8 @@ import { fingerprint } from "./review-api";
 import type { ReviewDetail, ReviewInput, ReviewMessage, ReviewOutcome, ReviewState, ReviewTicket } from "./review-api";
 import { styles } from "./review-styles";
 import { uuid } from "./submit";
-import { busy, spinner, ticketLink } from "./tickets";
+import { grip } from "./move";
+import { busy, ticketLink } from "./tickets";
 import type { CheckedCriterion, Locale } from "./types";
 
 // =============================================================================
@@ -28,6 +29,8 @@ export interface ReviewMemory {
 }
 
 export interface ReviewPanelOptions {
+  /** Une poignée dans l'en-tête : le panneau se déplace. */
+  movable: boolean;
   t: Messages;
   locale: Locale;
   root: ShadowRoot;
@@ -109,7 +112,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
 
   const heading = h("h2", { id: "snapticket-review-heading", tabindex: -1 });
   const subtitle = h("p", { class: "subtitle" });
-  const back = h("button", { class: "icon-btn", type: "button", "aria-label": r.back, title: r.back, onclick: () => openList(true) }, icon(ICONS.back));
+  const back = h("button", { class: "icon-btn", "data-motion": "back", type: "button", "aria-label": r.back, title: r.back, onclick: () => openList(true) }, icon(ICONS.back));
   const badge = h("span", { class: "badge", "aria-hidden": "true" }, icon(ICONS.checklist));
   const fold = h("button", { class: "icon-btn fold", type: "button", "aria-expanded": "true", "aria-label": r.fold, title: r.fold }, icon(ICONS.minimize));
   const body = h("div", { class: "review-body" });
@@ -121,11 +124,12 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     h(
       "header",
       {},
+      o.movable && grip(t.move, t.moveHint),
       back,
       badge,
       h("div", { class: "heading" }, heading, subtitle),
       fold,
-      h("button", { class: "icon-btn", type: "button", "aria-label": t.close, title: t.close, onclick: () => o.onClose() }, icon(ICONS.close)),
+      h("button", { class: "icon-btn", "data-motion": "close", type: "button", "aria-label": t.close, title: t.close, onclick: () => o.onClose() }, icon(ICONS.close)),
     ),
     notice,
     body,
@@ -147,7 +151,47 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     notice.hidden = !message;
   };
 
-  const pill = (state: ReviewState) => h("span", { class: `state state-${state}` }, icon(STATE_ICONS[state]), r.states[state]);
+  const pill = (state: ReviewState, changed = false) =>
+    h("span", { class: `state state-${state}${changed ? " changed" : ""}` }, icon(STATE_ICONS[state]), r.states[state]);
+
+  // --- Mouvement ----------------------------------------------------------------
+  // Tout est redessiné à chaque changement : sans ce suivi, les entrées se rejoueraient à chaque clic et à
+  // chaque rafraîchissement.
+
+  /** Vue affichée ; une autre joue son entrée, dans le sens de la navigation. */
+  let view = "";
+  let enteredAt = 0;
+  const enter = (next: string, direction: "up" | "forward" | "back" | "filter") => {
+    if (next === view) {
+      element.removeAttribute("data-enter");
+      return false;
+    }
+    view = next;
+    enteredAt = performance.now();
+    element.dataset.enter = direction;
+    return true;
+  };
+  /** Une entrée est en cours : un rafraîchissement sans rien de neuf la laisse finir. */
+  const entering = () => performance.now() - enteredAt < 900;
+  let lastDone = "0%";
+  /** Critère jugé à l'instant : lui seul s'anime. */
+  let judgedIndex = -1;
+  let lastState: ReviewState | undefined;
+  const known = new Set<string>();
+
+  const confetti = (pieces: number) => {
+    const burst = h("div", { class: "confetti", "aria-hidden": "true" });
+    for (let i = 0; i < pieces; i++) {
+      const piece = h("i");
+      piece.style.setProperty("--x", `${Math.round((Math.random() - 0.6) * 300)}px`);
+      piece.style.setProperty("--y", `${-Math.round(90 + Math.random() * 230)}px`);
+      piece.style.setProperty("--r", `${Math.round((Math.random() - 0.5) * 1080)}deg`);
+      piece.style.animationDelay = `${Math.round(Math.random() * 120)}ms`;
+      burst.append(piece);
+    }
+    element.append(burst);
+    setTimeout(() => burst.remove(), 1600);
+  };
 
   // --- Liste ------------------------------------------------------------------
 
@@ -156,7 +200,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
   const failure = (error: unknown, retry: () => void) =>
     h("div", { class: "review-empty" }, h("p", {}, o.explain(error, current !== null)), h("button", { class: "btn small", type: "button", onclick: retry }, t.retry));
 
-  const loading = () => h("p", { class: "review-empty", role: "status" }, spinner(), t.loading);
+  const loading = () => h("div", { class: "review-skeleton", role: "status" }, h("span", { class: "sr-only" }, t.loading), h("i"), h("i"), h("i"));
 
   function renderList(focus?: string) {
     heading.textContent = r.title;
@@ -164,6 +208,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     badge.hidden = false;
     foot.hidden = true;
     if (!tickets) {
+      enter("loading", view ? "back" : "up");
       subtitle.textContent = "";
       body.replaceChildren(loading());
       return;
@@ -172,11 +217,20 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     const done = count("validated");
     subtitle.textContent = total ? r.progress(done, total) : "";
     if (!total) {
+      enter("empty", "up");
       body.replaceChildren(h("div", { class: "review-empty" }, icon(ICONS.checklist), h("p", {}, r.empty)));
       return;
     }
-    const bar = h("div", { class: "review-bar", role: "progressbar", "aria-label": r.title, "aria-valuemin": 0, "aria-valuemax": total, "aria-valuenow": done }, h("i"));
-    (bar.firstElementChild as HTMLElement).style.width = `${(done / total) * 100}%`;
+    const fromList = view.startsWith("list:");
+    const fromTicket = view.startsWith("ticket:");
+    const changedFilter = enter(`list:${filter}`, fromList ? "filter" : fromTicket ? "back" : "up") && fromList;
+    // Mesuré avant de redessiner : la case choisie glissera depuis cet endroit.
+    const before = changedFilter ? body.querySelector<HTMLElement>('.chip[aria-pressed="true"]') : null;
+    const origin = before && { left: before.offsetLeft, width: before.offsetWidth };
+    const bar = h("div", { "data-done": done === total, class: "review-bar", role: "progressbar", "aria-label": r.title, "aria-valuemin": 0, "aria-valuemax": total, "aria-valuenow": done }, h("i"));
+    const fill = (bar.firstElementChild as HTMLElement).style;
+    fill.setProperty("--st-was", lastDone);
+    fill.width = lastDone = `${(done / total) * 100}%`;
     const chips = h(
       "div",
       { class: "review-filters", role: "group", "aria-label": r.filter },
@@ -211,6 +265,12 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       ...(truncated ? [h("p", { class: "review-note" }, r.truncated)] : []),
     );
     body.scrollTop = scroll;
+    const pressed = body.querySelector<HTMLElement>('.chip[aria-pressed="true"]');
+    if (origin?.width && pressed?.offsetWidth) {
+      pressed.style.setProperty("--st-dx", `${origin.left - pressed.offsetLeft}px`);
+      pressed.style.setProperty("--st-sx", String(origin.width / pressed.offsetWidth));
+      pressed.classList.add("slid");
+    }
     if (focus) body.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
   }
 
@@ -262,6 +322,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     next[index] = next[index] === ok ? undefined : ok;
     o.memory.checks[detail!.id] = `${printOf(detail!)}:${next.map((value) => (value === undefined ? "-" : value ? "1" : "0")).join("")}`;
     confirming = false;
+    judgedIndex = index;
     o.remember();
     renderTicket(`[data-check="${index}-${ok ? 1 : 0}"]`);
   }
@@ -307,7 +368,7 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
             );
           return h(
             "li",
-            { class: value === undefined ? "criterion" : value ? "criterion is-ok" : "criterion is-ko" },
+            { class: `criterion${value === undefined ? "" : value ? " is-ok" : " is-ko"}${i === judgedIndex ? " is-fresh" : ""}` },
             h(
               "div",
               { class: "criterion-text" },
@@ -329,13 +390,13 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     );
   }
 
-  const bubble = (message: ReviewMessage) => {
+  const bubble = (message: ReviewMessage, isNew: boolean) => {
     const who = message.author === "tester" ? r.tester : (message.name ?? (message.author === "agent" ? r.agent : r.team));
     const label = message.outcome && message.outcome !== "question" ? r.outcomes[message.outcome] : "";
     const content = message.author === "tester" ? h("p", {}, message.text || label) : h("div", { class: "md" }, renderMarkdown(message.text));
     return h(
       "li",
-      { class: `bubble from-${message.author}` },
+      { class: `bubble from-${message.author}${isNew ? " new" : ""}` },
       h("p", { class: "bubble-head" }, h("b", {}, who), message.text && label && h("span", {}, label), h("time", { "data-at": message.createdAt }, ago(message.createdAt))),
       content,
     );
@@ -352,14 +413,19 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
     const opened = body.querySelector("details")?.open;
 
     if (!detail) {
+      enter(`loading:${ticket.id}`, "forward");
       foot.hidden = true;
       body.replaceChildren(loading());
       return;
     }
     const d = detail;
+    const entered = enter(`ticket:${d.id}`, "up");
+    const changed = !entered && lastState !== d.state;
+    lastState = d.state;
+    if (entered) for (const message of d.messages) known.add(message.id);
     const description = h("div", { class: "md" }, renderMarkdown(d.description || r.noDescription));
     body.replaceChildren(
-      h("div", { class: "review-state" }, pill(d.state), d.by && h("span", {}, r.by(d.by)), ticketLink(d as never, t)),
+      h("div", { class: "review-state" }, pill(d.state, changed), d.by && h("span", {}, r.by(d.by)), ticketLink(d as never, t)),
       d.criteria.length ? criteriaSection(d) : h("p", { class: "review-note" }, r.noCriteria),
       h("details", { class: "review-section", open: opened ?? d.criteria.length === 0 }, h("summary", {}, t.description), description),
       ...(d.messages.length || d.state === "question"
@@ -368,13 +434,15 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
               "section",
               { class: "review-section" },
               h("h3", {}, r.thread),
-              h("ul", { class: "thread" }, ...d.messages.map(bubble)),
+              h("ul", { class: "thread" }, ...d.messages.map((message) => bubble(message, !known.has(message.id)))),
               d.state === "question" && h("p", { class: "waiting", role: "status" }, h("i", { "aria-hidden": "true" }, h("b"), h("b"), h("b")), r.waiting),
             ),
           ]
         : []),
     );
     body.scrollTop = scroll;
+    for (const message of d.messages) known.add(message.id);
+    judgedIndex = -1;
     renderFoot(d);
     if (focus) element.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
   }
@@ -462,7 +530,8 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       detail = { ...d, state: action === "validate" ? "validated" : "question" };
       if (tickets) tickets = tickets.map((ticket) => (ticket.id === d.id ? { ...ticket, state: detail!.state } : ticket));
       renderTicket();
-      element.classList.toggle("celebrate", action === "validate");
+      // Dernier ticket de la liste : on fête la recette entière.
+      if (action === "validate" && !result.incomplete) confetti(tickets?.every((ticket) => ticket.state === "validated") ? 60 : 26);
       heading.focus({ preventScroll: true });
       await refresh();
     } catch {
@@ -510,8 +579,10 @@ export function reviewPanel(o: ReviewPanelOptions): { element: HTMLElement; focu
       } else {
         const next = await o.load(signal);
         if (closed || signal.aborted) return;
+        const same = JSON.stringify([tickets, truncated]) === JSON.stringify([next.tickets, next.truncated]);
         ({ tickets, truncated } = next);
         o.onLoaded(tickets);
+        if (same && entering()) return schedule();
         // La liste est redessinée : le filtre ou la ligne qui avait le focus le retrouve.
         const active = o.root.activeElement as HTMLElement | null;
         const { filter: chip, ticket } = active?.dataset ?? {};

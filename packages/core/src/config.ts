@@ -53,6 +53,7 @@ export const FILE_OPTIONS: Record<keyof FileOptions, Check> = {
   cssVars: (value) => isObject(value) && each(str)(value),
   zIndex: num,
   launcher: bool,
+  movable: bool,
   hotkey: (value) => str(value) || value === false,
   askReporter: bool,
   types: (value) => Array.isArray(value) && each((type) => isObject(type) && str(type.id))(value),

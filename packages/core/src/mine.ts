@@ -166,7 +166,7 @@ export function minePanel(o: MinePanelOptions): { backdrop: HTMLElement; focus()
       {},
       h("span", { class: "badge", "aria-hidden": "true" }, icon(ICONS.list)),
       h("div", { class: "heading" }, heading, h("p", { class: "subtitle" }, t.mineSubtitle)),
-      h("button", { class: "icon-btn", type: "button", "aria-label": t.close, onclick: () => o.onClose() }, icon(ICONS.close)),
+      h("button", { class: "icon-btn", "data-motion": "close", type: "button", "aria-label": t.close, onclick: () => o.onClose() }, icon(ICONS.close)),
     ),
     h("div", { class: "body" }, status, list),
     h(

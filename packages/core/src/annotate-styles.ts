@@ -30,10 +30,16 @@ export const styles = /* css */ `
   animation: st-rise 0.35s var(--st-ease) both;
 }
 .annot-group { display: flex; align-items: center; gap: 2px; }
+.annot-bar > * { animation: st-rise 0.4s var(--st-ease) 0.08s both; }
+.annot-bar > :nth-child(2) { animation-delay: 0.12s; }
+.annot-bar > :nth-child(3) { animation-delay: 0.16s; }
+.annot-bar > :nth-child(n + 4) { animation-delay: 0.2s; }
+.annot-tool[aria-pressed="true"] svg { animation: st-bump 0.4s var(--st-spring); }
+.annot-swatch[aria-pressed="true"]::before { animation: st-bump 0.4s var(--st-spring); }
 .annot-sep { width: 1px; height: 20px; margin: 0 2px; background: var(--st-border); }
 /* A− / A+ : séparés des couleurs par un filet, seulement quand ils sont là (outil ou texte sélectionné). */
 .annot-size { padding-left: 6px; margin-left: 2px; border-left: 1px solid var(--st-border); }
-.annot-size:not([hidden]) { animation: st-fade 0.2s ease both; }
+.annot-size:not([hidden]) { animation: st-slide-right 0.3s var(--st-ease) both; }
 .annot-spacer { flex: 1; }
 .annot-tool {
   display: inline-flex;

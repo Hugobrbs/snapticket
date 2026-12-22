@@ -46,6 +46,8 @@ export interface Messages {
   captionPlaceholder: string;
   captionLabel: (n: number) => string;
   minimize: string;
+  move: string;
+  moveHint: string;
   minimizeHint: string;
   resume: string;
   resumeLabel: (captures: number) => string;
@@ -95,6 +97,7 @@ export interface Messages {
   similarHint: string;
   similarFound: (count: number) => string;
   sameIssue: string;
+  sameIssueHint: string;
   duplicateDefault: string;
   commented: (key?: string) => string;
   commentError: string;
@@ -217,6 +220,8 @@ const fr: Messages = {
   captionPlaceholder: "Légende (facultatif)",
   captionLabel: (n) => `Légende de la capture ${n}`,
   minimize: "Réduire",
+  move: "Déplacer",
+  moveHint: "Glissez pour déplacer, ou utilisez les flèches du clavier. Double-clic : position d'origine",
   minimizeHint: "Réduire : naviguez dans l'application, puis reprenez ce retour depuis le bouton",
   resume: "Reprendre",
   resumeLabel: (captures) =>
@@ -263,10 +268,11 @@ const fr: Messages = {
   annotateError: "L'éditeur d'annotations n'a pas pu s'ouvrir.",
   queued: "Envoyé dès que possible",
   queuedFailed: "Un retour en attente a été refusé par le serveur : il n'est pas parti.",
-  similarTitle: "Déjà signalé ?",
-  similarHint: "Ces tickets ressemblent au vôtre.",
+  similarTitle: "Ce problème est peut-être déjà signalé",
+  similarHint: "Si vous le reconnaissez, ajoutez-y votre message au lieu de créer un doublon. Sinon, continuez.",
   similarFound: (count) => (count > 1 ? `${count} tickets similaires déjà signalés` : "Un ticket similaire déjà signalé"),
-  sameIssue: "C'est le même",
+  sameIssue: "Ajouter à ce ticket",
+  sameIssueHint: "Votre titre et votre description y seront ajoutés en commentaire, sans les captures",
   duplicateDefault: "Constaté à nouveau.",
   commented: (key) => (key ? `Ajouté au ticket ${key}` : "Ajouté au ticket existant"),
   commentError: "L'ajout au ticket a échoué. Réessayez, ou envoyez un nouveau ticket.",
@@ -395,6 +401,8 @@ const en: Messages = {
   captionPlaceholder: "Caption (optional)",
   captionLabel: (n) => `Caption for screenshot ${n}`,
   minimize: "Minimize",
+  move: "Move",
+  moveHint: "Drag to move, or use the arrow keys. Double-click: original position",
   minimizeHint: "Minimize: browse the app, then resume this report from the button",
   resume: "Resume",
   resumeLabel: (captures) =>
@@ -441,10 +449,11 @@ const en: Messages = {
   annotateError: "The annotation editor could not be opened.",
   queued: "Will be sent as soon as possible",
   queuedFailed: "A pending report was refused by the server: it was not sent.",
-  similarTitle: "Already reported?",
-  similarHint: "These tickets look like yours.",
+  similarTitle: "This may already be reported",
+  similarHint: "If you recognise it, add your message there instead of creating a duplicate. Otherwise, carry on.",
   similarFound: (count) => (count > 1 ? `${count} similar tickets already reported` : "One similar ticket already reported"),
-  sameIssue: "Same issue",
+  sameIssue: "Add to this ticket",
+  sameIssueHint: "Your title and description will be added as a comment, without the screenshots",
   duplicateDefault: "Seen again.",
   commented: (key) => (key ? `Added to ticket ${key}` : "Added to the existing ticket"),
   commentError: "Couldn't add to the ticket. Retry, or send a new ticket.",

@@ -112,7 +112,7 @@ describe("dictée transcrite par le serveur", () => {
     expect(FakeRecognition.count).toBe(0); // aucun service vocal du navigateur
     expect(pill()!.classList.contains("hub")).toBe(true);
     expect(pill()!.classList.contains("listening")).toBe(true);
-    expect(pill()!.textContent).toContain(
+    expect($(".tip [role=tooltip]").textContent).toBe(
       "Le son part vers le serveur de recette de votre équipe pour être transcrit, puis il est effacé : il n'est ni gardé ni joint au ticket.",
     );
 
