@@ -68,7 +68,13 @@ test("les boutons bougent d'un bloc : l'écart entre eux reste de 8 px, pendant 
   expect(await gaps()).toEqual([8, 8]);
 });
 
-for (const zoom of [0.8, 1.25]) test(`app zoomée (html { zoom: ${zoom} }) : le panneau suit la souris au pixel près, et reste à l'écran`, async ({ page, request }) => {
+const ZOOMS = [
+  { zoom: 0.8, old: false },
+  { zoom: 1.25, old: false },
+  { zoom: 0.8, old: true },
+];
+for (const { zoom, old } of ZOOMS) test(`app zoomée (html { zoom: ${zoom} })${old ? ", navigateur sans currentCSSZoom" : ""} : le panneau suit la souris au pixel près, et reste à l'écran`, async ({ page, request }) => {
+  if (old) await page.addInitScript(() => delete (Element.prototype as { currentCSSZoom?: number }).currentCSSZoom);
   await request.post("/__reset");
   await request.post("/__seed");
   await page.goto("/recette");
@@ -166,14 +172,16 @@ test("replier et déplier : la hauteur suit en douceur, sans saut ni sortie de l
   const watch = () =>
     panel.evaluate(async (el) => {
       const seen: Array<{ height: number; bottom: number }> = [];
-      el.querySelector<HTMLElement>(".fold")!.click();
-      const start = performance.now();
-      while (performance.now() - start < 700) {
-        // Après l'affichage de l'image : c'est ce que voit le testeur.
-        await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+      // Juste avant l'affichage de chaque image, après le widget (son observateur est plus ancien) : c'est ce que
+      // voit le testeur. Entre deux images, l'animation mesurée aurait déjà avancé, pas la place du panneau.
+      const observer = new ResizeObserver(() => {
         const box = el.getBoundingClientRect();
         seen.push({ height: Math.round(box.height), bottom: Math.round(box.bottom) });
-      }
+      });
+      observer.observe(el);
+      el.querySelector<HTMLElement>(".fold")!.click();
+      await new Promise((done) => setTimeout(done, 700));
+      observer.disconnect();
       return seen;
     });
   const closing = await watch();

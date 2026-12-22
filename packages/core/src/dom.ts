@@ -149,7 +149,16 @@ export function closestDeep(el: Element, selector: string): Element | null {
 export const inComposition = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
 
 /** Zoom CSS posé par l'app (html { zoom }) : les places à l'écran le comptent, les longueurs CSS du widget non. */
-export const zoomOf = (el: Element): number => (el as { currentCSSZoom?: number }).currentCSSZoom || 1;
+export function zoomOf(el: Element): number {
+  const known = (el as { currentCSSZoom?: number }).currentCSSZoom;
+  if (known) return known;
+  // Pas encore donné par tous les navigateurs (WebKit sous Linux) : le produit des zooms, jusqu'à la racine.
+  let zoom = 1;
+  for (let node: Element | null = el; node; node = node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null) {
+    zoom *= Number(getComputedStyle(node).getPropertyValue("zoom")) || 1;
+  }
+  return zoom;
+}
 
 export const stillness = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
