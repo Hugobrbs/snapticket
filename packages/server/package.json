@@ -80,7 +80,7 @@
   },
   "devDependencies": {
     "@snapticket/core": "workspace:*",
-    "@types/node": "^22.19.0",
+    "@types/node": "^26.6.12",
     "tsup": "^9.0.0",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
